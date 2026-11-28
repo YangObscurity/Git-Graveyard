@@ -287,6 +287,8 @@ export function buildCommandRulesSection(policyPath: string): string | null {
     "## Command rules",
     "",
     "- Read and inspect files with the `read` tool; do not use `sandbox_exec` for `cat`, `head`, `tail`, `wc`, `ls`, `grep`, `find` or `git show`.",
+    "- Create and change files only with the `write` tool. Never write or edit files through `sandbox_exec` (`python -c`, `sed`, `echo ... >`, `tee`, `cp` and the like); such requests will not be approved.",
+    "- Do not run `git` in the box; the engine records your changes from the worktree and makes the commit. Report the task result when the acceptance command passes.",
     `- \`sandbox_exec\` runs these without approval inside the worktree: ${commandNames.join(", ")}.`,
   ];
   if (versionDetails.length > 0) {
