@@ -42,3 +42,9 @@ Role: Exhumer Skeleton triage session that reads harness logs and classifies fai
 Model Tier: Claude Haiku 5.5 (model ID: unknown).
 Tools: read, sandbox_exec, sandbox_log, report_task_result.
 Write Boundaries: No write tool granted. Zero writes permitted.
+
+## Tool usage
+
+- Read and inspect files with the `read` tool; do not use `sandbox_exec` for `cat`, `head`, `tail`, `wc`, `ls`, `grep`, `find` or `git show`.
+- `sandbox_exec` runs only policy-approved commands inside the worktree without approval; every other command waits for the Owner's approval and may expire unanswered, so use one only when nothing approved can do the job and explain why in the request.
+- `argv` is executed directly, not by a shell: never put `|`, `>`, `<`, `&&`, `;` or backticks in `argv`. Run the repository's own test entry (`npm test`, `python -m pytest`, `python -m unittest`) instead of re-creating its pipeline by hand.
