@@ -16,7 +16,17 @@ import { SignalRuleGroups } from "./SignalRuleGroups";
 import { ReceiptViewer } from "./ReceiptViewer";
 import { ExhumeView } from "./ExhumeView";
 import { CryptOrnament } from "./ui/CryptOrnament";
+import { StateGlyph } from "./ui/StateGlyph";
 import { StatusPill } from "./ui/StatusPill";
+
+function NotAvailable({ reason }: { reason: string }) {
+  return (
+    <span className="crypt-na">
+      <span className="crypt-na__word">Not available</span>
+      <span className="crypt-na__why">({reason})</span>
+    </span>
+  );
+}
 
 export interface TombstoneErrorInfo {
   code: string;
@@ -185,17 +195,17 @@ export function TombstoneView({
         data-testid="tombstone-loading"
         data-ui-element="tombstone-view"
         data-ui-state="loading"
-        className="crypt-panel-engraved p-12 text-center font-mono space-y-4"
+        className="crypt-headstone has-fog overflow-hidden font-mono space-y-4"
       >
-        <CryptOrnament
-          kind="tomb-arch"
-          className="w-24 h-8 text-emerald-400/50 mx-auto"
-        />
-        <div className="inline-block w-6 h-6 border-2 border-emerald-500/30 border-t-emerald-400 rounded-full animate-spin" />
-        <p className="text-sm text-bone">
+        <div className="crypt-fog" aria-hidden="true" />
+        <CryptOrnament kind="candle" size="hero" flicker />
+        <h1 className="t-display text-2xl sm:text-3xl md:text-4xl font-bold text-[var(--fg-bone)] break-words">
+          {owner}/{repo}
+        </h1>
+        <p className="text-sm text-[var(--fg-bone)]">
           Conducting autopsy for {owner}/{repo}...
         </p>
-        <p className="text-xs text-ash">
+        <p className="text-xs text-[var(--fg-ash)]">
           Scanning repository manifest and source signals.
         </p>
       </div>
@@ -212,34 +222,38 @@ export function TombstoneView({
         data-testid="tombstone-error"
         data-ui-element="tombstone-view"
         data-ui-state="error"
-        className="crypt-panel-engraved p-8 border-l-2 border-l-rose-500 border-rose-500/35 bg-rose-950/20 text-rose-200 font-mono space-y-4"
+        className="crypt-panel-engraved p-6 md:p-8 font-mono space-y-4"
       >
-        <div className="flex flex-wrap items-center gap-2.5">
-          <StatusPill tone="crimson" label={errorInfo.code} />
-          <h2 className="text-base font-bold text-bone">{errorTitle}</h2>
+        <div className="crypt-notice crypt-notice--fail">
+          <StateGlyph family="fail" className="w-5 h-5" />
+          <div className="space-y-2 min-w-0">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <StatusPill tone="crimson" label={errorInfo.code} />
+              <h2 className="text-base font-bold text-[var(--fg-bone)]">
+                {errorTitle}
+              </h2>
+            </div>
+            <p className="text-xs text-[var(--state-fail-fg)] leading-relaxed">
+              {errorExplanation}
+            </p>
+          </div>
         </div>
-        <p className="text-xs text-rose-200/90 leading-relaxed">
-          {errorExplanation}
-        </p>
-        <div className="pt-2 flex flex-wrap gap-3">
-          <a
-            href="/"
-            className="crypt-btn-ghost px-4 py-2 rounded text-xs inline-flex"
-          >
+        <div className="pt-1 flex flex-wrap gap-3">
+          <a href="/" className="crypt-btn-ghost crypt-btn-sm text-xs">
             Return to Gate
           </a>
           {attachedRunId && (
             <a
               href={routes.run(attachedRunId)}
               data-testid="tombstone-error-run-link"
-              className="crypt-btn-primary px-4 py-2 rounded text-xs inline-flex"
+              className="crypt-btn-primary crypt-btn-sm text-xs"
             >
               Open your run
             </a>
           )}
         </div>
         {attachedRunId && (
-          <p className="text-xs text-parchment">
+          <p className="text-xs text-[var(--fg-parchment)]">
             Your live run {attachedRunId} was started and is not affected by
             this autopsy error.
           </p>
@@ -253,7 +267,7 @@ export function TombstoneView({
       <div
         data-ui-element="tombstone-view"
         data-ui-state="error"
-        className="crypt-panel p-8 text-center text-ash font-mono text-sm"
+        className="crypt-panel p-8 text-center text-[var(--fg-ash)] font-mono text-sm"
       >
         No autopsy record available.
       </div>
@@ -271,6 +285,35 @@ export function TombstoneView({
     autopsy.signalChips || autopsy.chipsByRule || {};
 
   const totalSignals = autopsy.chips?.length ?? 0;
+
+  const hasSha =
+    typeof autopsy.sha === "string" && autopsy.sha.trim().length > 0;
+  const hasBranch =
+    typeof autopsy.defaultBranch === "string" &&
+    autopsy.defaultBranch.trim().length > 0;
+  const hasLastWords =
+    typeof autopsy.lastWords === "string" &&
+    autopsy.lastWords.trim().length > 0;
+  const hasLifespan =
+    typeof autopsy.lifespanYears === "number" &&
+    !Number.isNaN(autopsy.lifespanYears);
+  const githubMetaMissing = !hasSha && !hasLastWords && !hasLifespan;
+  const hasYearsDead =
+    typeof autopsy.yearsDead === "number" &&
+    !Number.isNaN(autopsy.yearsDead) &&
+    !(githubMetaMissing && autopsy.yearsDead === 0);
+  const hasStars =
+    typeof autopsy.stars === "number" &&
+    !Number.isNaN(autopsy.stars) &&
+    !(githubMetaMissing && autopsy.stars === 0);
+  const hasForks =
+    typeof autopsy.forks === "number" &&
+    !Number.isNaN(autopsy.forks) &&
+    !(githubMetaMissing && autopsy.forks === 0);
+  const hasLanguages =
+    Array.isArray(autopsy.languages) && autopsy.languages.length > 0;
+  const hasAsOf =
+    typeof autopsy.asOf === "string" && autopsy.asOf.trim().length > 0;
 
   // Partial state: some manifests could not be read. The autopsy still renders
   // in full, with a clear warning naming the unreadable manifests.
@@ -295,24 +338,24 @@ export function TombstoneView({
       data-ui-element="tombstone-view"
       data-ui-state="ready"
       data-ui-variant={isAlive ? "alive" : "dead"}
-      className="space-y-8 font-mono text-parchment"
+      className="space-y-8 font-mono text-[var(--fg-parchment)]"
     >
-      {/* Ceremonial Tombstone Monument Header */}
-      <header className="crypt-panel-engraved p-6 md:p-7 space-y-5">
-        <div className="flex flex-col items-center text-center space-y-2 pb-4 border-b border-white/10">
+      {/* Ceremonial Arched Headstone Hero */}
+      <header className="crypt-headstone has-fog overflow-hidden space-y-5">
+        <div className="crypt-fog" aria-hidden="true" />
+        <div className="flex flex-col items-center text-center space-y-3 pb-4 border-b border-[var(--border-hairline)]">
           <CryptOrnament
             kind="tomb-arch"
             className={`w-28 h-9 ${
-              isAlive ? "text-emerald-400/75" : "text-rose-400/70"
+              isAlive
+                ? "text-[var(--state-risen-fg)]"
+                : "text-[var(--state-fail-fg)]"
             }`}
           />
-          <span className="text-[10px] uppercase font-bold text-ash tracking-[0.22em]">
-            STAGE II · REPOSITORY TOMBSTONE
-          </span>
           {/* Requirement 1.8: Repository name from GitHub API full_name */}
           <h1
             data-testid="repo-full-name"
-            className="font-serif-ritual text-2xl md:text-4xl font-bold text-bone tracking-tight break-all"
+            className="t-display text-3xl sm:text-4xl md:text-5xl font-bold text-[var(--fg-bone)] tracking-tight break-words"
           >
             {repoFullName}
           </h1>
@@ -323,21 +366,36 @@ export function TombstoneView({
               pulse={isAlive}
               label={isAlive ? "Still Breathing" : "Dead"}
             />
-            <span className="text-xs text-ash">
-              Commit SHA:{" "}
-              <code className="text-bone bg-recessed px-1.5 py-0.5 rounded border border-white/10">
-                {autopsy.sha ? autopsy.sha.slice(0, 7) : "HEAD"}
-              </code>{" "}
-              (branch: {autopsy.defaultBranch || "main"})
+            <span className="text-xs text-[var(--fg-ash)] inline-flex flex-wrap items-center gap-1.5 justify-center">
+              <span>Commit SHA:</span>
+              {hasSha ? (
+                <code className="text-[var(--fg-bone)] bg-[var(--bg-recessed)] px-2 py-0.5 rounded-[var(--radius-tag)] border border-[var(--border-hairline)]">
+                  {autopsy.sha.slice(0, 7)}
+                </code>
+              ) : (
+                <NotAvailable reason="commit SHA not reported" />
+              )}
+              <span>· Branch:</span>
+              {hasBranch ? (
+                <span className="text-[var(--fg-bone)]">
+                  {autopsy.defaultBranch}
+                </span>
+              ) : (
+                <NotAvailable reason="default branch not reported" />
+              )}
             </span>
           </div>
         </div>
 
-        <div className="flex justify-end">
-          <a
-            href="/"
-            className="crypt-btn-ghost px-3.5 py-1.5 rounded text-xs"
-          >
+        <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+          <span className="text-[var(--fg-ash)]">
+            Grimoire Rules Checked: M1–M6 ·{" "}
+            <span className="text-[var(--fg-bone)] font-semibold tabular-nums">
+              {totalSignals} deprecation{" "}
+              {totalSignals === 1 ? "signal" : "signals"} on base tree
+            </span>
+          </span>
+          <a href="/" className="crypt-btn-ghost crypt-btn-sm text-xs">
             Back to Gate
           </a>
         </div>
@@ -347,7 +405,7 @@ export function TombstoneView({
       {hasTreeRef && (
         <div
           data-testid="tree-ref-notice"
-          className="crypt-panel p-3.5 border-l-2 border-l-amber-400 text-xs text-parchment font-mono flex items-center gap-2.5"
+          className="crypt-notice crypt-notice--wait text-xs text-[var(--fg-parchment)] font-mono items-center"
         >
           <StatusPill tone="amber" label="Notice" />
           <span>
@@ -361,25 +419,25 @@ export function TombstoneView({
       {isPartial && (
         <div
           data-testid="tombstone-partial-warning"
-          className="crypt-panel p-3.5 border-l-2 border-l-amber-400 text-xs text-parchment font-mono space-y-1.5"
+          className="crypt-notice crypt-notice--wait text-xs text-[var(--fg-parchment)] font-mono flex-col space-y-1.5"
         >
           <div className="flex items-center gap-2.5">
             <StatusPill tone="amber" label="Partial" />
-            <span className="font-semibold text-amber-200">
+            <span className="font-semibold text-[var(--state-wait-fg)]">
               Some manifests could not be read.
             </span>
           </div>
           {unreadableManifests.length > 0 ? (
             <ul
               data-testid="tombstone-partial-manifests"
-              className="list-disc list-inside text-amber-200/90 space-y-0.5"
+              className="list-disc list-inside text-[var(--fg-parchment)] space-y-0.5"
             >
               {unreadableManifests.map((m) => (
                 <li key={m}>{m}</li>
               ))}
             </ul>
           ) : (
-            <p className="text-amber-200/90">
+            <p className="text-[var(--fg-parchment)]">
               The remaining signals below are still complete for the files that
               could be read.
             </p>
@@ -394,27 +452,29 @@ export function TombstoneView({
         data-testid="autopsy-card"
         className="crypt-panel-engraved p-6 space-y-6"
       >
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-white/10">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[var(--border-hairline)]">
           <div>
-            <span className="text-[10px] uppercase font-bold tracking-[0.18em] text-ash block">
+            <span className="text-xs font-semibold text-[var(--fg-ash)] block">
               Section A: Instant Diagnosis
             </span>
-            <h2 className="text-lg font-bold text-bone mt-0.5">Autopsy Report</h2>
+            <h2 className="text-lg font-bold text-[var(--fg-bone)] mt-0.5">
+              Autopsy Report
+            </h2>
           </div>
 
-          <span className="text-[11px] text-ash">
+          <span className="text-xs text-[var(--fg-ash)]">
             Grimoire Rules Checked: M1–M6
           </span>
         </div>
 
         {/* Diagnosis and Reasons (Requirement 35.2 & 35.8) */}
-        <div className="crypt-well p-4 space-y-2.5">
-          <div className="text-[11px] uppercase tracking-wider font-semibold text-ash">
+        <div className="crypt-well p-4 space-y-3">
+          <div className="text-xs font-semibold text-[var(--fg-ash)]">
             Diagnosis:
           </div>
           <p
             data-testid="autopsy-cause-text"
-            className="text-xs text-bone leading-relaxed"
+            className="text-sm text-[var(--fg-bone)] leading-relaxed"
           >
             {autopsy.cause ||
               (isAlive
@@ -428,19 +488,19 @@ export function TombstoneView({
           {isAlive ? (
             <div
               data-testid="still-breathing-reasons"
-              className="text-xs text-emerald-300/90 pt-2 border-t border-white/10 space-y-1.5"
+              className="text-xs text-[var(--state-risen-fg)] pt-2.5 border-t border-[var(--border-hairline)] space-y-1.5"
             >
-              <p className="font-semibold text-emerald-200">
+              <p className="font-semibold text-[var(--state-risen-fg)]">
                 This repository is still breathing.
               </p>
-              <p className="text-emerald-300/85">
+              <p className="text-[var(--fg-parchment)]">
                 Checked: Repository is not archived, active within 24 calendar
                 months, and contains no fatal obsolescence signals.
               </p>
               {reasonsList.length > 0 && (
                 <ul
                   data-testid="still-breathing-checked-list"
-                  className="list-disc list-inside text-emerald-200/90 space-y-0.5"
+                  className="list-disc list-inside text-[var(--fg-parchment)] space-y-0.5"
                 >
                   {reasonsList.map((r) => (
                     <li key={r}>{r}</li>
@@ -452,18 +512,13 @@ export function TombstoneView({
             reasonsList.length > 0 && (
               <div
                 data-testid="dead-reasons-list"
-                className="text-xs text-rose-300/90 pt-2 border-t border-white/10 flex flex-wrap gap-2 items-center"
+                className="text-xs pt-2.5 border-t border-[var(--border-hairline)] flex flex-wrap gap-2 items-center"
               >
-                <span className="text-ash text-[10px] uppercase font-semibold">
+                <span className="text-[var(--fg-ash)] text-xs font-semibold">
                   Triggered Criteria:
                 </span>
                 {reasonsList.map((r) => (
-                  <span
-                    key={r}
-                    className="px-2 py-0.5 rounded bg-rose-950/50 border border-[var(--crimson-seal-border)] text-rose-200 text-[11px]"
-                  >
-                    {r}
-                  </span>
+                  <StatusPill key={r} tone="crimson" label={r} />
                 ))}
               </div>
             )
@@ -472,65 +527,108 @@ export function TombstoneView({
 
         {/* Last Words (Requirement 5.2: plain text with markup escaped) */}
         <div className="space-y-1.5">
-          <span className="text-[10px] uppercase tracking-wider font-semibold text-ash">
+          <span className="text-xs font-semibold text-[var(--fg-ash)] block">
             Last Words (Default-Branch Head Commit Message)
           </span>
           <div
             data-testid="last-words-box"
-            data-escaped-last-words={autopsy.lastWordsEscaped || escapePlainText(autopsy.lastWords || "")}
-            className="crypt-well p-3.5 border-l-2 border-l-amber-500/45 pl-4 text-xs text-parchment italic font-mono whitespace-pre-wrap break-all"
+            data-escaped-last-words={
+              autopsy.lastWordsEscaped ||
+              escapePlainText(autopsy.lastWords || "")
+            }
+            className="crypt-well p-3.5 border-l-2 border-l-[var(--arcane-amber)] pl-4 text-xs text-[var(--fg-parchment)] font-mono whitespace-pre-wrap break-all"
           >
-            {autopsy.lastWords ? `"${autopsy.lastWords}"` : "(No commit message recorded)"}
+            {hasLastWords ? (
+              `"${autopsy.lastWords}"`
+            ) : (
+              <NotAvailable reason="no commit message recorded" />
+            )}
           </div>
         </div>
 
         {/* Repository Lifespan, Activity, Stars, Forks, Languages (Requirement 35.8, 40.13) */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-          <div className="crypt-well p-3 space-y-1">
-            <span className="text-dust text-[10px] uppercase tracking-wider block font-semibold">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+          <div className="crypt-well p-3.5 space-y-1">
+            <span className="text-[var(--fg-ash)] text-xs block font-semibold">
               Lifespan
             </span>
-            <span data-testid="autopsy-lifespan" className="font-semibold text-bone block">
-              {autopsy.lifespanYears === "unknown"
-                ? "unknown"
-                : `${autopsy.lifespanYears} years`}
+            <span
+              data-testid="autopsy-lifespan"
+              className="font-semibold text-[var(--fg-bone)] block"
+            >
+              {hasLifespan ? (
+                `${autopsy.lifespanYears} years`
+              ) : (
+                <NotAvailable reason="creation or last-commit date not reported" />
+              )}
             </span>
           </div>
 
-          <div className="crypt-well p-3 space-y-1">
-            <span className="text-dust text-[10px] uppercase tracking-wider block font-semibold">
+          <div className="crypt-well p-3.5 space-y-1">
+            <span className="text-[var(--fg-ash)] text-xs block font-semibold">
               Years Dead
             </span>
-            <span data-testid="autopsy-years-dead" className="font-semibold text-bone block">
-              {autopsy.yearsDead} years dead
+            <span
+              data-testid="autopsy-years-dead"
+              className="font-semibold text-[var(--fg-bone)] block"
+            >
+              {hasYearsDead ? (
+                `${autopsy.yearsDead} years dead`
+              ) : (
+                <NotAvailable reason="last-commit date not reported" />
+              )}
             </span>
           </div>
 
-          <div className="crypt-well p-3 space-y-1">
-            <span className="text-dust text-[10px] uppercase tracking-wider block font-semibold">
+          <div className="crypt-well p-3.5 space-y-1">
+            <span className="text-[var(--fg-ash)] text-xs block font-semibold">
               Stars / Forks
             </span>
-            <span data-testid="autopsy-stars-forks" className="font-semibold text-bone block tabular-nums">
-              {autopsy.stars} stars / {autopsy.forks} forks
+            <span
+              data-testid="autopsy-stars-forks"
+              className="font-semibold text-[var(--fg-bone)] block tabular-nums"
+            >
+              {hasStars && hasForks ? (
+                `${autopsy.stars} stars / ${autopsy.forks} forks`
+              ) : !hasStars && !hasForks ? (
+                <NotAvailable reason="GitHub repository metrics not reported" />
+              ) : (
+                <>
+                  {hasStars ? `${autopsy.stars} stars` : "Not available"} /{" "}
+                  {hasForks ? `${autopsy.forks} forks` : "Not available"}
+                </>
+              )}
             </span>
           </div>
 
-          <div className="crypt-well p-3 space-y-1">
-            <span className="text-dust text-[10px] uppercase tracking-wider block font-semibold">
+          <div className="crypt-well p-3.5 space-y-1">
+            <span className="text-[var(--fg-ash)] text-xs block font-semibold">
               Languages
             </span>
-            <span data-testid="autopsy-languages" className="font-semibold text-bone truncate block">
-              {autopsy.languages && autopsy.languages.length > 0
-                ? autopsy.languages.join(", ")
-                : "None recorded"}
+            <span
+              data-testid="autopsy-languages"
+              className="font-semibold text-[var(--fg-bone)] block break-words"
+            >
+              {hasLanguages ? (
+                autopsy.languages.join(", ")
+              ) : (
+                <NotAvailable reason="no languages reported" />
+              )}
             </span>
           </div>
 
           {/* asOf timestamp citation (Requirement 40.13) */}
-          <div className="col-span-2 sm:col-span-4 text-[10px] text-dust pt-1">
+          <div className="col-span-1 sm:col-span-2 lg:col-span-4 text-xs text-[var(--fg-dust)] pt-1">
             Metrics snapshot timestamp (asOf):{" "}
-            <span data-testid="autopsy-as-of" className="text-ash">
-              {autopsy.asOf}
+            <span
+              data-testid="autopsy-as-of"
+              className="text-[var(--fg-ash)]"
+            >
+              {hasAsOf ? (
+                autopsy.asOf
+              ) : (
+                <NotAvailable reason="snapshot timestamp not reported" />
+              )}
             </span>
           </div>
         </div>
@@ -538,21 +636,59 @@ export function TombstoneView({
         {/* Requirement 5.7: Grimoire Disclaimer */}
         <div
           data-testid="grimoire-disclaimer"
-          className="crypt-well p-3.5 border-l-2 border-l-amber-400/60 border-amber-500/25 text-amber-300/95 text-xs italic"
+          className="crypt-notice crypt-notice--wait text-[var(--state-wait-fg)] text-xs"
         >
-          {DISCLAIMER}
+          <StateGlyph family="wait" variant="eye" />
+          <span>{DISCLAIMER}</span>
         </div>
 
-        {/* Signal Chips Grouped by Rule ID M1 to M6 (Requirement 5.3) */}
+        {/* M1-M6 Rule Plaques + Grouped Signal Chips (Requirement 5.3) */}
         <div className="space-y-4 pt-2">
-          <div className="flex items-center justify-between">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-bone">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-[var(--fg-bone)]">
               Signal Chips by Grimoire Rule (M1 to M6)
             </h3>
-            <span className="text-[11px] text-ash">
+            <span className="text-xs text-[var(--fg-ash)] tabular-nums">
               Total Signals: {totalSignals}
             </span>
           </div>
+
+          <ul
+            data-testid="rule-plaques"
+            className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 list-none m-0 p-0"
+          >
+            {VALID_RULE_IDS.map((ruleId) => {
+              const count = chipsByRule[ruleId]?.length ?? 0;
+              return (
+                <li
+                  key={ruleId}
+                  data-testid={`rule-plaque-${ruleId}`}
+                  className={`grid gap-1.5 p-3 rounded-[var(--radius-well)] border text-center ${
+                    count > 0
+                      ? "bg-[var(--crimson-seal-dim)] border-[var(--crimson-seal-border)]"
+                      : "bg-[var(--bg-crypt)] border-[var(--border-hairline)]"
+                  }`}
+                >
+                  <span className="text-base font-bold font-mono text-[var(--fg-bone)]">
+                    {ruleId}
+                  </span>
+                  {count > 0 ? (
+                    <span className="inline-flex items-center justify-center gap-1 text-xs font-semibold text-[var(--state-fail-fg)] tabular-nums">
+                      <StateGlyph family="fail" />
+                      <span>
+                        {count} {count === 1 ? "signal" : "signals"}
+                      </span>
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center justify-center gap-1 text-xs text-[var(--fg-ash)]">
+                      <StateGlyph family="idle" variant="dash" />
+                      <span>None recorded</span>
+                    </span>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
 
           <SignalRuleGroups
             chipsByRule={chipsByRule}
