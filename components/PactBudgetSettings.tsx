@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from "react";
 import type { PactBudget, BudgetCeiling } from "@/lib/pact/pact-review";
 import { StatusPill } from "./ui/StatusPill";
+import { StateGlyph } from "./ui/StateGlyph";
 
 export const BUDGET_CHECK_TERMS_NOTE =
   "The cap is checked between tool calls. A single tool call may finish after the cap is reached.";
@@ -241,7 +242,7 @@ export function PactBudgetSettings({
             <label htmlFor="budget-minutes" className="font-medium">
               Max Run Duration (minutes)
             </label>
-            <span className="text-ash text-[11px] tabular-nums">
+            <span className="text-ash text-xs tabular-nums">
               Ceiling: {effectiveCeiling.maxMinutes} min
             </span>
           </div>
@@ -257,7 +258,7 @@ export function PactBudgetSettings({
               disabled={disabled}
               className="w-full bg-transparent text-bone tabular-nums focus:outline-none disabled:opacity-50"
             />
-            <span className="text-[11px] text-dust uppercase shrink-0">min</span>
+            <span className="text-xs text-dust uppercase shrink-0">min</span>
           </div>
           <div className="h-1 w-full rounded-full bg-white/[0.06] overflow-hidden">
             <div
@@ -268,7 +269,7 @@ export function PactBudgetSettings({
           {minuteError && (
             <p
               data-testid="budget-error-minutes"
-              className="text-amber-400 text-[11px]"
+              className="text-[var(--state-wait-fg)] text-xs"
             >
               {minuteError}
             </p>
@@ -281,7 +282,7 @@ export function PactBudgetSettings({
             <label htmlFor="budget-parallel" className="font-medium">
               Max Parallel Skeletons
             </label>
-            <span className="text-ash text-[11px] tabular-nums">
+            <span className="text-ash text-xs tabular-nums">
               Ceiling: {effectiveCeiling.maxParallel}
             </span>
           </div>
@@ -297,7 +298,7 @@ export function PactBudgetSettings({
               disabled={disabled}
               className="w-full bg-transparent text-bone tabular-nums focus:outline-none disabled:opacity-50"
             />
-            <span className="text-[11px] text-dust uppercase shrink-0">skeletons</span>
+            <span className="text-xs text-dust uppercase shrink-0">skeletons</span>
           </div>
           <div className="h-1 w-full rounded-full bg-white/[0.06] overflow-hidden">
             <div
@@ -308,7 +309,7 @@ export function PactBudgetSettings({
           {parallelError && (
             <p
               data-testid="budget-error-parallel"
-              className="text-amber-400 text-[11px]"
+              className="text-[var(--state-wait-fg)] text-xs"
             >
               {parallelError}
             </p>
@@ -321,7 +322,7 @@ export function PactBudgetSettings({
             <label htmlFor="budget-tool-calls" className="font-medium">
               Max Tool Calls Cap
             </label>
-            <span className="text-ash text-[11px] tabular-nums">
+            <span className="text-ash text-xs tabular-nums">
               Ceiling: {effectiveCeiling.maxToolCalls}
             </span>
           </div>
@@ -337,7 +338,7 @@ export function PactBudgetSettings({
               disabled={disabled}
               className="w-full bg-transparent text-bone tabular-nums focus:outline-none disabled:opacity-50"
             />
-            <span className="text-[11px] text-dust uppercase shrink-0">calls</span>
+            <span className="text-xs text-dust uppercase shrink-0">calls</span>
           </div>
           <div className="h-1 w-full rounded-full bg-white/[0.06] overflow-hidden">
             <div
@@ -348,7 +349,7 @@ export function PactBudgetSettings({
           {toolCallsError && (
             <p
               data-testid="budget-error-tool-calls"
-              className="text-amber-400 text-[11px]"
+              className="text-[var(--state-wait-fg)] text-xs"
             >
               {toolCallsError}
             </p>
@@ -363,7 +364,7 @@ export function PactBudgetSettings({
                 <label htmlFor="budget-credits" className="font-medium">
                   Max Credits
                 </label>
-                <span className="text-ash text-[11px] tabular-nums">
+                <span className="text-ash text-xs tabular-nums">
                   Ceiling: {effectiveCeiling.maxCredits}
                 </span>
               </div>
@@ -379,7 +380,7 @@ export function PactBudgetSettings({
                   disabled={disabled}
                   className="w-full bg-transparent text-bone tabular-nums focus:outline-none disabled:opacity-50"
                 />
-                <span className="text-[11px] text-dust uppercase shrink-0">credits</span>
+                <span className="text-xs text-dust uppercase shrink-0">credits</span>
               </div>
               {effectiveCeiling.maxCredits ? (
                 <div className="h-1 w-full rounded-full bg-white/[0.06] overflow-hidden">
@@ -394,15 +395,17 @@ export function PactBudgetSettings({
               {creditsError && (
                 <p
                   data-testid="budget-error-credits"
-                  className="text-amber-400 text-[11px]"
+                  className="text-[var(--state-wait-fg)] text-xs"
                 >
                   {creditsError}
                 </p>
               )}
             </>
           ) : (
-            <div className="text-ash text-xs flex items-center h-full leading-relaxed">
+            <div className="text-ash text-xs flex items-start h-full leading-relaxed gap-2">
+              <StateGlyph family="idle" variant="dash" className="mt-0.5" />
               <span data-testid="budget-credits-note">
+                <span className="text-parchment font-semibold">Not reported.</span>{" "}
                 {BUDGET_CREDITS_UNREPORTED_NOTE}
               </span>
             </div>
@@ -415,7 +418,7 @@ export function PactBudgetSettings({
         data-testid="budget-terms-note"
         className="crypt-well p-3.5 text-ash text-xs leading-relaxed"
       >
-        <span className="text-parchment font-semibold uppercase text-[10px] tracking-wider block mb-1">
+        <span className="text-parchment font-semibold uppercase text-xs tracking-wider block mb-1">
           Terms Note
         </span>
         {BUDGET_CHECK_TERMS_NOTE}
