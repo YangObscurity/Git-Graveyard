@@ -11,7 +11,7 @@ export const bodyFont = localFont({
 
 export const monoFont = localFont({
   src: "./fonts/AtkinsonHyperlegibleMono-latin-wght.woff2",
-  weight: "400 600",
+  weight: "200 800",
   style: "normal",
   display: "swap",
   variable: "--font-mono-face",
@@ -25,13 +25,4 @@ export const monoFont = localFont({
   ],
 });
 
-export const ritualFont = localFont({
-  src: "./fonts/GrenzeGotisch-latin-wght.woff2",
-  weight: "600",
-  style: "normal",
-  display: "swap",
-  variable: "--font-ritual-face",
-  fallback: ["UnifrakturMaguntia", "Georgia", "serif"],
-});
-
-export const fontVariableClasses = `${bodyFont.variable} ${monoFont.variable} ${ritualFont.variable}`;
+export const fontVariableClasses = `${bodyFont.variable} ${monoFont.variable}`;
