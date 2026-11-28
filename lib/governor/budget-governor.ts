@@ -109,6 +109,13 @@ export type GrantCapIncreaseResult =
 
 const DIMENSION_SET = new Set<string>(BUDGET_DIMENSIONS);
 
+function computePercent(usage: number | null, cap: number | undefined): number | undefined {
+  if (usage === null || cap === undefined || cap <= 0) {
+    return undefined;
+  }
+  return Math.min(100, Math.round((usage / cap) * 100));
+}
+
 function isDimension(value: string): value is BudgetDimension {
   return DIMENSION_SET.has(value);
 }
@@ -185,6 +192,7 @@ export class BudgetGovernor {
   private creditsReported = false;
 
   private readonly warningsEmitted = new Set<BudgetDimension>();
+  private readonly lastUsagePercentStep = new Map<BudgetDimension, number>();
   /**
    * Latched exceedance set. Once a capped dimension crosses 100 percent it stays here until an
    * explicit `grantCapIncrease` raises usage below the new cap, so `canDispatchPrompt` /
@@ -329,6 +337,8 @@ export class BudgetGovernor {
       // else remains exceeded.
       this.exceededDimensions.delete("creditsPerRun");
       this.exceededDimensions.delete("creditsPerDay");
+      this.lastUsagePercentStep.delete("creditsPerRun");
+      this.lastUsagePercentStep.delete("creditsPerDay");
       if (this.exceededDimensions.size === 0) {
         this.pendingAsk = null;
       }
@@ -472,9 +482,11 @@ export class BudgetGovernor {
       if (value === null) {
         continue;
       }
+      const percent = computePercent(value, cap);
       if (value >= cap) {
         if (dim === "contextPressurePercent") {
           this.escalateContextPressure(dim, value, cap);
+          this.maybeEmitUsagePercent(dim, value, cap, percent);
           continue;
         }
         if (!this.exceededDimensions.has(dim)) {
@@ -486,13 +498,19 @@ export class BudgetGovernor {
             cap,
             ask: "exceed_budget",
           };
+          if (percent !== undefined) {
+            data.percent = percent;
+          }
           this.emit("budget.exceeded", data);
+          this.maybeEmitUsagePercent(dim, value, cap, percent);
           if (dim === "creditsPerRun" || dim === "creditsPerDay") {
             // `handleCreditExhaustion` emits the terminal `run.done`; stop the loop immediately so
             // no further `budget.exceeded` lands after it.
             this.handleCreditExhaustion(at);
             break;
           }
+        } else {
+          this.maybeEmitUsagePercent(dim, value, cap, percent);
         }
       } else if (cap > 0 && value >= (cap * this.warningPercent) / 100) {
         if (!this.warningsEmitted.has(dim)) {
@@ -506,8 +524,14 @@ export class BudgetGovernor {
           if (dim === "contextPressurePercent") {
             data.action = "steer_wrap_up";
           }
+          if (percent !== undefined) {
+            data.percent = percent;
+          }
           this.emit("budget.warning", data);
         }
+        this.maybeEmitUsagePercent(dim, value, cap, percent);
+      } else {
+        this.maybeEmitUsagePercent(dim, value, cap, percent);
       }
     }
     return this.snapshot(at);
@@ -552,31 +576,33 @@ export class BudgetGovernor {
   private escalateContextPressure(dim: BudgetDimension, value: number, cap: number): void {
     const action =
       value >= cap + this.contextCancelMarginPercent ? "cancel_turn" : "steer_wrap_up";
+    const percent = computePercent(value, cap);
+    const buildPayload = (nextAction: string): Record<string, unknown> => {
+      const data: Record<string, unknown> = {
+        dimension: dim,
+        usage: value,
+        cap,
+        ask: "exceed_budget",
+        action: nextAction,
+      };
+      if (percent !== undefined) {
+        data.percent = percent;
+      }
+      return data;
+    };
     if (!this.exceededDimensions.has(dim)) {
       this.exceededDimensions.set(dim, value);
       this.pendingAsk = "exceed_budget";
       // Only latch the escalation once the `cancel_turn` event is actually recorded: if the append
       // failed, a later evaluation must be able to retry the escalation.
       this.contextEscalated =
-        this.emit("budget.exceeded", {
-          dimension: dim,
-          usage: value,
-          cap,
-          ask: "exceed_budget",
-          action,
-        }) && action === "cancel_turn";
+        this.emit("budget.exceeded", buildPayload(action)) && action === "cancel_turn";
       return;
     }
     if (action === "cancel_turn" && !this.contextEscalated) {
       this.exceededDimensions.set(dim, value);
       // Re-arm the latch only on a successful append so a transient append failure triggers a retry.
-      this.contextEscalated = this.emit("budget.exceeded", {
-        dimension: dim,
-        usage: value,
-        cap,
-        ask: "exceed_budget",
-        action: "cancel_turn",
-      });
+      this.contextEscalated = this.emit("budget.exceeded", buildPayload("cancel_turn"));
     }
   }
 
@@ -672,8 +698,7 @@ export class BudgetGovernor {
     if (this.exceededDimensions.size === 0) {
       this.pendingAsk = null;
     }
-    this.emit("budget.update", {
-      dimension,
+    this.emitCapChangeUpdate(dimension, value, newCap, {
       previousCap,
       newCap,
       actor: input.actor,
@@ -734,8 +759,7 @@ export class BudgetGovernor {
         }
       }
       if (previousCap !== clampedCap) {
-        this.emit("budget.update", {
-          dimension: dim,
+        this.emitCapChangeUpdate(dim, value, clampedCap, {
           previousCap: previousCap ?? null,
           newCap: clampedCap,
           actor: input?.actor ?? "orchestrator",
@@ -748,6 +772,68 @@ export class BudgetGovernor {
     this.pendingAsk = this.exceededDimensions.size > 0 ? "exceed_budget" : null;
     // Re-evaluate so a lowered cap already crossed by cumulative usage latches and emits now.
     return this.evaluate(at);
+  }
+
+  private emitCapChangeUpdate(
+    dim: BudgetDimension,
+    value: number | null,
+    cap: number,
+    fields: Record<string, unknown>
+  ): void {
+    const percent = computePercent(value, cap);
+    const data: Record<string, unknown> = {
+      dimension: dim,
+      ...fields,
+    };
+    if (value !== null) {
+      data.usage = value;
+    }
+    if (percent !== undefined) {
+      data.percent = percent;
+    }
+    if (this.emit("budget.update", data)) {
+      this.syncUsagePercentStep(dim, percent);
+    }
+  }
+
+  private maybeEmitUsagePercent(
+    dim: BudgetDimension,
+    usage: number,
+    cap: number,
+    percent: number | undefined
+  ): void {
+    if (percent === undefined) {
+      return;
+    }
+    const step = Math.floor(percent / 10) * 10;
+    const prevStep = this.lastUsagePercentStep.get(dim) ?? 0;
+    if (step < 10 || step <= prevStep) {
+      return;
+    }
+    if (
+      this.emit("budget.update", {
+        dimension: dim,
+        usage,
+        cap,
+        percent,
+        change: "usage",
+      })
+    ) {
+      this.lastUsagePercentStep.set(dim, step);
+    }
+  }
+
+  private syncUsagePercentStep(dim: BudgetDimension, percent: number | undefined): void {
+    if (percent === undefined) {
+      this.lastUsagePercentStep.delete(dim);
+      return;
+    }
+    const step = Math.floor(percent / 10) * 10;
+    if (step >= 10) {
+      this.lastUsagePercentStep.set(dim, step);
+    } else {
+      this.lastUsagePercentStep.delete(dim);
+    }
   }
 
   /**
