@@ -1006,6 +1006,107 @@ h1.font-serif-ritual {
     position: relative;
     z-index: 1;
   }
+
+  /* Replay Stage responsive grid & Crypt Map plot styling */
+  .replay-stage-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-4);
+    align-items: start;
+  }
+
+  .replay-stage-panes {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-4);
+    align-items: stretch;
+  }
+
+  @media (min-width: 1280px) {
+    .replay-stage-panes {
+      grid-template-columns: minmax(0, 55fr) minmax(0, 45fr);
+    }
+  }
+
+  @media (min-width: 1680px) {
+    .replay-stage-grid--with-roster {
+      grid-template-columns: minmax(0, 1fr) 360px;
+    }
+  }
+
+  .crypt-plot-headstone {
+    border-top-left-radius: 28px;
+    border-top-right-radius: 28px;
+    border-bottom-left-radius: var(--radius-slab);
+    border-bottom-right-radius: var(--radius-slab);
+    background:
+      radial-gradient(120% 70% at 50% 0%, rgba(241, 236, 226, 0.05), transparent 65%),
+      var(--bg-slab);
+    box-shadow: var(--shadow-slab);
+  }
+
+  .crypt-plot--merged {
+    border: 2px solid var(--kiro-purple);
+    box-shadow: 0 0 18px -8px rgba(144, 70, 255, 0.5), var(--shadow-slab);
+  }
+
+  .crypt-plot--running {
+    border: 2px solid var(--kiro-purple);
+    box-shadow: 0 0 24px -4px rgba(144, 70, 255, 0.6), var(--shadow-slab);
+  }
+
+  .crypt-plot--rejected {
+    border: 2px dashed var(--crimson-seal);
+    box-shadow: 0 0 18px -8px rgba(244, 63, 94, 0.45), var(--shadow-slab);
+  }
+
+  .crypt-plot--waiting {
+    border: 2px dashed var(--arcane-amber);
+    box-shadow: 0 0 18px -8px rgba(245, 158, 11, 0.45), var(--shadow-slab);
+  }
+
+  .crypt-plot--pending {
+    border: 1px solid var(--border-hairline);
+  }
+
+  .crypt-altar-core {
+    border-radius: 9999px;
+    border: 1px solid rgba(144, 70, 255, 0.55);
+    background:
+      radial-gradient(circle at 50% 35%, rgba(144, 70, 255, 0.22), rgba(19, 20, 26, 0.96) 72%);
+    box-shadow:
+      0 0 32px -6px rgba(144, 70, 255, 0.45),
+      inset 0 1px 0 rgba(241, 236, 226, 0.12);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes cryptDashFlow {
+    to {
+      stroke-dashoffset: -22;
+    }
+  }
+
+  @keyframes cryptBorderDraw {
+    from {
+      stroke-dashoffset: 1;
+      opacity: 0.95;
+    }
+    to {
+      stroke-dashoffset: 0;
+      opacity: 0;
+    }
+  }
+
+  html:not([data-ui-reduced-motion="true"]) .crypt-edge-waiting--animated {
+    animation: cryptDashFlow 0.95s linear infinite;
+  }
+
+  html:not([data-ui-reduced-motion="true"]) .crypt-plot--merge-draw {
+    stroke-dasharray: 1;
+    stroke-dashoffset: 1;
+    animation: cryptBorderDraw 650ms var(--ease-out) both;
+  }
 }
 
 /* Legacy Pulse & Shimmer Motion Primitives (transform/opacity only) */

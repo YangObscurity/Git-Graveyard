@@ -35,6 +35,7 @@ import { ReliquaryView } from "@/components/ReliquaryView";
 import { ReliquaryBeforeAfterTable } from "@/components/ReliquaryBeforeAfterTable";
 import { ReliquaryArtifactDownloads } from "@/components/ReliquaryArtifactDownloads";
 import { LiveStateInspector } from "@/components/debug/LiveStateInspector";
+import { ReplayStage } from "@/components/replay/ReplayStage";
 
 export type UiDebugGalleryMode = "fixtures" | "live";
 
@@ -78,6 +79,9 @@ function mapElementSlugToSection(slug?: string): ShowcaseSectionId | "all" {
   if (s.includes("pact")) return "pact";
   if (s.includes("legion")) return "legion";
   if (s.includes("reliquary") || s.includes("relic") || s.includes("artifact")) return "reliquary";
+  if (s.includes("replay") || s.includes("crypt") || s.includes("channel") || s.includes("roster")) {
+    return "replay-stage";
+  }
   return "all";
 }
 
@@ -105,6 +109,8 @@ export function UiDebugGallery({
   const [reducedMotion, setReducedMotion] = useState<boolean>(false);
   const [pactCycleMode, setPactCycleMode] = useState<boolean>(false);
   const [activeReceipt, setActiveReceipt] = useState<SignalChipData | null>(null);
+  const [replayFixtureKind, setReplayFixtureKind] = useState<"t40" | "multi">("multi");
+  const [replayIntroTrigger, setReplayIntroTrigger] = useState<number>(0);
   const [actionLog, setActionLog] = useState<string[]>([
     "[lab] Initialized zero-network UI showcase fixtures",
   ]);
@@ -179,7 +185,7 @@ export function UiDebugGallery({
       data-ui-element="ui-debug-gallery"
       data-ui-state={preset}
       data-ui-variant={viewport}
-      className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6 font-mono text-bone"
+      className="w-full max-w-[1840px] mx-auto px-4 sm:px-6 py-6 space-y-6 font-mono text-bone"
     >
       {/* Header Banner */}
       <header className="crypt-panel-engraved p-5 space-y-4">
@@ -354,7 +360,7 @@ export function UiDebugGallery({
                     : "bg-neutral-900/80 border-white/10 text-ash hover:text-bone"
                 }`}
               >
-                All (6)
+                All ({SHOWCASE_SECTIONS.length})
               </button>
               {SHOWCASE_SECTIONS.map((sec) => (
                 <button
@@ -504,21 +510,21 @@ export function UiDebugGallery({
                   onClick={() => pushLog("Clicked .crypt-btn-primary")}
                   className="crypt-btn-primary px-3.5 py-1.5 rounded text-xs"
                 >
-                  Primary Ritual CTA
+                  Primary action
                 </button>
                 <button
                   type="button"
                   onClick={() => pushLog("Clicked .crypt-btn-ghost")}
                   className="crypt-btn-ghost px-3.5 py-1.5 rounded text-xs"
                 >
-                  Ghost Action
+                  Secondary action
                 </button>
                 <button
                   type="button"
                   onClick={() => pushLog("Clicked .crypt-btn-danger")}
                   className="crypt-btn-danger px-3.5 py-1.5 rounded text-xs"
                 >
-                  Crimson Seal
+                  Danger action
                 </button>
                 <span className="crypt-kbd">Space</span>
                 <span className="crypt-kbd">←/→</span>
@@ -782,6 +788,85 @@ export function UiDebugGallery({
                 </div>
                 <ReliquaryArtifactDownloads {...fixtures.artifactDownloads} />
               </div>
+            </section>
+          )}
+
+          {/* SECTION 7: Replay stage */}
+          {showSection("replay-stage") && (
+            <section
+              data-testid="ui-debug-section-replay-stage"
+              className="crypt-panel p-5 space-y-5 w-full"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
+                <div>
+                  <h2 className="text-sm font-bold text-bone uppercase tracking-wider">
+                    7. Replay stage
+                  </h2>
+                  <p className="text-xs text-ash mt-0.5">
+                    Crypt map, channel graph, timeline, event panel, and roster rendered at full width.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="ui-debug-replay-fixture-t40"
+                    aria-pressed={replayFixtureKind === "t40"}
+                    onClick={() => {
+                      setReplayFixtureKind("t40");
+                      setReplayIntroTrigger(0);
+                      pushLog("Replay stage fixture -> T40-like single-task run");
+                    }}
+                    className={
+                      replayFixtureKind === "t40"
+                        ? "crypt-btn-primary crypt-btn-sm"
+                        : "crypt-btn-ghost crypt-btn-sm"
+                    }
+                  >
+                    T40-like single-task run
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="ui-debug-replay-fixture-multi"
+                    aria-pressed={replayFixtureKind === "multi"}
+                    onClick={() => {
+                      setReplayFixtureKind("multi");
+                      setReplayIntroTrigger(0);
+                      pushLog("Replay stage fixture -> Synthetic 3-task run");
+                    }}
+                    className={
+                      replayFixtureKind === "multi"
+                        ? "crypt-btn-primary crypt-btn-sm"
+                        : "crypt-btn-ghost crypt-btn-sm"
+                    }
+                  >
+                    Synthetic 3-task run
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="ui-debug-replay-start-intro"
+                    onClick={() => {
+                      setReplayIntroTrigger((n) => n + 1);
+                      pushLog("Started Replay stage 10s intro at 2x");
+                    }}
+                    className="crypt-btn-ghost crypt-btn-sm"
+                  >
+                    Start 10s intro (2x)
+                  </button>
+                </div>
+              </div>
+
+              <ReplayStage
+                key={`replay-stage-${replayFixtureKind}`}
+                events={
+                  replayFixtureKind === "t40"
+                    ? fixtures.replayStageT40Like
+                    : fixtures.replayStageMultiTask
+                }
+                autoplayIntro={false}
+                introTrigger={replayIntroTrigger}
+                reducedMotion={reducedMotion ? true : undefined}
+              />
             </section>
           )}
         </div>
