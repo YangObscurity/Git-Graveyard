@@ -2,6 +2,8 @@
 
 import React from "react";
 import type { TaskNode } from "./TaskGraph";
+import { StateGlyph } from "./ui/StateGlyph";
+import { StatusPill } from "./ui/StatusPill";
 
 export interface TaskTableProps {
   tasks: TaskNode[];
@@ -13,6 +15,26 @@ function verdictLabel(verdict?: string | null): string {
   return verdict && verdict.length > 0 ? verdict : "pending";
 }
 
+function stateTone(state: string): "emerald" | "amber" | "crimson" | "neutral" {
+  const s = state.toLowerCase();
+  if (s === "merged" || s === "completed" || s === "done" || s === "running" || s === "in_progress") {
+    return "emerald";
+  }
+  if (s === "in_review") return "amber";
+  if (s === "failed" || s === "error" || s === "abandoned" || s === "rejected") {
+    return "crimson";
+  }
+  return "neutral";
+}
+
+function verdictTone(verdict?: string | null): "emerald" | "amber" | "crimson" | "neutral" {
+  const v = (verdict ?? "").toLowerCase();
+  if (v === "approve" || v === "approved" || v === "pass") return "emerald";
+  if (v === "reject" || v === "rejected" || v === "fail" || v === "failed") return "crimson";
+  if (!v) return "neutral";
+  return "amber";
+}
+
 /**
  * Keyboard-navigable table view of the same tasks shown in TaskGraph. Each row
  * is a real button in the first cell (Tab to a row, Enter/Space to select) and
@@ -22,56 +44,121 @@ function verdictLabel(verdict?: string | null): string {
 export function TaskTable({ tasks, selectedTaskId, onSelectTask }: TaskTableProps) {
   if (tasks.length === 0) {
     return (
-      <div data-testid="task-table" className="crypt-panel text-xs text-ash p-8 text-center">
+      <div
+        data-testid="task-table"
+        className="crypt-panel rounded-2xl text-xs text-[var(--fg-ash)] p-8 text-center"
+      >
         No tasks have been recorded for this run yet.
       </div>
     );
   }
 
   return (
-    <div data-testid="task-table" data-ui-element="task-table" className="crypt-panel overflow-auto p-4">
-      <table className="w-full text-xs border-collapse">
+    <div
+      data-testid="task-table"
+      data-ui-element="task-table"
+      className="crypt-panel rounded-2xl overflow-auto p-4 sm:p-5"
+    >
+      <table className="crypt-table text-xs">
         <caption className="sr-only">Tasks with state, dependencies, attempts and Warden verdict</caption>
         <thead>
-          <tr className="text-dust uppercase tracking-wider text-[11px]">
-            <th scope="col" className="text-left px-2 py-1.5 border-b border-white/10">Task</th>
-            <th scope="col" className="text-left px-2 py-1.5 border-b border-white/10">State</th>
-            <th scope="col" className="text-left px-2 py-1.5 border-b border-white/10">Attempt</th>
-            <th scope="col" className="text-left px-2 py-1.5 border-b border-white/10">Depends on</th>
-            <th scope="col" className="text-left px-2 py-1.5 border-b border-white/10">Warden</th>
+          <tr className="text-[var(--fg-ash)] uppercase tracking-wider text-xs">
+            <th scope="col">Task</th>
+            <th scope="col">State</th>
+            <th scope="col">Attempt</th>
+            <th scope="col">Depends on</th>
+            <th scope="col">Warden</th>
           </tr>
         </thead>
         <tbody>
           {tasks.map((t) => {
             const selected = selectedTaskId === t.taskId;
+            const sTone = stateTone(t.state);
+            const vTone = verdictTone(t.verdict);
+            const sLower = t.state.toLowerCase();
             return (
               <tr
                 key={t.taskId}
                 data-testid={`task-table-row-${t.taskId}`}
                 data-task-id={t.taskId}
                 aria-selected={selected}
-                className={selected ? "bg-emerald-950/30" : ""}
+                className={selected ? "bg-[var(--necromancy-emerald-dim)]" : ""}
               >
-                <td className="px-2 py-1.5 border-b border-white/[0.06]">
+                <td>
                   <button
                     type="button"
                     data-testid={`task-table-select-${t.taskId}`}
                     aria-pressed={selected}
                     onClick={() => onSelectTask?.(t.taskId)}
-                    className="font-semibold text-bone underline-offset-4 hover:underline"
+                    className="font-mono font-bold text-[var(--fg-bone)] underline underline-offset-4 decoration-[var(--border-control)] hover:decoration-[var(--fg-bone)]"
                   >
                     {t.taskId}
                   </button>
                 </td>
-                <td className="px-2 py-1.5 border-b border-white/[0.06] text-parchment">{t.state}</td>
-                <td className="px-2 py-1.5 border-b border-white/[0.06] tabular-nums text-parchment">
+                <td>
+                  <StatusPill
+                    tone={sTone}
+                    pulse={sLower === "running" || sLower === "in_progress"}
+                    label={t.state}
+                    icon={
+                      <StateGlyph
+                        family={
+                          sTone === "emerald"
+                            ? "risen"
+                            : sTone === "amber"
+                            ? "wait"
+                            : sTone === "crimson"
+                            ? "fail"
+                            : "idle"
+                        }
+                        variant={
+                          sLower === "running" || sLower === "in_progress"
+                            ? "play"
+                            : sLower === "in_review"
+                            ? "eye"
+                            : sTone === "emerald"
+                            ? "check"
+                            : sTone === "crimson"
+                            ? "cross"
+                            : "dash"
+                        }
+                      />
+                    }
+                  />
+                </td>
+                <td className="font-mono tabular-nums text-[var(--fg-parchment)]">
                   {typeof t.attempt === "number" ? t.attempt : "-"}
                 </td>
-                <td className="px-2 py-1.5 border-b border-white/[0.06] text-ash">
+                <td className="font-mono text-[var(--fg-ash)]">
                   {t.dependencies.length > 0 ? t.dependencies.join(", ") : "-"}
                 </td>
-                <td className="px-2 py-1.5 border-b border-white/[0.06] text-parchment">
-                  {verdictLabel(t.verdict)}
+                <td>
+                  <StatusPill
+                    tone={vTone}
+                    label={verdictLabel(t.verdict)}
+                    icon={
+                      <StateGlyph
+                        family={
+                          vTone === "emerald"
+                            ? "risen"
+                            : vTone === "crimson"
+                            ? "fail"
+                            : vTone === "amber"
+                            ? "wait"
+                            : "idle"
+                        }
+                        variant={
+                          vTone === "emerald"
+                            ? "seal"
+                            : vTone === "crimson"
+                            ? "seal-broken"
+                            : vTone === "amber"
+                            ? "hourglass"
+                            : "dash"
+                        }
+                      />
+                    }
+                  />
                 </td>
               </tr>
             );

@@ -14,13 +14,13 @@ export interface PactDiffProps {
 
 function classifyDiffLine(line: string): string {
   if (line.startsWith("+") && !line.startsWith("+++")) {
-    return "bg-emerald-950/35 text-emerald-200 border-l-2 border-l-emerald-400/70";
+    return "bg-emerald-950/35 text-[var(--state-risen-fg)] border-l-2 border-l-emerald-400/70";
   }
   if (line.startsWith("-") && !line.startsWith("---")) {
-    return "bg-rose-950/35 text-rose-200 border-l-2 border-l-rose-400/70";
+    return "bg-rose-950/35 text-[var(--state-fail-fg)] border-l-2 border-l-rose-400/70";
   }
   if (line.startsWith("@@")) {
-    return "bg-violet-950/25 text-violet-300";
+    return "bg-violet-950/25 text-[var(--spectral-violet)]";
   }
   return "text-parchment";
 }
@@ -85,7 +85,7 @@ export function PactDiff({
             {addedTaskIds.length > 0 && (
               <div
                 data-testid="pact-diff-added"
-                className="px-2.5 py-1 rounded bg-emerald-950/50 border border-emerald-500/40 text-emerald-300"
+                className="px-2.5 py-1 rounded bg-emerald-950/50 border border-emerald-500/40 text-[var(--state-risen-fg)]"
               >
                 Added: {addedTaskIds.join(", ")}
               </div>
@@ -93,7 +93,7 @@ export function PactDiff({
             {removedTaskIds.length > 0 && (
               <div
                 data-testid="pact-diff-removed"
-                className="px-2.5 py-1 rounded bg-rose-950/50 border border-rose-500/40 text-rose-300"
+                className="px-2.5 py-1 rounded bg-rose-950/50 border border-rose-500/40 text-[var(--state-fail-fg)]"
               >
                 Removed: {removedTaskIds.join(", ")}
               </div>
@@ -101,7 +101,7 @@ export function PactDiff({
             {modifiedTaskIds.length > 0 && (
               <div
                 data-testid="pact-diff-modified"
-                className="px-2.5 py-1 rounded bg-amber-950/50 border border-amber-500/40 text-amber-300"
+                className="px-2.5 py-1 rounded bg-amber-950/50 border border-amber-500/40 text-[var(--state-wait-fg)]"
               >
                 Modified: {modifiedTaskIds.join(", ")}
               </div>
@@ -110,7 +110,7 @@ export function PactDiff({
 
           {/* Raw diff block if provided */}
           {diffText && (
-            <div className="crypt-well p-3 overflow-x-auto text-[11px] leading-relaxed">
+            <div className="crypt-well p-3 overflow-x-auto text-xs leading-relaxed">
               <pre className="whitespace-pre font-mono">
                 {diffText.split("\n").map((line, idx) => (
                   <span

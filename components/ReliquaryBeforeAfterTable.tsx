@@ -253,7 +253,7 @@ export function ReliquaryBeforeAfterTable({
       <StatusPill
         tone={resolveTone(status)}
         label={status}
-        className="text-[10px] px-2 py-0.5 normal-case tracking-wide"
+        className="text-xs px-2.5 py-0.5 normal-case tracking-wide"
       />
     );
   }
@@ -269,14 +269,14 @@ export function ReliquaryBeforeAfterTable({
 
     if (!beforeGood && afterGood) {
       return (
-        <span className="inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono rounded bg-emerald-950/50 border border-emerald-500/35 text-emerald-300">
+        <span className="inline-flex items-center px-2 py-0.5 text-xs font-mono rounded-md bg-emerald-950/50 border border-[var(--necromancy-emerald-border)] text-[var(--state-risen-fg)]">
           ▲ recovered
         </span>
       );
     }
     if (beforeGood && afterBad) {
       return (
-        <span className="inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono rounded bg-rose-950/50 border border-rose-500/35 text-rose-300">
+        <span className="inline-flex items-center px-2 py-0.5 text-xs font-mono rounded-md bg-rose-950/50 border border-[var(--crimson-seal-border)] text-[var(--state-fail-fg)]">
           ▼ regressed
         </span>
       );
@@ -294,7 +294,7 @@ export function ReliquaryBeforeAfterTable({
 
     return (
       <div className="space-y-1.5 text-xs">
-        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
           {renderStatusBadge(cell.status)}
           {deltaTag}
           <span className="text-ash">
@@ -309,7 +309,7 @@ export function ReliquaryBeforeAfterTable({
             type="button"
             data-testid={`view-output-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${phase.toLowerCase()}`}
             onClick={() => setActiveOutput({ label, phase, cell })}
-            className="text-xs text-emerald-400 hover:text-emerald-300 underline underline-offset-2 cursor-pointer font-mono transition-colors"
+            className="text-xs text-[var(--state-risen-fg)] hover:text-bone underline underline-offset-2 cursor-pointer font-mono transition-colors"
           >
             View output
           </button>
@@ -325,39 +325,39 @@ export function ReliquaryBeforeAfterTable({
       data-ui-element="reliquary-before-after"
       data-ui-state={hasPopulatedAfter ? "populated" : "unpopulated"}
     >
-      <div className="crypt-panel overflow-hidden">
+      <div className="crypt-panel rounded-2xl overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-sm font-mono" data-testid="before-after-table">
+          <table className="crypt-table w-full text-left border-collapse text-sm font-mono" data-testid="before-after-table">
             <thead>
-              <tr className="border-b border-white/10 bg-recessed/90 text-[11px] text-ash uppercase tracking-wider">
-                <th className="px-4 py-3 w-1/4">Verification Step</th>
-                <th className="px-4 py-3 w-3/8">Before (Tomb)</th>
-                <th className="px-4 py-3 w-3/8">After (Relic)</th>
+              <tr className="border-b border-[var(--border-engraved)] bg-[var(--bg-recessed)] text-xs text-ash uppercase tracking-wider">
+                <th className="px-5 py-3.5 w-1/4">Verification Step</th>
+                <th className="px-5 py-3.5 w-3/8">Before (Tomb)</th>
+                <th className="px-5 py-3.5 w-3/8">After (Relic)</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-white/[0.06]">
+            <tbody className="divide-y divide-[var(--border-hairline)]">
               {rows.map((r) => {
                 const isAddedRow = r.label === "Tests added by skeletons";
                 return (
                   <tr
                     key={r.key}
-                    className={`hover:bg-slab-hover/60 transition-colors ${
-                      isAddedRow ? "bg-emerald-950/10 border-t border-emerald-500/20" : ""
+                    className={`hover:bg-[var(--bg-slab-hover)] transition-colors ${
+                      isAddedRow ? "bg-emerald-950/10 border-t border-[var(--necromancy-emerald-border)]" : ""
                     }`}
                     data-testid={`row-${r.key}`}
                   >
-                    <td className="px-4 py-3.5 align-top font-semibold text-bone">
+                    <td className="px-5 py-4 align-top font-semibold text-bone">
                       <div>{r.label}</div>
                       {isAddedRow && (
-                        <div className="text-xs font-normal text-dust mt-0.5">
+                        <div className="text-xs font-normal text-dust mt-1">
                           Separate verification of skeleton-authored test suite
                         </div>
                       )}
                     </td>
-                    <td className="px-4 py-3.5 align-top" data-testid={`cell-${r.key}-before`}>
+                    <td className="px-5 py-4 align-top" data-testid={`cell-${r.key}-before`}>
                       {renderCell(r.label, "Before", r.before)}
                     </td>
-                    <td className="px-4 py-3.5 align-top" data-testid={`cell-${r.key}-after`}>
+                    <td className="px-5 py-4 align-top" data-testid={`cell-${r.key}-after`}>
                       {renderCell(r.label, "After", r.after, r.before)}
                     </td>
                   </tr>
@@ -375,15 +375,15 @@ export function ReliquaryBeforeAfterTable({
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
           data-testid="output-modal"
         >
-          <div className="w-full max-w-2xl crypt-panel-engraved p-6 space-y-4 font-mono">
-            <div className="flex justify-between items-center border-b border-white/10 pb-3">
+          <div className="w-full max-w-2xl crypt-panel-engraved rounded-2xl p-6 space-y-4 font-mono">
+            <div className="flex justify-between items-center border-b border-[var(--border-hairline)] pb-3">
               <h3 className="text-sm font-semibold text-bone">
                 Output: {activeOutput.label} ({activeOutput.phase})
               </h3>
               <button
                 type="button"
                 onClick={() => setActiveOutput(null)}
-                className="crypt-btn-ghost text-xs px-2.5 py-1 rounded"
+                className="crypt-btn-ghost crypt-btn-sm rounded-xl"
                 data-testid="close-output-modal"
               >
                 Close
@@ -394,7 +394,7 @@ export function ReliquaryBeforeAfterTable({
               {activeOutput.cell.command && (
                 <div>
                   <span className="text-dust">Command: </span>
-                  <span className="text-emerald-300 font-mono">{activeOutput.cell.command}</span>
+                  <span className="text-[var(--state-risen-fg)] font-mono">{activeOutput.cell.command}</span>
                 </div>
               )}
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -413,7 +413,7 @@ export function ReliquaryBeforeAfterTable({
               </div>
             </div>
 
-            <div className="crypt-well p-3.5 max-h-96 overflow-y-auto">
+            <div className="crypt-well rounded-xl p-4 max-h-96 overflow-y-auto">
               <pre
                 className="text-xs text-parchment font-mono whitespace-pre-wrap break-all"
                 data-testid="output-content"

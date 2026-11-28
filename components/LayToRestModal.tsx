@@ -1,6 +1,8 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef } from "react";
+import { StateGlyph } from "./ui/StateGlyph";
+import { glossary } from "@/lib/copy/glossary";
 
 export interface LayToRestModalProps {
   /** Skeleton being laid to rest, shown in the heading for context. */
@@ -102,27 +104,31 @@ export function LayToRestModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="lay-to-rest-title"
-      className="crypt-panel border-rose-500/45 bg-rose-950/30 p-4 space-y-3"
+      className="crypt-panel rounded-2xl border-[var(--crimson-seal-border)] bg-[var(--crimson-seal-dim)] p-5 space-y-4"
     >
-      <div className="space-y-1">
-        <h3
-          id="lay-to-rest-title"
-          className="text-sm font-bold text-rose-200 uppercase tracking-wider"
-        >
-          Lay this Skeleton to rest?
-        </h3>
-        <p className="text-xs text-parchment">
+      <div className="space-y-1.5">
+        <div className="flex items-center gap-2">
+          <StateGlyph family="fail" variant="coffin" className="w-4 h-4" />
+          <h3
+            id="lay-to-rest-title"
+            title={glossary.Lay_to_rest}
+            className="text-sm font-bold text-[var(--state-fail-fg)] uppercase tracking-wider"
+          >
+            Lay this Skeleton to rest?
+          </h3>
+        </div>
+        <p className="text-xs text-[var(--fg-parchment)] leading-relaxed">
           {role ? `${role} ` : "Skeleton "}
           {skeletonId} will stop and its task will become abandoned. Choose what
           to do with its work.
         </p>
       </div>
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap gap-2.5">
         <button
           type="button"
           data-testid="lay-to-rest-keep"
           onClick={onKeep}
-          className="crypt-btn-ghost px-3 py-1.5 text-xs rounded"
+          className="crypt-btn-ghost crypt-btn-sm"
         >
           Keep its commits
         </button>
@@ -130,7 +136,7 @@ export function LayToRestModal({
           type="button"
           data-testid="lay-to-rest-discard"
           onClick={onDiscard}
-          className="crypt-btn-danger px-3 py-1.5 text-xs rounded"
+          className="crypt-btn-danger crypt-btn-sm"
         >
           Discard its work
         </button>
@@ -138,7 +144,7 @@ export function LayToRestModal({
           type="button"
           data-testid="lay-to-rest-cancel"
           onClick={onCancel}
-          className="crypt-btn-ghost px-3 py-1.5 text-xs rounded text-ash"
+          className="crypt-btn-ghost crypt-btn-sm"
         >
           Cancel
         </button>

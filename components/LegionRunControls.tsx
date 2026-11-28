@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { StateGlyph } from "./ui/StateGlyph";
 import { StatusPill } from "./ui/StatusPill";
 
 export interface LegionRunControlsProps {
@@ -46,15 +47,15 @@ export function LegionRunControls({
       data-ui-state={uiState}
       data-ui-variant={isAdmin ? "admin" : "standard"}
       data-run-id={runId}
-      className="crypt-panel p-4 font-mono text-bone"
+      className="crypt-panel rounded-2xl p-4 sm:p-5 text-[var(--fg-bone)]"
     >
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3.5">
         <div className="flex items-center gap-3 flex-wrap">
           <div>
-            <span className="text-[11px] uppercase tracking-wider text-dust block">
+            <span className="text-xs uppercase tracking-wider text-[var(--fg-ash)] block">
               Command Controls
             </span>
-            <span className="text-sm font-semibold text-bone">
+            <span className="text-sm font-semibold text-[var(--fg-bone)]">
               Run State: {isPaused ? "Paused" : uiState === "terminal" ? "Terminal" : "Active"}
             </span>
           </div>
@@ -62,18 +63,24 @@ export function LegionRunControls({
             tone={isPaused ? "amber" : uiState === "terminal" ? "neutral" : "emerald"}
             pulse={!isPaused && uiState !== "terminal"}
             label={isPaused ? "Paused" : uiState === "terminal" ? "Concluded" : "Active"}
+            icon={
+              <StateGlyph
+                family={isPaused ? "wait" : uiState === "terminal" ? "idle" : "risen"}
+                variant={isPaused ? "hourglass" : uiState === "terminal" ? "dash" : "play"}
+              />
+            }
             uiState={uiState}
           />
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Pause / Resume (Requirement 37.15) */}
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Pause / Resume */}
           {isPaused ? (
             <button
               type="button"
               onClick={onResume}
               disabled={controlsDisabled}
-              className="crypt-btn-primary px-3 py-1.5 text-xs rounded"
+              className="crypt-btn-primary crypt-btn-sm"
             >
               Resume
             </button>
@@ -82,16 +89,18 @@ export function LegionRunControls({
               type="button"
               onClick={onPause}
               disabled={controlsDisabled}
-              className="crypt-btn-ghost px-3 py-1.5 text-xs rounded"
+              className="crypt-btn-ghost crypt-btn-sm"
             >
               Pause run
             </button>
           )}
 
-          {/* Stop run behind confirmation (Requirement 37.15) */}
+          {/* Stop run behind confirmation */}
           {showStopConfirm ? (
-            <div className="crypt-well flex items-center space-x-1.5 border-rose-500/40 px-2.5 py-1">
-              <span className="text-xs text-rose-200">Stop run?</span>
+            <div className="crypt-well rounded-xl flex items-center gap-2 border-[var(--crimson-seal-border)] px-3 py-1.5">
+              <span className="text-xs text-[var(--state-fail-fg)] font-semibold">
+                Stop run?
+              </span>
               <button
                 type="button"
                 onClick={() => {
@@ -99,14 +108,14 @@ export function LegionRunControls({
                   onStop?.();
                 }}
                 disabled={controlsDisabled}
-                className="crypt-btn-danger px-2.5 py-0.5 text-xs rounded"
+                className="crypt-btn-danger crypt-btn-sm"
               >
                 Confirm stop
               </button>
               <button
                 type="button"
                 onClick={() => setShowStopConfirm(false)}
-                className="crypt-btn-ghost px-2 py-0.5 text-xs rounded"
+                className="crypt-btn-ghost crypt-btn-sm"
               >
                 Cancel
               </button>
@@ -116,17 +125,19 @@ export function LegionRunControls({
               type="button"
               onClick={() => setShowStopConfirm(true)}
               disabled={controlsDisabled}
-              className="crypt-btn-danger px-3 py-1.5 text-xs rounded"
+              className="crypt-btn-danger crypt-btn-sm"
             >
               Stop run
             </button>
           )}
 
-          {/* Kill shown ONLY to Admin (Requirement 37.15) */}
+          {/* Kill shown ONLY to Admin */}
           {isAdmin &&
             (showKillConfirm ? (
-              <div className="crypt-well flex items-center space-x-1.5 border-rose-500/60 bg-rose-950/60 px-2.5 py-1">
-                <span className="text-xs text-rose-200 font-semibold">Force kill run?</span>
+              <div className="crypt-well rounded-xl flex items-center gap-2 border-[var(--crimson-seal-border)] bg-[var(--crimson-seal-dim)] px-3 py-1.5">
+                <span className="text-xs text-[var(--state-fail-fg)] font-semibold">
+                  Force kill run?
+                </span>
                 <button
                   type="button"
                   onClick={() => {
@@ -134,14 +145,14 @@ export function LegionRunControls({
                     onKill?.();
                   }}
                   disabled={controlsDisabled}
-                  className="crypt-btn-danger px-2.5 py-0.5 text-xs rounded font-semibold"
+                  className="crypt-btn-danger crypt-btn-sm"
                 >
                   Confirm kill
                 </button>
                 <button
                   type="button"
                   onClick={() => setShowKillConfirm(false)}
-                  className="crypt-btn-ghost px-2 py-0.5 text-xs rounded"
+                  className="crypt-btn-ghost crypt-btn-sm"
                 >
                   Cancel
                 </button>
@@ -151,7 +162,7 @@ export function LegionRunControls({
                 type="button"
                 onClick={() => setShowKillConfirm(true)}
                 disabled={controlsDisabled}
-                className="crypt-btn-danger px-3 py-1.5 text-xs rounded"
+                className="crypt-btn-danger crypt-btn-sm"
                 title="Admin only command"
               >
                 Kill

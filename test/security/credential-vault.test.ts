@@ -564,3 +564,36 @@ describe("credential-vault: CredentialVault class and factory", () => {
     assert.equal(pubRes.record.status, "approved");
   });
 });
+
+describe("production live runs require a passing pre-promotion audit (Requirement 44.1)", () => {
+  const base = {
+    contentUseOptOutSet: true,
+    environment: "production" as const,
+    kiroApiKeyProd: "prod-key-value",
+  };
+
+  it("refuses when no promotion gate snapshot is supplied", () => {
+    const result = validateLiveRunEligibility(base);
+    assert.equal(result.allowed, false);
+    assert.ok(result.violations.some((v) => /pre-promotion audit/.test(v)));
+  });
+
+  it("refuses when the G1 audit has not passed", () => {
+    const result = validateLiveRunEligibility({ ...base, promotionGate: { g1Passed: false } });
+    assert.equal(result.allowed, false);
+  });
+
+  it("allows when the G1 audit passed", () => {
+    const result = validateLiveRunEligibility({ ...base, promotionGate: { g1Passed: true } });
+    assert.equal(result.allowed, true);
+  });
+
+  it("development live runs do not need the promotion gate", () => {
+    const result = validateLiveRunEligibility({
+      contentUseOptOutSet: true,
+      environment: "development",
+      kiroApiKeyDev: "dev-key-value",
+    });
+    assert.equal(result.allowed, true);
+  });
+});
