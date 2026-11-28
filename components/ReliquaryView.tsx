@@ -26,6 +26,7 @@ import {
 import {
   ReliquaryArtifactDownloads,
   type ReliquaryArtifactItem,
+  type ServedArtifactChecksum,
 } from "./ReliquaryArtifactDownloads";
 import { OpenInKiroHandoff } from "./OpenInKiroHandoff";
 import type {
@@ -61,6 +62,7 @@ export interface ReliquaryViewProps {
   hunks?: DiffHunk[];
   tasks?: TaskLedgerItem[];
   artifacts?: ReliquaryArtifactItem[];
+  servedArtifacts?: Record<string, ServedArtifactChecksum>;
   initialEvents?: EventEnvelope[];
   certificate?: KiroHandoffCertificate | null;
 }
@@ -230,6 +232,35 @@ export function parseEventsData(events: EventEnvelope[]): {
   const discoveredTasks: Record<string, TaskLedgerItem> = {};
   const discoveredArtifacts: ReliquaryArtifactItem[] = [];
 
+  const upsertArtifact = (entry: ReliquaryArtifactItem) => {
+    const idx = discoveredArtifacts.findIndex((item) => item.id === entry.id);
+    if (idx === -1) {
+      discoveredArtifacts.push(entry);
+      return;
+    }
+    const prev = discoveredArtifacts[idx];
+    const nextFileName =
+      entry.fileName && entry.fileName !== "artifact"
+        ? entry.fileName
+        : prev.fileName;
+    const nextName =
+      entry.name && entry.name !== entry.kind
+        ? entry.name
+        : prev.name !== prev.kind
+        ? prev.name
+        : nextFileName !== "artifact"
+        ? nextFileName
+        : entry.name;
+    discoveredArtifacts[idx] = {
+      ...prev,
+      ...entry,
+      fileName: nextFileName,
+      name: nextName,
+      size: entry.size !== undefined ? entry.size : prev.size,
+      sha256: entry.sha256 !== undefined ? entry.sha256 : prev.sha256,
+    };
+  };
+
   for (const ev of events) {
     if (ev.kind === "admin.hide") {
       isHidden = true;
@@ -312,7 +343,7 @@ export function parseEventsData(events: EventEnvelope[]): {
         for (const [k, item] of Object.entries(rawArtifacts)) {
           if (item && typeof item === "object") {
             const artObj = item as Record<string, unknown>;
-            discoveredArtifacts.push({
+            upsertArtifact({
               id: k,
               name: String(artObj.fileName || artObj.name || k),
               fileName: String(artObj.fileName || k),
@@ -327,10 +358,19 @@ export function parseEventsData(events: EventEnvelope[]): {
 
     if (ev.kind === "artifact.ready") {
       const data = ev.data as Record<string, unknown>;
-      discoveredArtifacts.push({
+      const pathBase =
+        typeof data?.path === "string" && data.path.length > 0
+          ? data.path.split(/[\\/]/).pop()
+          : undefined;
+      const fileName = String(data?.fileName || pathBase || "artifact");
+      upsertArtifact({
         id: String(data?.kind || `art-${discoveredArtifacts.length}`),
-        name: String(data?.fileName || data?.name || data?.kind),
-        fileName: String(data?.fileName || "artifact"),
+        name: String(
+          data?.fileName ||
+            data?.name ||
+            (fileName !== "artifact" ? fileName : data?.kind)
+        ),
+        fileName,
         kind: String(data?.kind || "patch"),
         size: typeof data?.byteSize === "number" ? data.byteSize : undefined,
         sha256: typeof data?.sha256 === "string" ? data.sha256 : undefined,
@@ -453,6 +493,7 @@ export function ReliquaryView({
   hunks: propHunks,
   tasks: propTasks,
   artifacts: propArtifacts,
+  servedArtifacts,
   initialEvents,
   certificate: propCertificate,
 }: ReliquaryViewProps) {
@@ -596,6 +637,8 @@ export function ReliquaryView({
     }
   }, [propCertificate]);
 
+  const hasServedArtifacts = servedArtifacts !== undefined;
+
   // If initial props are omitted, fetch BOTH /api/runs/[runId] (authoritative) AND /api/runs/[runId]/events?from=1 (supplement/fallback)
   useEffect(() => {
     if (initialOutcome || propBeforeAfterRows || initialEvents) {
@@ -688,7 +731,11 @@ export function ReliquaryView({
           if (Array.isArray(runData.tasks) && runData.tasks.length > 0) {
             setTasks(runData.tasks);
           }
-          if (Array.isArray(runData.artifacts) && runData.artifacts.length > 0) {
+          if (
+            Array.isArray(runData.artifacts) &&
+            runData.artifacts.length > 0 &&
+            !hasServedArtifacts
+          ) {
             setArtifacts(runData.artifacts);
           }
           if (runData.run) {
@@ -714,9 +761,43 @@ export function ReliquaryView({
           }
         }
 
+        const parsed =
+          eventsData && eventsData.length > 0
+            ? parseEventsData(eventsData)
+            : null;
+
+        // When servedArtifacts is provided, keep recorded build-time checksums
+        // from events separate from the disk checksums returned by /api/runs/[runId].
+        if (hasServedArtifacts) {
+          const runArts =
+            Array.isArray(runData?.artifacts) && runData.artifacts.length > 0
+              ? (runData.artifacts as ReliquaryArtifactItem[])
+              : null;
+          const recordedArts = parsed?.artifacts ?? null;
+          if (runArts && eventsData && eventsData.length > 0) {
+            const merged = runArts.map((runArt) => {
+              const rec = recordedArts?.find(
+                (r) =>
+                  r.id === runArt.id ||
+                  r.kind === runArt.kind ||
+                  r.fileName === runArt.fileName
+              );
+              return {
+                ...runArt,
+                sha256: rec?.sha256 ?? null,
+                size: rec?.size ?? null,
+              };
+            });
+            setArtifacts(merged);
+          } else if (runArts) {
+            setArtifacts(runArts);
+          } else if (recordedArts) {
+            setArtifacts(recordedArts);
+          }
+        }
+
         // Supplement/fallback from events
-        if (eventsData && eventsData.length > 0) {
-          const parsed = parseEventsData(eventsData);
+        if (parsed) {
           if (!runData?.outcome && parsed.outcome !== undefined) {
             setOutcome(parsed.outcome);
           }
@@ -740,7 +821,11 @@ export function ReliquaryView({
           if ((!runData?.tasks || runData.tasks.length === 0) && parsed.tasks) {
             setTasks(Object.values(parsed.tasks));
           }
-          if ((!runData?.artifacts || runData.artifacts.length === 0) && parsed.artifacts) {
+          if (
+            !hasServedArtifacts &&
+            (!runData?.artifacts || runData.artifacts.length === 0) &&
+            parsed.artifacts
+          ) {
             setArtifacts(parsed.artifacts);
           }
           if (runData?.phase === undefined && parsed.packing !== undefined) {
@@ -767,7 +852,7 @@ export function ReliquaryView({
     return () => {
       cancelled = true;
     };
-  }, [runId, initialOutcome, propBeforeAfterRows, initialEvents]);
+  }, [runId, initialOutcome, propBeforeAfterRows, initialEvents, hasServedArtifacts]);
 
   // Plain words for loading state
   if (loading) {
@@ -1213,6 +1298,7 @@ export function ReliquaryView({
         <ReliquaryArtifactDownloads
           runId={runId}
           artifacts={artifacts}
+          servedArtifacts={servedArtifacts}
           packing={packing}
           noTasksMerged={noTasksMerged}
         />
