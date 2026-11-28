@@ -13,6 +13,11 @@ import {
   registerRunNetworkPolicy,
 } from "../backend/network-policy";
 import { BOX_COMMAND_ENV } from "../backend/box-env";
+import {
+  inspectRepositoryManifests,
+  isPytestCollectExitCode5,
+} from "../exhume/script-detector";
+import type { FileEntry } from "../exhume/types";
 import { neutralizeUntrustedContent } from "../security/untrusted-content";
 import type { EventEnvelope, EventInput, EventStore } from "../events/event-store";
 import { getDefaultEventStore } from "../events/event-store";
@@ -32,6 +37,7 @@ import {
   validateWardenVerdict,
 } from "../warden/warden-review";
 import type {
+  ReviewCheckResult,
   WardenVerdictRecord,
 } from "../warden/types";
 import {
@@ -1898,23 +1904,31 @@ export class TaskDispatcher {
           }
         }
 
-        let hasPkgJson = false;
-        let hasBuild = false;
-        let hasTests = false;
-        try {
-          const pkgPath = path.join(wardenAuditDir, "package.json");
-          if (fs.existsSync(pkgPath)) {
-            hasPkgJson = true;
-            const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8"));
-            hasBuild = Boolean(
-              pkg.scripts?.build && String(pkg.scripts.build).trim().length > 0
-            );
-            hasTests = Boolean(
-              pkg.scripts?.test &&
-                !String(pkg.scripts.test).includes("no test specified")
-            );
-          }
-        } catch {}
+        const inspection = inspectRepositoryManifests(
+          this.collectAuditManifestInputs(wardenAuditDir)
+        );
+        const hasManifest = inspection.manifestFiles.length > 0;
+        const isPython = inspection.primaryLanguage === "python";
+        const installCmd: string[] = !hasManifest
+          ? []
+          : isPython
+          ? [...inspection.installCommand]
+          : ["npm", "install", "--ignore-scripts"];
+        const hasBuild =
+          hasManifest && !isPython && Boolean(inspection.build.hasBuildScript);
+        const buildCmd: string[] =
+          hasBuild && inspection.build.command
+            ? [...inspection.build.command]
+            : hasBuild
+            ? ["npm", "run", "build"]
+            : [];
+        const hasTests = hasManifest && Boolean(inspection.test.hasTests);
+        const testCmd: string[] =
+          hasTests && inspection.test.testCommand
+            ? [...inspection.test.testCommand]
+            : hasTests && !isPython
+            ? ["npm", "test"]
+            : [];
 
         const containerEnv = {
           ...BOX_COMMAND_ENV,
@@ -1940,49 +1954,89 @@ export class TaskDispatcher {
           };
         };
 
-        const installCheck = hasPkgJson
-          ? await runAuditCmd(["npm", "install", "--ignore-scripts"], "install")
-          : { ok: true, exitCode: 0, ref: "cmd:no-package-json", reason: undefined };
+        const runAuditTestCmd = async (tag: string) => {
+          const res = await runAuditCmd(testCmd, tag);
+          if (isPython && isPytestCollectExitCode5(res.exitCode)) {
+            return {
+              ok: true,
+              ref: res.ref,
+              status: "no tests found",
+              reason: "no tests found",
+            };
+          }
+          return res;
+        };
 
-        const buildCheck =
-          installCheck.ok && hasBuild
-            ? await runAuditCmd(["npm", "run", "build"], "build")
-            : installCheck.ok
-            ? { ok: true, exitCode: 0, ref: "cmd:no-build-script", reason: undefined }
-            : {
-                ok: false,
-                exitCode: installCheck.exitCode,
-                ref: installCheck.ref,
-                reason: "Skipped build after install failure",
-              };
+        const installCheck: ReviewCheckResult = !hasManifest
+          ? {
+              ok: false,
+              ref: "cmd:no-manifest",
+              reason: "No recognised manifest found; install not run",
+            }
+          : installCmd.length > 0
+          ? await runAuditCmd(installCmd, "install")
+          : {
+              ok: false,
+              ref: "cmd:no-manifest",
+              reason: "No install command resolved; install not run",
+            };
+
+        const buildCheck: ReviewCheckResult = !hasManifest
+          ? {
+              ok: false,
+              ref: "cmd:no-manifest",
+              reason: "No recognised manifest found; build not run",
+            }
+          : installCheck.ok && hasBuild && buildCmd.length > 0
+          ? await runAuditCmd(buildCmd, "build")
+          : installCheck.ok
+          ? { ok: true, exitCode: 0, ref: "cmd:no-build-script", reason: undefined }
+          : {
+              ok: false,
+              ...(typeof installCheck.exitCode === "number"
+                ? { exitCode: installCheck.exitCode }
+                : {}),
+              ref: installCheck.ref,
+              reason: "Skipped build after install failure",
+            };
 
         const trimmedAccept = (acceptanceCommand ?? "").trim();
         const parsedAccept =
           trimmedAccept && /[;&|<>`]|\|\||&&|\$\(/.test(trimmedAccept)
             ? ["sh", "-c", trimmedAccept]
             : this.splitCommandArgv(acceptanceCommand);
-        const acceptCheck = !installCheck.ok
+        const acceptCheck: ReviewCheckResult = !installCheck.ok
           ? {
               ok: false,
-              exitCode: installCheck.exitCode,
+              ...(typeof installCheck.exitCode === "number"
+                ? { exitCode: installCheck.exitCode }
+                : {}),
               ref: installCheck.ref,
               reason: "Skipped acceptance after install failure",
             }
           : parsedAccept.length > 0
           ? await runAuditCmd(parsedAccept, "accept")
-          : hasTests
-          ? await runAuditCmd(["npm", "test"], "accept")
+          : hasTests && testCmd.length > 0
+          ? await runAuditTestCmd("accept")
           : { ok: true, exitCode: 0, ref: "cmd:acceptance-default", reason: undefined };
 
-        const testsCheck = !installCheck.ok
+        const testsCheck: ReviewCheckResult = !hasManifest
           ? {
               ok: false,
-              exitCode: installCheck.exitCode,
+              ref: "cmd:no-manifest",
+              reason: "No recognised manifest found; tests not run",
+            }
+          : !installCheck.ok
+          ? {
+              ok: false,
+              ...(typeof installCheck.exitCode === "number"
+                ? { exitCode: installCheck.exitCode }
+                : {}),
               ref: installCheck.ref,
               reason: "Skipped tests after install failure",
             }
-          : hasTests
-          ? await runAuditCmd(["npm", "test"], "tests")
+          : hasTests && testCmd.length > 0
+          ? await runAuditTestCmd("tests")
           : { ok: true, exitCode: 0, ref: "cmd:no-test-script", reason: undefined };
 
         return buildVerdictRecord(candidate.candidateSha, {
@@ -2281,6 +2335,80 @@ export class TaskDispatcher {
       "-m",
       `feat(${task.id}): ${task.title}`,
     ]);
+  }
+
+  private collectAuditManifestInputs(treeDir: string): {
+    files: FileEntry[];
+    packageJson?: string;
+    pyprojectToml?: string;
+    setupPy?: string;
+    pipfile?: string;
+    requirementsTxt?: string;
+  } {
+    const files: FileEntry[] = [];
+    const walk = (dir: string, prefix: string): void => {
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        if (
+          entry.name === ".git" ||
+          entry.name === ".kiro" ||
+          entry.name === "node_modules" ||
+          entry.isSymbolicLink()
+        ) {
+          continue;
+        }
+        const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walk(full, rel);
+        } else if (entry.isFile()) {
+          const base = entry.name;
+          const lower = base.toLowerCase();
+          const shouldRead =
+            base === "package.json" ||
+            base === "pyproject.toml" ||
+            base === "setup.py" ||
+            base === "setup.cfg" ||
+            base === "tox.ini" ||
+            base === "Pipfile" ||
+            (lower.startsWith("requirements") && lower.endsWith(".txt"));
+          let content: string | undefined;
+          if (shouldRead) {
+            try {
+              content = fs.readFileSync(full, "utf-8");
+            } catch {
+              content = undefined;
+            }
+          }
+          files.push(content !== undefined ? { path: rel, content } : { path: rel });
+        }
+      }
+    };
+    walk(treeDir, "");
+
+    const readOpt = (name: string): string | undefined => {
+      const p = path.join(treeDir, name);
+      if (!fs.existsSync(p)) return undefined;
+      try {
+        return fs.readFileSync(p, "utf-8");
+      } catch {
+        return undefined;
+      }
+    };
+
+    return {
+      files,
+      packageJson: readOpt("package.json"),
+      pyprojectToml: readOpt("pyproject.toml"),
+      setupPy: readOpt("setup.py"),
+      pipfile: readOpt("Pipfile"),
+      requirementsTxt: readOpt("requirements.txt"),
+    };
   }
 
   private copyTreeExcluding(srcDir: string, destDir: string): void {
