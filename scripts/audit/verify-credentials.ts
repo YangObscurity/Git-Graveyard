@@ -1,5 +1,5 @@
 #!/usr/bin/env tsx
-// WP-29 Task 29.4: Credential rotation verifier (CLI + library).
+// Task 29.4: Credential rotation verifier (CLI + library).
 //
 // Compares production vs development credential fingerprints (SHA-256 digests) to verify
 // every production credential (Kiro key, sandbox key, invite codes, GitHub tokens) is
@@ -51,14 +51,14 @@ export interface CredentialFingerprint {
   name: string;
   devFingerprint: string;
   prodFingerprint: string;
+  /** The production value differs from the development value (not a proof of revocation). */
   distinct: boolean;
-  fresh: boolean;
 }
 
 export interface CredentialRotationResult {
   ok: boolean;
   fingerprints: CredentialFingerprint[];
-  revoked: Array<{ name: string; rejected: boolean }>;
+  revoked: Array<{ name: string; rejected: boolean; method: "live-probe" | "distinct-from-prod" }>;
   failures: string[];
 }
 
@@ -107,11 +107,11 @@ export function verifyCredentialRotation(
       devFingerprint,
       prodFingerprint,
       distinct,
-      fresh: distinct,
     });
   }
 
-  const revoked: Array<{ name: string; rejected: boolean }> = [];
+  const revoked: Array<{ name: string; rejected: boolean; method: "live-probe" | "distinct-from-prod" }> = [];
+  let liveProbes = 0;
 
   for (const probe of Array.isArray(input?.revokedProbes) ? input.revokedProbes : []) {
     if (!probe || typeof probe.name !== "string") {
@@ -130,7 +130,8 @@ export function verifyCredentialRotation(
         `Revoked development credential '${probe.name}' still authenticates post-promotion.`
       );
     }
-    revoked.push({ name: probe.name, rejected });
+    liveProbes += 1;
+    revoked.push({ name: probe.name, rejected, method: "live-probe" });
   }
 
   for (const entry of Array.isArray(input?.revokedCredentials)
@@ -148,11 +149,18 @@ export function verifyCredentialRotation(
         `Revoked development credential '${entry.name}' still matches an active production credential.`
       );
     }
-    revoked.push({ name: entry.name, rejected });
+    // Offline this only shows the dev value differs from every active production value; it does
+    // not prove the dev credential was revoked. Revocation needs a live authentication probe.
+    revoked.push({ name: entry.name, rejected, method: "distinct-from-prod" });
   }
 
   if (revoked.length === 0) {
     failures.push("No revoked development credentials were checked.");
+  }
+  if (liveProbes === 0) {
+    failures.push(
+      "No live authentication probe ran, so revocation of development credentials is not proven."
+    );
   }
 
   return { ok: failures.length === 0, fingerprints, revoked, failures };

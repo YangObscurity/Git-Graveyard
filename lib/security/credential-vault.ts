@@ -2,6 +2,7 @@
 // Requirements: 42.7, 42.8, 42.9, 42.10, 42.11, 42.12, 42.13, 42.14, 42.15, 42.17, 42.19, 42.20
 
 import { redactObject, scanTextForSecrets } from "./redactor";
+import type { PromotionGateSnapshot } from "../audit/promotion-gate";
 
 export type ExecutionEnvironment = "development" | "production";
 
@@ -78,6 +79,11 @@ export interface LiveRunEligibilityConfig {
   readonly environment: ExecutionEnvironment;
   readonly kiroApiKeyDev?: string;
   readonly kiroApiKeyProd?: string;
+  /**
+   * Promotion gate snapshot (Requirement 44). In production a live run is refused unless a signed,
+   * passing pre-promotion (G1) audit is present; a missing snapshot fails closed.
+   */
+  readonly promotionGate?: Pick<PromotionGateSnapshot, "g1Passed"> | null;
 }
 
 export interface LiveRunEligibilityResult {
@@ -819,6 +825,11 @@ export function validateLiveRunEligibility(
   } else if (config.environment === "production") {
     if (!config.kiroApiKeyProd || !config.kiroApiKeyProd.trim()) {
       violations.push("Production Kiro API key is missing");
+    }
+    if (config.promotionGate?.g1Passed !== true) {
+      violations.push(
+        "No signed, passing pre-promotion audit is recorded; production live runs are refused (Requirement 44.1)"
+      );
     }
   }
 
