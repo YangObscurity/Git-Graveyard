@@ -5,6 +5,12 @@ import { CryptOrnament } from "@/components/ui/CryptOrnament";
 import { StateGlyph } from "@/components/ui/StateGlyph";
 import { StatusPill } from "@/components/ui/StatusPill";
 
+export interface ServedArtifactChecksum {
+  fileName?: string;
+  byteSize: number;
+  sha256: string;
+}
+
 export interface ReliquaryArtifactItem {
   id: string;
   name: string;
@@ -12,6 +18,8 @@ export interface ReliquaryArtifactItem {
   kind: "patch" | "spec" | "report" | "events" | "certificate" | string;
   size?: number | null;
   sha256?: string | null;
+  servedSize?: number | null;
+  servedSha256?: string | null;
   downloadUrl?: string | null;
   content?: string | null;
   missing?: boolean;
@@ -20,9 +28,12 @@ export interface ReliquaryArtifactItem {
 export interface ReliquaryArtifactDownloadsProps {
   runId: string;
   artifacts?: ReliquaryArtifactItem[];
+  servedArtifacts?: Record<string, ServedArtifactChecksum>;
   packing?: boolean;
   noTasksMerged?: boolean;
 }
+
+const BYTE_COUNT_FORMAT = new Intl.NumberFormat("en-US");
 
 export function formatByteSize(bytes?: number | null): string {
   if (bytes === undefined || bytes === null || bytes < 0) {
@@ -35,6 +46,43 @@ export function formatByteSize(bytes?: number | null): string {
     return `${(bytes / 1024).toFixed(1)} KB`;
   }
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function formatByteSizeDetail(bytes?: number | null): string {
+  if (bytes === undefined || bytes === null || bytes < 0) {
+    return "-";
+  }
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+  return `${formatByteSize(bytes)} (${BYTE_COUNT_FORMAT.format(bytes)} bytes)`;
+}
+
+function normalizeSha256(value?: string | null): string | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function lookupServedArtifact(
+  art: ReliquaryArtifactItem,
+  servedArtifacts?: Record<string, ServedArtifactChecksum>
+): ServedArtifactChecksum | undefined {
+  if (!servedArtifacts) {
+    return undefined;
+  }
+  const direct =
+    servedArtifacts[art.id] ??
+    servedArtifacts[art.kind] ??
+    servedArtifacts[art.fileName];
+  if (direct) {
+    return direct;
+  }
+  return Object.values(servedArtifacts).find(
+    (entry) => entry.fileName && entry.fileName === art.fileName
+  );
 }
 
 function RelicFileIcon({ kind }: { kind: string }) {
@@ -72,6 +120,7 @@ function RelicFileIcon({ kind }: { kind: string }) {
 export function ReliquaryArtifactDownloads({
   runId,
   artifacts: customArtifacts,
+  servedArtifacts,
   packing,
   noTasksMerged,
 }: ReliquaryArtifactDownloadsProps) {
@@ -178,6 +227,34 @@ export function ReliquaryArtifactDownloads({
             );
           }
 
+          const matchedServed = lookupServedArtifact(art, servedArtifacts);
+          const recordedSha = normalizeSha256(art.sha256);
+          const recordedSize =
+            typeof art.size === "number" && art.size >= 0 ? art.size : null;
+          const servedSha = normalizeSha256(
+            art.servedSha256 ?? matchedServed?.sha256
+          );
+          const rawServedSize = art.servedSize ?? matchedServed?.byteSize;
+          const servedSize =
+            typeof rawServedSize === "number" && rawServedSize >= 0
+              ? rawServedSize
+              : null;
+          const hasServedContext =
+            servedArtifacts !== undefined ||
+            art.servedSha256 !== undefined ||
+            art.servedSize !== undefined;
+          const checksumsMatch = Boolean(
+            recordedSha &&
+              servedSha &&
+              recordedSha.toLowerCase() === servedSha.toLowerCase()
+          );
+          const checksumsDiffer = Boolean(
+            recordedSha &&
+              servedSha &&
+              recordedSha.toLowerCase() !== servedSha.toLowerCase()
+          );
+          const displaySize = servedSize ?? recordedSize;
+
           return (
             <div
               key={art.id}
@@ -211,19 +288,113 @@ export function ReliquaryArtifactDownloads({
               <div className="flex flex-wrap items-center gap-3 min-w-0 flex-1">
                 <StatusPill
                   tone="neutral"
-                  label={formatByteSize(art.size)}
+                  label={formatByteSize(displaySize)}
                   testId={`artifact-size-${art.id}`}
                   className="text-xs px-2.5 py-0.5 normal-case shrink-0"
                 />
-                <div
-                  className="crypt-well rounded-xl px-3 py-1.5 text-xs font-mono text-dust break-all flex-1 min-w-[200px]"
-                  title={art.sha256 ?? ""}
-                >
-                  <span className="text-dust">sha256: </span>
-                  <span className="text-parchment select-all" data-testid={`artifact-sha-${art.id}`}>
-                    {art.sha256 ?? "unknown"}
-                  </span>
-                </div>
+                {checksumsMatch && servedSha ? (
+                  <>
+                    <StatusPill
+                      tone="emerald"
+                      label="Verified"
+                      icon={<StateGlyph family="risen" variant="check" />}
+                      testId={`artifact-checksum-status-${art.id}`}
+                      className="text-xs px-2.5 py-0.5 normal-case shrink-0"
+                    />
+                    <div
+                      className="crypt-well rounded-xl px-3 py-1.5 text-xs font-mono text-dust break-all flex-1 min-w-[200px]"
+                      title={servedSha}
+                    >
+                      <span className="text-dust">sha256: </span>
+                      <span className="text-parchment select-all" data-testid={`artifact-sha-${art.id}`}>
+                        {servedSha}
+                      </span>
+                    </div>
+                  </>
+                ) : checksumsDiffer && servedSha && recordedSha ? (
+                  <div className="flex flex-col gap-2 flex-1 min-w-[220px]">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <StatusPill
+                        tone="amber"
+                        label="Changed after recording"
+                        icon={<StateGlyph family="wait" variant="hourglass" />}
+                        testId={`artifact-checksum-status-${art.id}`}
+                        className="text-xs px-2.5 py-0.5 normal-case shrink-0"
+                      />
+                      <span className="text-xs text-ash">
+                        Updated on disk after recording; downloading serves the current file.
+                      </span>
+                    </div>
+                    <div className="crypt-well rounded-xl px-3 py-2 text-xs font-mono text-dust space-y-1.5 break-all">
+                      <div>
+                        <span className="text-parchment font-semibold">Served file sha256</span>
+                        {servedSize !== null && (
+                          <span className="text-ash"> ({formatByteSizeDetail(servedSize)})</span>
+                        )}
+                        <span className="text-dust">: </span>
+                        <span className="text-parchment select-all" data-testid={`artifact-sha-${art.id}`}>
+                          {servedSha}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-ash">Recorded at build time</span>
+                        {recordedSize !== null && (
+                          <span className="text-dust"> ({formatByteSizeDetail(recordedSize)})</span>
+                        )}
+                        <span className="text-dust">: </span>
+                        <span
+                          className="text-ash select-all"
+                          data-testid={`artifact-recorded-sha-${art.id}`}
+                        >
+                          {recordedSha}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                ) : servedSha ? (
+                  <div
+                    className="crypt-well rounded-xl px-3 py-1.5 text-xs font-mono text-dust break-all flex-1 min-w-[200px]"
+                    title={servedSha}
+                  >
+                    <span className="text-parchment font-semibold">Served file sha256</span>
+                    {servedSize !== null && (
+                      <span className="text-ash"> ({formatByteSizeDetail(servedSize)})</span>
+                    )}
+                    <span className="text-dust">: </span>
+                    <span className="text-parchment select-all" data-testid={`artifact-sha-${art.id}`}>
+                      {servedSha}
+                    </span>
+                  </div>
+                ) : recordedSha ? (
+                  <div
+                    className="crypt-well rounded-xl px-3 py-1.5 text-xs font-mono text-dust break-all flex-1 min-w-[200px]"
+                    title={recordedSha}
+                  >
+                    {hasServedContext && (
+                      <>
+                        <span className="text-ash">Recorded at build time</span>
+                        {recordedSize !== null && (
+                          <span className="text-dust"> ({formatByteSizeDetail(recordedSize)})</span>
+                        )}
+                        <span className="text-dust"> </span>
+                      </>
+                    )}
+                    <span className="text-dust">sha256: </span>
+                    <span className="text-parchment select-all" data-testid={`artifact-sha-${art.id}`}>
+                      {recordedSha}
+                    </span>
+                  </div>
+                ) : (
+                  <div
+                    className="crypt-well rounded-xl px-3 py-1.5 text-xs font-mono text-dust break-all flex-1 min-w-[200px]"
+                    title=""
+                  >
+                    <span className="text-dust">sha256: </span>
+                    <span className="text-parchment select-all" data-testid={`artifact-sha-${art.id}`}>
+                      unknown
+                    </span>
+                  </div>
+                )}
               </div>
 
               <div className="shrink-0">
