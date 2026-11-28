@@ -13,6 +13,7 @@ import {
 import { useRunStream } from "@/lib/ui/use-run-stream";
 import { StateGlyph } from "./ui/StateGlyph";
 import { StatusPill } from "./ui/StatusPill";
+import { GlossedTerm } from "@/components/GlossedTerm";
 
 export interface LegionRunHeaderProps {
   runId: string;
@@ -229,7 +230,7 @@ function LegionRunHeaderView({
             </>
           ) : (
             <h1 className="t-h2 text-xl sm:text-2xl font-bold text-[var(--fg-bone)] tracking-tight flex items-center gap-2.5 flex-wrap">
-              <span>Legion</span>
+              <span><GlossedTerm term="Legion" /></span>
               <span className="font-mono text-sm font-semibold text-[var(--fg-parchment)] bg-[var(--bg-recessed)] border border-[var(--border-engraved)] px-2.5 py-0.5 rounded-md">
                 run {runId}
               </span>

@@ -18,6 +18,7 @@ import { ExhumeView } from "./ExhumeView";
 import { CryptOrnament } from "./ui/CryptOrnament";
 import { StateGlyph } from "./ui/StateGlyph";
 import { StatusPill } from "./ui/StatusPill";
+import { GlossedTerm } from "@/components/GlossedTerm";
 
 function NotAvailable({ reason }: { reason: string }) {
   return (
@@ -389,7 +390,7 @@ export function TombstoneView({
 
         <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
           <span className="text-[var(--fg-ash)]">
-            Grimoire Rules Checked: M1–M6 ·{" "}
+            <GlossedTerm term="Grimoire" /> Rules Checked: M1–M6 ·{" "}
             <span className="text-[var(--fg-bone)] font-semibold tabular-nums">
               {totalSignals} deprecation{" "}
               {totalSignals === 1 ? "signal" : "signals"} on base tree

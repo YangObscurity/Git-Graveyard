@@ -14,6 +14,7 @@ import {
   stageLockedReason,
   type RunStage,
 } from "@/lib/ui/run-routes";
+import { glossary } from "@/lib/copy/glossary";
 
 export interface CryptNavProps {
   currentPath?: string;
@@ -231,6 +232,7 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
                   <Link
                     href={href}
                     data-nav-stage={stage.key}
+                    title={stage.key === "relic" ? glossary.Reliquary : undefined}
                     className={`${stageClasses} transition-colors`}
                   >
                     {stage.label}
