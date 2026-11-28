@@ -38,9 +38,12 @@ export default async function ReplayPage({
     }
   }
 
+  const rawIntro = resolvedSearchParams?.intro;
+  const intro = (Array.isArray(rawIntro) ? rawIntro[0] : rawIntro) === "1";
+
   return (
     <main className="min-h-[calc(100vh-4rem)] bg-transparent text-bone">
-      <ReplayPlayer runId={runId} from={from} to={to} />
+      <ReplayPlayer runId={runId} from={from} to={to} intro={intro} />
     </main>
   );
 }

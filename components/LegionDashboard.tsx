@@ -22,6 +22,7 @@ import { announceRunPhase } from "@/lib/ui/run-phase-bus";
 import { rememberInviteCode } from "@/lib/ui/invite-session";
 import { describeOutcome, routes } from "@/lib/ui/run-routes";
 import { useRunStream } from "@/lib/ui/use-run-stream";
+import { ReplayStage } from "@/components/replay/ReplayStage";
 import { LegionWaitingRoomCard } from "./LegionWaitingRoomCard";
 import { LegionSkeletonCard, type SkeletonData } from "./LegionSkeletonCard";
 import { LegionApprovalCard } from "./LegionApprovalCard";
@@ -79,7 +80,7 @@ export function LegionDashboard({
 }: LegionDashboardProps) {
   // The run's event log is the single source of state for this screen: stored
   // events first, then the live stream, de-duplicated by seq.
-  const { view, loading, reconnecting, loadError, refresh } = useRunStream(runId, {
+  const { view, loading, reconnecting, loadError, refresh, events: streamEvents } = useRunStream(runId, {
     initialEvents,
   });
 
@@ -459,6 +460,12 @@ export function LegionDashboard({
           Object.keys(view.budgetPercents).length > 0 ? view.budgetPercents : null
         }
       />
+
+      {streamEvents.length > 0 && (
+        <section data-testid="legion-stage" aria-label="Live run stage">
+          <ReplayStage events={streamEvents} live />
+        </section>
+      )}
 
       {/* Run Controls */}
       <LegionRunControls
