@@ -53,9 +53,12 @@ import {
   type WardenReviewContext,
 } from "../scheduler/dispatcher";
 import {
+  extractOwnerRepo,
   GitService,
   type ForkChecker,
 } from "../git/git-service";
+import { parseRepoInput } from "../grimoire/normalize";
+import { engineVersion } from "../engine/engine-version";
 import { evaluateReportOutcome } from "../lifecycle/outcome-evaluator";
 import {
   buildReportStepArtifacts,
@@ -118,15 +121,16 @@ export interface PactApprovalInput {
 export interface FinalCheckResult {
   ok?: boolean;
   passed?: boolean;
-  installPassed?: boolean;
-  buildPassed?: boolean;
+  installPassed?: boolean | null;
+  buildPassed?: boolean | null;
   /**
    * false when the repository has no build script. buildPassed is then true so
    * the outcome rule is not blocked, but no build ran and reports say "not run".
    */
-  hasBuild?: boolean;
-  testsPassed?: boolean;
-  hasTests?: boolean;
+  hasBuild?: boolean | null;
+  testsPassed?: boolean | null;
+  hasTests?: boolean | null;
+  integrationHead?: string;
   exitCode?: number;
   stdout?: string;
   stderr?: string;
@@ -1570,19 +1574,35 @@ export class RunOrchestrator extends EventEmitter {
       });
       lm.setOutcome(evaluatedOutcome);
 
+      const repoMeta = this.resolveRepoReportMeta(runId, handle, baseSha);
+      const integrationHead = await this.resolveIntegrationHead(
+        runId,
+        gitDir,
+        finalCheckRes
+      );
+
       const reportArtifacts = buildReportStepArtifacts({
         runId,
+        owner: repoMeta.owner,
+        repo: repoMeta.repo,
+        baseSha: repoMeta.baseSha,
+        integrationHead,
+        engineVersion,
         outcome: evaluatedOutcome,
         installPassed: finalCheckRes.installPassed,
         buildPassed: finalCheckRes.buildPassed,
+        hasBuild: finalCheckRes.hasBuild,
         testsPassed: finalCheckRes.testsPassed,
         hasTests: finalCheckRes.hasTests,
         verifyResult: {
           passed: Boolean(
             finalCheckRes.passed ??
               finalCheckRes.ok ??
-              (finalCheckRes.buildPassed &&
-                (finalCheckRes.testsPassed || !finalCheckRes.hasTests))
+              (finalCheckRes.installPassed === true &&
+                (finalCheckRes.hasBuild === false ||
+                  finalCheckRes.buildPassed === true) &&
+                (finalCheckRes.hasTests === false ||
+                  finalCheckRes.testsPassed === true))
           ),
           installPassed: finalCheckRes.installPassed,
           buildPassed: finalCheckRes.buildPassed,
@@ -1865,8 +1885,16 @@ export class RunOrchestrator extends EventEmitter {
       } catch {}
     }
 
+    const repoMeta = this.resolveRepoReportMeta(runId, handle, baseSha);
+    const integrationHead = await this.resolveIntegrationHead(runId, gitDir);
+
     const reportArtifacts = buildReportStepArtifacts({
       runId,
+      owner: repoMeta.owner,
+      repo: repoMeta.repo,
+      baseSha: repoMeta.baseSha,
+      integrationHead,
+      engineVersion,
       outcome,
       installPassed: outcome === "healthy_already" ? true : false,
       buildPassed: outcome === "healthy_already" ? true : false,
@@ -1968,6 +1996,158 @@ export class RunOrchestrator extends EventEmitter {
     return result;
   }
 
+  private resolveRepoReportMeta(
+    runId: string,
+    handle: RunExecutionHandle,
+    fallbackBaseSha?: string
+  ): { owner?: string; repo?: string; baseSha?: string } {
+    const runRecord = this.host?.runStore?.getRun?.(runId);
+    const meta = (runRecord?.metadata ?? {}) as Record<string, unknown>;
+    let owner =
+      typeof meta.owner === "string" && meta.owner.trim()
+        ? meta.owner.trim()
+        : undefined;
+    let repo =
+      typeof meta.repo === "string" && meta.repo.trim()
+        ? meta.repo.trim()
+        : undefined;
+
+    if (!owner || !repo) {
+      for (const candidateUrl of [
+        runRecord?.url,
+        handle.deathCertificate?.repoUrl,
+      ]) {
+        if (typeof candidateUrl !== "string" || !candidateUrl.trim()) continue;
+        const parsed = parseRepoInput(candidateUrl);
+        if (parsed.ok) {
+          owner = owner ?? parsed.owner;
+          repo = repo ?? parsed.repo;
+          break;
+        }
+        const extracted = extractOwnerRepo(candidateUrl);
+        if (extracted) {
+          owner = owner ?? extracted.owner;
+          repo = repo ?? extracted.repo;
+          break;
+        }
+      }
+    }
+
+    const baseSha = [
+      runRecord?.sha,
+      fallbackBaseSha,
+      handle.deathCertificate?.baseSha,
+    ]
+      .find(
+        (s): s is string =>
+          typeof s === "string" && s.trim().length > 0 && s.trim() !== "HEAD"
+      )
+      ?.trim();
+
+    return { owner, repo, baseSha };
+  }
+
+  private async resolveIntegrationHead(
+    runId: string,
+    gitDir: string,
+    finalCheckRes?: FinalCheckResult
+  ): Promise<string | undefined> {
+    const fromFinalCheck =
+      typeof finalCheckRes?.integrationHead === "string"
+        ? finalCheckRes.integrationHead.trim()
+        : typeof finalCheckRes?.headSha === "string"
+          ? String(finalCheckRes.headSha).trim()
+          : "";
+    if (fromFinalCheck) {
+      return fromFinalCheck;
+    }
+
+    try {
+      if (typeof this.gitService?.getIntegrationHeadSha === "function") {
+        const sha = await this.gitService.getIntegrationHeadSha(runId, gitDir);
+        if (sha && sha.trim().length > 0) {
+          return sha.trim();
+        }
+      }
+    } catch {
+      // Branch may not exist yet; fall through to rev-parse if gitDir exists.
+    }
+
+    if (gitDir && fs.existsSync(gitDir)) {
+      try {
+        if (typeof this.gitService?.execGit === "function") {
+          const res = await this.gitService.execGit([
+            "-C",
+            gitDir,
+            "rev-parse",
+            "--verify",
+            `refs/heads/graveyard/${runId}`,
+          ]);
+          const sha = res.stdout.trim();
+          if (sha.length > 0) {
+            return sha;
+          }
+        }
+      } catch {
+        // Integration branch not present.
+      }
+    }
+
+    return undefined;
+  }
+
+  private parsePackageScriptsJson(raw: string): {
+    hasBuild: boolean;
+    hasTests: boolean;
+  } | null {
+    try {
+      const pkg = JSON.parse(raw);
+      if (!pkg || typeof pkg !== "object" || Array.isArray(pkg)) {
+        return null;
+      }
+      const scripts =
+        pkg.scripts && typeof pkg.scripts === "object"
+          ? (pkg.scripts as Record<string, unknown>)
+          : {};
+      const hasBuild = Boolean(
+        typeof scripts.build === "string" && scripts.build.trim().length > 0
+      );
+      const hasTests = Boolean(
+        typeof scripts.test === "string" &&
+          scripts.test.trim().length > 0 &&
+          !scripts.test.includes("no test specified")
+      );
+      return { hasBuild, hasTests };
+    } catch {
+      return null;
+    }
+  }
+
+  private detectPackageScriptsFromPaths(candidatePaths: readonly string[]): {
+    hasPkgJson: boolean;
+    hasBuild: boolean | null;
+    hasTests: boolean | null;
+  } {
+    for (const pkgPath of candidatePaths) {
+      try {
+        if (!fs.existsSync(pkgPath)) continue;
+        const parsed = this.parsePackageScriptsJson(
+          fs.readFileSync(pkgPath, "utf-8")
+        );
+        if (parsed) {
+          return {
+            hasPkgJson: true,
+            hasBuild: parsed.hasBuild,
+            hasTests: parsed.hasTests,
+          };
+        }
+      } catch {
+        // Ignore unreadable package.json and try next candidate.
+      }
+    }
+    return { hasPkgJson: false, hasBuild: null, hasTests: null };
+  }
+
   private async defaultFinalCheckRunner(
     ctx: FinalCheckContext
   ): Promise<FinalCheckResult> {
@@ -2033,27 +2213,15 @@ export class RunOrchestrator extends EventEmitter {
         } catch {}
       }
 
-      let hasPkgJson = false;
-      let hasBuild = false;
-      let hasTests = false;
+      const pkgScripts = this.detectPackageScriptsFromPaths([
+        path.join(finalCheckDir, "package.json"),
+      ]);
+      const hasPkgJson = pkgScripts.hasPkgJson;
+      const hasBuild = pkgScripts.hasBuild ?? false;
+      const hasTests = pkgScripts.hasTests ?? false;
       let buildCmd = ["npm", "run", "build"];
       let testCmd = ["npm", "test"];
       let installCmd = ["npm", "install", "--ignore-scripts"];
-
-      try {
-        const pkgPath = path.join(finalCheckDir, "package.json");
-        if (fs.existsSync(pkgPath)) {
-          hasPkgJson = true;
-          const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8"));
-          hasBuild = Boolean(
-            pkg.scripts?.build && String(pkg.scripts.build).trim().length > 0
-          );
-          hasTests = Boolean(
-            pkg.scripts?.test &&
-              !String(pkg.scripts.test).includes("no test specified")
-          );
-        }
-      } catch {}
 
       await this.ensureRunNetworkPolicy(runId);
 
@@ -2297,6 +2465,7 @@ export class RunOrchestrator extends EventEmitter {
         hasBuild,
         testsPassed: hasTests ? testsPassed : undefined,
         hasTests,
+        integrationHead: integrationSha,
         exitCode: lastExitCode,
         details: {
           beforeAfterRows,
@@ -2304,30 +2473,47 @@ export class RunOrchestrator extends EventEmitter {
       };
     }
 
-    let hasTests = false;
-    let buildPassed = Boolean(integrationSha);
-    let testsPassed = true;
+    let { hasPkgJson, hasBuild, hasTests } = this.detectPackageScriptsFromPaths([
+      path.join(gitDir, "package.json"),
+      path.join(runDir, "builders", "base", "package.json"),
+    ]);
 
-    try {
-      const pkgPath = path.join(gitDir, "package.json");
-      if (fs.existsSync(pkgPath)) {
-        const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8"));
-        hasTests = Boolean(
-          pkg.scripts?.test &&
-            !pkg.scripts.test.includes("no test specified")
-        );
+    if (!hasPkgJson && integrationSha && typeof gitService?.execGit === "function") {
+      try {
+        const showRes = await gitService.execGit([
+          "-C",
+          gitDir,
+          "show",
+          `${integrationSha}:package.json`,
+        ]);
+        const parsed = this.parsePackageScriptsJson(showRes.stdout);
+        if (parsed) {
+          hasPkgJson = true;
+          hasBuild = parsed.hasBuild;
+          hasTests = parsed.hasTests;
+        }
+      } catch {
+        // No package.json on integration branch.
       }
-    } catch {}
+    }
 
-    const passed = buildPassed && (hasTests ? testsPassed : true);
+    const installPassed: boolean | null = null;
+    const buildPassed: boolean | null = null;
+    const testsPassed: boolean | null = null;
+    const passed =
+      installPassed === true &&
+      (hasBuild === false || buildPassed === true) &&
+      (hasTests === false || testsPassed === true);
 
     return {
       ok: passed,
       passed,
-      installPassed: true,
+      installPassed,
       buildPassed,
-      testsPassed: hasTests ? testsPassed : undefined,
+      hasBuild,
+      testsPassed,
       hasTests,
+      integrationHead: integrationSha || undefined,
     };
   }
 
