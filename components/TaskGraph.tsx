@@ -2,6 +2,7 @@
 
 import React from "react";
 import { useRovingTabIndex } from "@/lib/a11y/roving-tabindex";
+import { StateGlyph } from "./ui/StateGlyph";
 
 /** One task in the synchronized graph/table views. */
 export interface TaskNode {
@@ -20,10 +21,10 @@ export interface TaskGraphProps {
   onSelectTask?: (taskId: string) => void;
 }
 
-const NODE_WIDTH = 168;
-const NODE_HEIGHT = 60;
-const COL_GAP = 48;
-const ROW_GAP = 20;
+const NODE_WIDTH = 208;
+const NODE_HEIGHT = 82;
+const COL_GAP = 52;
+const ROW_GAP = 22;
 const PADDING = 16;
 
 interface Positioned {
@@ -99,21 +100,34 @@ function layout(tasks: TaskNode[]): { positioned: Positioned[]; width: number; h
 function verdictToneClass(verdict?: string | null): string {
   const v = (verdict ?? "").toLowerCase();
   if (v === "approve" || v === "approved" || v === "pass")
-    return "border-emerald-500/50 text-emerald-300";
+    return "border-[var(--necromancy-emerald-border)] bg-[var(--necromancy-emerald-dim)] text-[var(--state-risen-fg)]";
   if (v === "reject" || v === "rejected" || v === "fail" || v === "failed")
-    return "border-rose-500/50 text-rose-300";
-  return "border-amber-500/40 text-amber-300";
+    return "border-[var(--crimson-seal-border)] bg-[var(--crimson-seal-dim)] text-[var(--state-fail-fg)]";
+  return "border-[var(--arcane-amber-border)] bg-[var(--arcane-amber-dim)] text-[var(--state-wait-fg)]";
+}
+
+function normalizeGraphNodeState(state: string): string {
+  const s = state.toLowerCase();
+  if (s === "running" || s === "in_progress") return "running";
+  if (s === "in_review") return "in_review";
+  if (s === "merged" || s === "completed" || s === "done") return "merged";
+  if (s === "failed" || s === "error" || s === "abandoned") return "failed";
+  if (s === "rejected") return "rejected";
+  if (s === "skipped") return "skipped";
+  return "pending";
 }
 
 function stateToneClass(state: string): string {
-  const s = state.toLowerCase();
-  if (s === "merged" || s === "completed" || s === "done")
-    return "border-emerald-500/40 border-t-emerald-400";
-  if (s === "failed" || s === "error" || s === "abandoned")
-    return "border-rose-500/40 border-t-rose-400";
-  if (s === "running" || s === "in_progress" || s === "in_review")
-    return "border-emerald-500/30 border-t-emerald-400";
-  return "border-white/15 border-t-neutral-500";
+  const normalized = normalizeGraphNodeState(state);
+  if (normalized === "merged")
+    return "border-[var(--necromancy-emerald-border)] border-t-[var(--necromancy-emerald)]";
+  if (normalized === "failed" || normalized === "rejected")
+    return "border-[var(--crimson-seal-border)] border-t-[var(--crimson-seal)]";
+  if (normalized === "running")
+    return "border-[var(--necromancy-emerald-border)] border-t-[var(--necromancy-emerald-bright)]";
+  if (normalized === "in_review")
+    return "border-[var(--arcane-amber-border)] border-t-[var(--arcane-amber)]";
+  return "border-[var(--border-engraved)] border-dashed";
 }
 
 export function taskStateIndicator(state: string): string {
@@ -153,7 +167,10 @@ export function TaskGraph({ tasks, selectedTaskId, onSelectTask }: TaskGraphProp
 
   if (tasks.length === 0) {
     return (
-      <div data-testid="task-graph" className="crypt-panel text-xs text-ash p-8 text-center">
+      <div
+        data-testid="task-graph"
+        className="crypt-panel rounded-2xl text-xs text-[var(--fg-ash)] p-8 text-center"
+      >
         No tasks have been recorded for this run yet.
       </div>
     );
@@ -165,7 +182,7 @@ export function TaskGraph({ tasks, selectedTaskId, onSelectTask }: TaskGraphProp
       data-ui-element="task-graph"
       role="group"
       aria-label="Task dependency graph"
-      className="crypt-panel overflow-auto p-4"
+      className="crypt-panel rounded-2xl overflow-auto p-4 sm:p-5"
     >
       <div className="relative" style={{ width: `${width}px`, height: `${height}px` }}>
         <svg
@@ -190,7 +207,7 @@ export function TaskGraph({ tasks, selectedTaskId, onSelectTask }: TaskGraphProp
                   y1={y1}
                   x2={x2}
                   y2={y2}
-                  stroke="rgba(148,163,184,0.45)"
+                  stroke="var(--border-control)"
                   strokeWidth={1.5}
                 />
               );
@@ -204,6 +221,34 @@ export function TaskGraph({ tasks, selectedTaskId, onSelectTask }: TaskGraphProp
           const rovingProps = getItemProps(t.taskId, index);
           const stateIcon = taskStateIndicator(t.state);
           const verdictIcon = taskVerdictIndicator(t.verdict);
+          const normalizedState = normalizeGraphNodeState(t.state);
+          const stateColor =
+            normalizedState === "merged" || normalizedState === "running"
+              ? "text-[var(--state-risen-fg)]"
+              : normalizedState === "failed" || normalizedState === "rejected"
+              ? "text-[var(--state-fail-fg)]"
+              : normalizedState === "in_review"
+              ? "text-[var(--state-wait-fg)]"
+              : "text-[var(--fg-ash)]";
+          const stateFamily =
+            normalizedState === "merged" || normalizedState === "running"
+              ? "risen"
+              : normalizedState === "failed" || normalizedState === "rejected"
+              ? "fail"
+              : normalizedState === "in_review"
+              ? "wait"
+              : "idle";
+          const stateVariant =
+            normalizedState === "running"
+              ? "play"
+              : normalizedState === "merged"
+              ? "check"
+              : normalizedState === "in_review"
+              ? "eye"
+              : normalizedState === "failed" || normalizedState === "rejected"
+              ? "cross"
+              : "dash";
+
           return (
             <button
               key={t.taskId}
@@ -214,11 +259,12 @@ export function TaskGraph({ tasks, selectedTaskId, onSelectTask }: TaskGraphProp
               onKeyDown={rovingProps.onKeyDown}
               data-testid={`task-graph-node-${t.taskId}`}
               data-task-id={t.taskId}
+              data-state={normalizedState}
               aria-pressed={selected}
               onClick={() => onSelectTask?.(t.taskId)}
-              className={`absolute flex flex-col items-start justify-center gap-0.5 px-3 text-left text-xs border border-t-2 rounded crypt-well ${stateToneClass(
+              className={`crypt-node absolute flex flex-col items-start justify-center gap-1 px-3.5 py-2 text-left text-xs border border-t-2 rounded-xl bg-[var(--bg-slab)] hover:bg-[var(--bg-slab-hover)] ${stateToneClass(
                 t.state
-              )} ${selected ? "ring-2 ring-emerald-400/70" : ""}`}
+              )} ${selected ? "ring-2 ring-[var(--focus-ring)] ring-offset-2 ring-offset-[var(--bg-abyss)]" : ""}`}
               style={{
                 left: `${p.x}px`,
                 top: `${p.y}px`,
@@ -226,15 +272,26 @@ export function TaskGraph({ tasks, selectedTaskId, onSelectTask }: TaskGraphProp
                 height: `${NODE_HEIGHT}px`,
               }}
             >
-              <span className="font-semibold text-bone truncate w-full">{t.taskId}</span>
-              <span className="text-[10px] text-ash truncate w-full">
-                <span aria-hidden="true">{stateIcon} </span>
-                {t.state}
-                {typeof t.attempt === "number" ? ` · attempt ${t.attempt}` : ""}
+              <span className="font-mono font-bold text-sm text-[var(--fg-bone)] truncate w-full">
+                {t.taskId}
               </span>
-              <span className={`text-[10px] px-1.5 rounded border ${verdictToneClass(t.verdict)}`}>
-                <span aria-hidden="true">{verdictIcon} </span>
-                Warden: {t.verdict || "pending"}
+              <span className={`inline-flex items-center gap-1.5 text-xs truncate w-full ${stateColor}`}>
+                <StateGlyph family={stateFamily} variant={stateVariant} />
+                <span aria-hidden="true" className="sr-only">
+                  {stateIcon}
+                </span>
+                <span className="truncate">
+                  {t.state}
+                  {typeof t.attempt === "number" ? ` · attempt ${t.attempt}` : ""}
+                </span>
+              </span>
+              <span
+                className={`text-xs px-2 py-0.5 rounded-md border inline-flex items-center gap-1 ${verdictToneClass(
+                  t.verdict
+                )}`}
+              >
+                <span aria-hidden="true">{verdictIcon}</span>
+                <span>Warden: {t.verdict || "pending"}</span>
               </span>
             </button>
           );
