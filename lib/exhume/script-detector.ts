@@ -136,6 +136,474 @@ export function extractFileContent(
 }
 
 /**
+ * Extracts all { path, content } entries that have string contents from FileListInput.
+ */
+function extractAllFileContents(
+  input: FileListInput
+): Array<{ path: string; content: string }> {
+  if (!input) return [];
+  const results: Array<{ path: string; content: string }> = [];
+
+  if (Array.isArray(input)) {
+    for (const item of input) {
+      if (
+        typeof item === "object" &&
+        item !== null &&
+        typeof item.path === "string" &&
+        typeof item.content === "string"
+      ) {
+        const p = normalizeFilePath(item.path);
+        if (p) results.push({ path: p, content: item.content });
+      }
+    }
+    return results;
+  }
+
+  if (input instanceof Map) {
+    for (const [key, val] of input.entries()) {
+      if (typeof key === "string" && typeof val === "string") {
+        const p = normalizeFilePath(key);
+        if (p) results.push({ path: p, content: val });
+      }
+    }
+    return results;
+  }
+
+  if (typeof input === "object") {
+    for (const [key, val] of Object.entries(input)) {
+      if (typeof val === "string") {
+        const p = normalizeFilePath(key);
+        if (p) results.push({ path: p, content: val });
+      }
+    }
+  }
+
+  return results;
+}
+
+function stripPythonComments(source: string): string {
+  const out: string[] = [];
+  let inSingle = false;
+  let inDouble = false;
+  let triple = false;
+  let i = 0;
+  while (i < source.length) {
+    const ch = source[i];
+    if (inSingle || inDouble) {
+      out.push(ch);
+      if (ch === "\\" && i + 1 < source.length) {
+        out.push(source[i + 1]);
+        i += 2;
+        continue;
+      }
+      const quote = inSingle ? "'" : '"';
+      if (triple) {
+        if (source.slice(i, i + 3) === quote.repeat(3)) {
+          out.push(quote, quote);
+          i += 3;
+          inSingle = false;
+          inDouble = false;
+          triple = false;
+          continue;
+        }
+      } else if (ch === quote) {
+        inSingle = false;
+        inDouble = false;
+      }
+      i++;
+      continue;
+    }
+
+    if (ch === "'" || ch === '"') {
+      const isTriple = source.slice(i, i + 3) === ch.repeat(3);
+      if (isTriple) {
+        out.push(ch, ch, ch);
+        i += 3;
+        triple = true;
+      } else {
+        out.push(ch);
+        i++;
+        triple = false;
+      }
+      inSingle = ch === "'";
+      inDouble = ch === '"';
+      continue;
+    }
+
+    if (ch === "#") {
+      while (i < source.length && source[i] !== "\n") {
+        i++;
+      }
+      continue;
+    }
+
+    out.push(ch);
+    i++;
+  }
+  return out.join("");
+}
+
+function isPytestPackageSpec(rawSpec: string): boolean {
+  const spec = rawSpec.trim().replace(/^["']|["']$/g, "").trim();
+  if (!spec) return false;
+  if (/#egg=pytest(?:[-_][a-z0-9]+)?\b/i.test(spec)) {
+    return !/#egg=pytest[-_]runner\b/i.test(spec);
+  }
+  const normalized = spec.replace(/^(?:-e|--editable)\s+/i, "").trim();
+  if (/^pytest[-_]runner(?:\s*[\[=<>!~;@]|$)/i.test(normalized)) {
+    return false;
+  }
+  return /^pytest(?:[-_][a-z0-9]+)*(?:\s*[\[=<>!~;@]|$)/i.test(normalized);
+}
+
+function extractStringLiterals(expr: string): string[] {
+  const literals: string[] = [];
+  let i = 0;
+  while (i < expr.length) {
+    const ch = expr[i];
+    if (ch === "'" || ch === '"') {
+      const isTriple = expr.slice(i, i + 3) === ch.repeat(3);
+      const delim = isTriple ? ch.repeat(3) : ch;
+      i += delim.length;
+      let buf = "";
+      while (i < expr.length) {
+        if (expr[i] === "\\" && i + 1 < expr.length) {
+          buf += expr[i + 1];
+          i += 2;
+          continue;
+        }
+        if (isTriple) {
+          if (expr.slice(i, i + 3) === delim) {
+            i += 3;
+            break;
+          }
+        } else if (expr[i] === ch) {
+          i++;
+          break;
+        }
+        buf += expr[i];
+        i++;
+      }
+      literals.push(buf);
+      continue;
+    }
+    i++;
+  }
+  return literals;
+}
+
+function extractPythonAssignmentRhs(source: string, startIdx: number): string {
+  let depth = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let triple = false;
+  let i = startIdx;
+  while (i < source.length) {
+    const ch = source[i];
+    if (inSingle || inDouble) {
+      if (ch === "\\" && i + 1 < source.length) {
+        i += 2;
+        continue;
+      }
+      const quote = inSingle ? "'" : '"';
+      if (triple) {
+        if (source.slice(i, i + 3) === quote.repeat(3)) {
+          i += 3;
+          inSingle = false;
+          inDouble = false;
+          triple = false;
+          continue;
+        }
+      } else if (ch === quote) {
+        inSingle = false;
+        inDouble = false;
+      }
+      i++;
+      continue;
+    }
+
+    if (ch === "'" || ch === '"') {
+      const isTriple = source.slice(i, i + 3) === ch.repeat(3);
+      triple = isTriple;
+      inSingle = ch === "'";
+      inDouble = ch === '"';
+      i += isTriple ? 3 : 1;
+      continue;
+    }
+
+    if (ch === "[" || ch === "{" || ch === "(") {
+      depth++;
+    } else if (ch === "]" || ch === "}" || ch === ")") {
+      if (depth === 0) {
+        return source.slice(startIdx, i);
+      }
+      depth--;
+    } else if (depth === 0 && (ch === "," || ch === "\n")) {
+      return source.slice(startIdx, i);
+    }
+    i++;
+  }
+  return source.slice(startIdx);
+}
+
+function hasPytestInRequirements(content: string): boolean {
+  for (const rawLine of content.split(/\r?\n/)) {
+    if (/#egg=pytest(?:[-_][a-z0-9]+)?\b/i.test(rawLine)) {
+      return true;
+    }
+    const cleaned = rawLine.replace(/(?:^|\s)#.*$/, "").trim();
+    if (!cleaned) continue;
+    if (isPytestPackageSpec(cleaned)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasPytestInSetupPy(content: string): boolean {
+  const cleaned = stripPythonComments(content);
+  const kwPattern = /\b(tests_require|extras_require)\s*=/g;
+  let match: RegExpExecArray | null;
+  while ((match = kwPattern.exec(cleaned)) !== null) {
+    const rhsStart = match.index + match[0].length;
+    const rhs = extractPythonAssignmentRhs(cleaned, rhsStart).trim();
+    if (!rhs) continue;
+
+    for (const lit of extractStringLiterals(rhs)) {
+      if (isPytestPackageSpec(lit)) {
+        return true;
+      }
+    }
+
+    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(rhs)) {
+      const varPattern = new RegExp(`(?:^|\\n)\\s*${rhs}\\s*=`, "g");
+      let varMatch: RegExpExecArray | null;
+      while ((varMatch = varPattern.exec(cleaned)) !== null) {
+        const varRhs = extractPythonAssignmentRhs(
+          cleaned,
+          varMatch.index + varMatch[0].length
+        );
+        for (const lit of extractStringLiterals(varRhs)) {
+          if (isPytestPackageSpec(lit)) {
+            return true;
+          }
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function hasPytestInIni(
+  content: string,
+  options: {
+    matchSectionOnly?: (section: string) => boolean;
+    sectionTest: (section: string) => boolean;
+    keyTest: (section: string, key: string) => boolean;
+  }
+): boolean {
+  let currentSection = "";
+  let currentKey = "";
+  const values: string[] = [];
+
+  const flushKey = (): boolean => {
+    if (
+      currentKey &&
+      options.sectionTest(currentSection) &&
+      options.keyTest(currentSection, currentKey)
+    ) {
+      for (const rawPart of values.join("\n").split(/[\r\n,]+/)) {
+        if (isPytestPackageSpec(rawPart)) {
+          return true;
+        }
+      }
+    }
+    values.length = 0;
+    return false;
+  };
+
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.replace(/(?:^|\s)[#;].*$/, "");
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+
+    const secMatch = trimmed.match(/^\[([^\]]+)\]$/);
+    if (secMatch) {
+      if (flushKey()) return true;
+      currentSection = secMatch[1].trim().toLowerCase();
+      currentKey = "";
+      if (options.matchSectionOnly?.(currentSection)) {
+        return true;
+      }
+      continue;
+    }
+
+    const isIndented = /^\s+/.test(line);
+    if (isIndented && currentKey) {
+      values.push(trimmed);
+      continue;
+    }
+
+    const kvMatch = trimmed.match(/^([^=:]+)\s*[=:]\s*(.*)$/);
+    if (kvMatch) {
+      if (flushKey()) return true;
+      currentKey = kvMatch[1].trim().toLowerCase();
+      if (kvMatch[2].trim()) {
+        values.push(kvMatch[2].trim());
+      }
+    }
+  }
+
+  return flushKey();
+}
+
+function hasPytestInSetupCfg(content: string): boolean {
+  return hasPytestInIni(content, {
+    matchSectionOnly: (sec) => sec === "tool:pytest",
+    sectionTest: (sec) =>
+      sec === "options" || sec === "options.extras_require",
+    keyTest: (sec, key) =>
+      sec === "options.extras_require" ||
+      key === "tests_require" ||
+      key === "install_requires",
+  });
+}
+
+function hasPytestInToxIni(content: string): boolean {
+  return hasPytestInIni(content, {
+    matchSectionOnly: (sec) => sec === "pytest",
+    sectionTest: (sec) => sec === "testenv" || sec.startsWith("testenv:"),
+    keyTest: (_sec, key) => key === "deps",
+  });
+}
+
+function hasPytestInPyprojectToml(content: string): boolean {
+  const cleaned = stripPythonComments(content);
+  if (/^\s*\[tool\.pytest(?:\.|\]|\s)/im.test(cleaned)) {
+    return true;
+  }
+
+  let currentSection = "";
+  let inProjectDepsArray = false;
+  for (const rawLine of cleaned.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    const secMatch = trimmed.match(/^\[+([^\]]+)\]+$/);
+    if (secMatch) {
+      currentSection = secMatch[1].trim().toLowerCase();
+      inProjectDepsArray = false;
+      continue;
+    }
+
+    const inDepSection =
+      currentSection === "project" ||
+      currentSection === "project.optional-dependencies" ||
+      currentSection === "dependency-groups" ||
+      currentSection.endsWith(".dependencies") ||
+      currentSection.endsWith("-dependencies") ||
+      currentSection.startsWith("tool.hatch.") ||
+      currentSection.startsWith("tool.pdm.") ||
+      currentSection.startsWith("tool.rye.");
+
+    if (!inDepSection) continue;
+
+    if (
+      /^\s*["']?pytest(?:[-_][a-z0-9]+)*["']?\s*=/i.test(trimmed) &&
+      !/^\s*["']?pytest[-_]runner["']?\s*=/i.test(trimmed)
+    ) {
+      return true;
+    }
+
+    const eqIdx = trimmed.indexOf("=");
+    const valuePart = eqIdx >= 0 ? trimmed.slice(eqIdx + 1) : trimmed;
+    const keyPart = eqIdx >= 0 ? trimmed.slice(0, eqIdx).trim().toLowerCase() : "";
+
+    if (currentSection === "project") {
+      if (eqIdx >= 0) {
+        inProjectDepsArray =
+          keyPart === "dependencies" &&
+          valuePart.includes("[") &&
+          !valuePart.includes("]");
+        if (keyPart !== "dependencies") {
+          continue;
+        }
+      } else {
+        if (!inProjectDepsArray) {
+          continue;
+        }
+        if (trimmed.includes("]")) {
+          inProjectDepsArray = false;
+        }
+      }
+    }
+
+    for (const lit of extractStringLiterals(valuePart)) {
+      if (isPytestPackageSpec(lit)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+function hasPytestInPipfile(content: string): boolean {
+  const cleaned = stripPythonComments(content);
+  let currentSection = "";
+  for (const rawLine of cleaned.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    const secMatch = trimmed.match(/^\[([^\]]+)\]$/);
+    if (secMatch) {
+      currentSection = secMatch[1].trim().toLowerCase();
+      continue;
+    }
+    if (currentSection !== "packages" && currentSection !== "dev-packages") {
+      continue;
+    }
+    if (
+      /^\s*["']?pytest(?:[-_][a-z0-9]+)*["']?\s*=/i.test(trimmed) &&
+      !/^\s*["']?pytest[-_]runner["']?\s*=/i.test(trimmed)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasPytestDeclaration(sources: {
+  requirementsContents: readonly string[];
+  setupPyContent?: string;
+  setupCfgContent?: string;
+  toxIniContent?: string;
+  pyprojectContent?: string;
+  pipfileContent?: string;
+}): boolean {
+  for (const req of sources.requirementsContents) {
+    if (hasPytestInRequirements(req)) return true;
+  }
+  if (sources.setupPyContent && hasPytestInSetupPy(sources.setupPyContent)) {
+    return true;
+  }
+  if (sources.setupCfgContent && hasPytestInSetupCfg(sources.setupCfgContent)) {
+    return true;
+  }
+  if (sources.toxIniContent && hasPytestInToxIni(sources.toxIniContent)) {
+    return true;
+  }
+  if (
+    sources.pyprojectContent &&
+    hasPytestInPyprojectToml(sources.pyprojectContent)
+  ) {
+    return true;
+  }
+  if (sources.pipfileContent && hasPytestInPipfile(sources.pipfileContent)) {
+    return true;
+  }
+  return false;
+}
+
+/**
  * Safely parses package.json string or returns the object.
  * Returns null if parsing fails or input is nullish.
  */
@@ -475,14 +943,47 @@ export function inspectNodeManifest(
 export function inspectPythonManifests(
   fileListInput: FileListInput,
   pyprojectContent?: string,
-  setupPyContent?: string
+  setupPyContent?: string,
+  extraContents?: {
+    setupCfg?: string;
+    pipfile?: string;
+    requirementsTxt?: string | readonly string[];
+  }
 ): PythonInspectionResult {
   const normFiles = extractFilePaths(fileListInput);
+  const allFileContents = extractAllFileContents(fileListInput);
+
+  const findContentByBasename = (basename: string): string | undefined => {
+    const exact = extractFileContent(fileListInput, basename);
+    if (exact !== undefined) return exact;
+    const lower = basename.toLowerCase();
+    return allFileContents.find(
+      (f) => (f.path.split("/").pop() ?? "").toLowerCase() === lower
+    )?.content;
+  };
 
   const pyprojectActual =
-    pyprojectContent ?? extractFileContent(fileListInput, "pyproject.toml");
-  const setupPyActual =
-    setupPyContent ?? extractFileContent(fileListInput, "setup.py");
+    pyprojectContent ?? findContentByBasename("pyproject.toml");
+  const setupPyActual = setupPyContent ?? findContentByBasename("setup.py");
+  const setupCfgActual =
+    extraContents?.setupCfg ?? findContentByBasename("setup.cfg");
+  const toxIniActual = findContentByBasename("tox.ini");
+  const pipfileActual = extraContents?.pipfile ?? findContentByBasename("Pipfile");
+
+  const requirementsContents: string[] = [];
+  for (const entry of allFileContents) {
+    const base = (entry.path.split("/").pop() ?? "").toLowerCase();
+    if (base.startsWith("requirements") && base.endsWith(".txt")) {
+      requirementsContents.push(entry.content);
+    }
+  }
+  if (typeof extraContents?.requirementsTxt === "string") {
+    requirementsContents.push(extraContents.requirementsTxt);
+  } else if (Array.isArray(extraContents?.requirementsTxt)) {
+    for (const item of extraContents.requirementsTxt) {
+      if (typeof item === "string") requirementsContents.push(item);
+    }
+  }
 
   // Detect manifests
   const detectedManifests: string[] = [];
@@ -507,7 +1008,10 @@ export function inspectPythonManifests(
   const hasManifest =
     detectedManifests.length > 0 ||
     pyprojectActual !== undefined ||
-    setupPyActual !== undefined;
+    setupPyActual !== undefined ||
+    setupCfgActual !== undefined ||
+    pipfileActual !== undefined ||
+    requirementsContents.length > 0;
 
   const packageManager = detectPythonPackageManager(
     [...detectedManifests, ...detectedLocks],
@@ -529,10 +1033,21 @@ export function inspectPythonManifests(
       testFiles: [],
     };
   } else {
+    const usesPytest = hasPytestDeclaration({
+      requirementsContents,
+      setupPyContent: setupPyActual,
+      setupCfgContent: setupCfgActual,
+      toxIniContent: toxIniActual,
+      pyprojectContent: pyprojectActual,
+      pipfileContent: pipfileActual,
+    });
+    const testCommand = usesPytest
+      ? ["python", "-m", "pytest"]
+      : ["python", "-m", "unittest", "discover", "-v"];
     test = {
       hasTests: true,
-      testCommand: ["pytest"],
-      testCommandLine: "pytest",
+      testCommand,
+      testCommandLine: testCommand.join(" "),
       noTestsFound: false,
       testFiles,
     };
@@ -643,22 +1158,45 @@ export function inspectRepositoryManifests(
   let packageJsonInput: PackageJson | string | Record<string, unknown> | null | undefined;
   let pyprojectContent: string | undefined;
   let setupPyContent: string | undefined;
+  let setupCfgContent: string | undefined;
+  let pipfileContent: string | undefined;
+  let requirementsTxtContent: string | string[] | undefined;
 
   if (
     input &&
     typeof input === "object" &&
     !Array.isArray(input) &&
     !(input instanceof Map) &&
-    ("files" in input || "packageJson" in input || "pyprojectToml" in input)
+    ("files" in input ||
+      "packageJson" in input ||
+      "pyprojectToml" in input ||
+      "setupPy" in input ||
+      "setupCfg" in input ||
+      "pipfile" in input ||
+      "requirementsTxt" in input)
   ) {
     const obj = input as ManifestInspectionInput;
     fileListInput = obj.files ?? [];
     packageJsonInput = obj.packageJson;
     if (typeof obj.pyprojectToml === "string") {
       pyprojectContent = obj.pyprojectToml;
+    } else if (obj.pyprojectToml && typeof obj.pyprojectToml === "object") {
+      pyprojectContent = JSON.stringify(obj.pyprojectToml);
     }
     if (typeof obj.setupPy === "string") {
       setupPyContent = obj.setupPy;
+    }
+    if (typeof obj.setupCfg === "string") {
+      setupCfgContent = obj.setupCfg;
+    }
+    if (typeof obj.pipfile === "string") {
+      pipfileContent = obj.pipfile;
+    }
+    if (
+      typeof obj.requirementsTxt === "string" ||
+      Array.isArray(obj.requirementsTxt)
+    ) {
+      requirementsTxtContent = obj.requirementsTxt;
     }
   } else {
     fileListInput = input as FileListInput;
@@ -686,13 +1224,21 @@ export function inspectRepositoryManifests(
   const hasPython =
     pyprojectContent !== undefined ||
     setupPyContent !== undefined ||
+    setupCfgContent !== undefined ||
+    pipfileContent !== undefined ||
+    requirementsTxtContent !== undefined ||
     filePaths.some(
       (f) =>
         f === "pyproject.toml" ||
         f.endsWith("/pyproject.toml") ||
         f === "setup.py" ||
         f.endsWith("/setup.py") ||
+        f === "setup.cfg" ||
+        f.endsWith("/setup.cfg") ||
+        f === "tox.ini" ||
+        f.endsWith("/tox.ini") ||
         f === "Pipfile" ||
+        f.endsWith("/Pipfile") ||
         (f.split("/").pop()?.startsWith("requirements") && f.endsWith(".txt")) ||
         f.endsWith(".py")
     );
@@ -711,7 +1257,12 @@ export function inspectRepositoryManifests(
     pythonResult = inspectPythonManifests(
       fileListInput,
       pyprojectContent,
-      setupPyContent
+      setupPyContent,
+      {
+        setupCfg: setupCfgContent,
+        pipfile: pipfileContent,
+        requirementsTxt: requirementsTxtContent,
+      }
     );
   }
 
