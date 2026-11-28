@@ -8,6 +8,13 @@ import type {
   ChannelNode,
   CryptPulse,
 } from "@/lib/ui/crypt-map-model";
+import {
+  layoutChannelNodes,
+  placeLabels,
+  routeEdge,
+  type Point2D,
+  type Rect,
+} from "@/lib/ui/replay-layout";
 import { Mascot } from "@/components/ui/Mascot";
 import { ChannelLegend } from "./ChannelLegend";
 
@@ -26,10 +33,8 @@ export interface ChannelGraphProps {
   onShowCcChange?: (show: boolean) => void;
 }
 
-const SVG_WIDTH = 720;
-const SVG_HEIGHT = 500;
-const PILL_WIDTH = 152;
-const PILL_HEIGHT = 40;
+const DEFAULT_CHANNEL_WIDTH = 620;
+const MIN_CHANNEL_HEIGHT = 460;
 
 export function edgeStrokeWidth(count: number, kind?: ChannelEdgeKind): number {
   const safeCount = Math.max(1, Number.isFinite(count) ? count : 1);
@@ -57,62 +62,6 @@ export function filterChannelGraph(
   return { nodes, edges };
 }
 
-interface PositionedNode {
-  node: ChannelNode;
-  x: number;
-  y: number;
-}
-
-function layoutEllipseNodes(nodes: readonly ChannelNode[]): PositionedNode[] {
-  const cx = SVG_WIDTH / 2;
-  const cy = SVG_HEIGHT / 2;
-  const rx = 250;
-  const ry = 185;
-
-  const necromancer = nodes.find((n) => n.id === "necromancer");
-  const owner = nodes.find((n) => n.id === "owner");
-  const others = nodes.filter((n) => n.id !== "necromancer" && n.id !== "owner");
-
-  const placed: PositionedNode[] = [];
-  if (necromancer) {
-    placed.push({ node: necromancer, x: cx, y: cy - ry });
-  }
-  if (owner) {
-    placed.push({ node: owner, x: cx, y: cy + ry });
-  }
-
-  if (others.length > 0) {
-    const leftSide: ChannelNode[] = [];
-    const rightSide: ChannelNode[] = [];
-    others.forEach((n, idx) => {
-      if (idx % 2 === 0) rightSide.push(n);
-      else leftSide.push(n);
-    });
-
-    rightSide.forEach((n, idx) => {
-      const t = (idx + 1) / (rightSide.length + 1);
-      const angle = -Math.PI / 2 + t * Math.PI;
-      placed.push({
-        node: n,
-        x: cx + Math.cos(angle) * rx,
-        y: cy + Math.sin(angle) * ry,
-      });
-    });
-
-    leftSide.forEach((n, idx) => {
-      const t = (idx + 1) / (leftSide.length + 1);
-      const angle = Math.PI / 2 + t * Math.PI;
-      placed.push({
-        node: n,
-        x: cx + Math.cos(angle) * rx,
-        y: cy + Math.sin(angle) * ry,
-      });
-    });
-  }
-
-  return placed;
-}
-
 function edgeColor(kind: ChannelEdgeKind): string {
   switch (kind) {
     case "dispatch":
@@ -135,55 +84,30 @@ function edgeColor(kind: ChannelEdgeKind): string {
   }
 }
 
-function trimToPillEdge(
-  from: { x: number; y: number },
-  to: { x: number; y: number }
-): { x: number; y: number } {
-  const dx = to.x - from.x;
-  const dy = to.y - from.y;
-  const hw = PILL_WIDTH / 2 + 4;
-  const hh = PILL_HEIGHT / 2 + 4;
-  if (dx === 0 && dy === 0) return from;
-  const tx = dx !== 0 ? hw / Math.abs(dx) : Number.POSITIVE_INFINITY;
-  const ty = dy !== 0 ? hh / Math.abs(dy) : Number.POSITIVE_INFINITY;
-  const t = Math.min(1, Math.min(tx, ty));
-  return {
-    x: from.x + dx * t,
-    y: from.y + dy * t,
-  };
+function edgeMarkerUrl(kind: ChannelEdgeKind, isCurrent: boolean): string {
+  if (isCurrent) return "url(#ch-arrow-current)";
+  switch (kind) {
+    case "dispatch":
+    case "merged":
+      return "url(#ch-arrow-purple)";
+    case "verdict":
+    case "approved":
+      return "url(#ch-arrow-emerald)";
+    case "ask":
+    case "approval":
+    case "answer":
+      return "url(#ch-arrow-amber)";
+    case "denied":
+      return "url(#ch-arrow-crimson)";
+    case "cc":
+      return "url(#ch-arrow-slate)";
+    case "message":
+    default:
+      return "url(#ch-arrow-light)";
+  }
 }
 
-function buildEdgeGeometry(
-  fromCenter: { x: number; y: number },
-  toCenter: { x: number; y: number },
-  laneOffset: number
-) {
-  const dx = toCenter.x - fromCenter.x;
-  const dy = toCenter.y - fromCenter.y;
-  const len = Math.hypot(dx, dy) || 1;
-  const nx = -dy / len;
-  const ny = dx / len;
-  const bend = 26 + laneOffset * 20;
-  const ctrl = {
-    x: (fromCenter.x + toCenter.x) / 2 + nx * bend,
-    y: (fromCenter.y + toCenter.y) / 2 + ny * bend,
-  };
-  const start = trimToPillEdge(fromCenter, ctrl);
-  const end = trimToPillEdge(toCenter, ctrl);
-  const mid = {
-    x: 0.25 * start.x + 0.5 * ctrl.x + 0.25 * end.x,
-    y: 0.25 * start.y + 0.5 * ctrl.y + 0.25 * end.y,
-  };
-  const d = `M ${start.x.toFixed(1)} ${start.y.toFixed(1)} Q ${ctrl.x.toFixed(1)} ${ctrl.y.toFixed(1)} ${end.x.toFixed(1)} ${end.y.toFixed(1)}`;
-  return { start, end, ctrl, mid, d };
-}
-
-function quadPoint(
-  p0: { x: number; y: number },
-  p1: { x: number; y: number },
-  p2: { x: number; y: number },
-  t: number
-) {
+function quadPoint(p0: Point2D, p1: Point2D, p2: Point2D, t: number): Point2D {
   const mt = 1 - t;
   return {
     x: mt * mt * p0.x + 2 * mt * t * p1.x + t * t * p2.x,
@@ -191,17 +115,21 @@ function quadPoint(
   };
 }
 
-function serializeSvgForExport(svgEl: SVGSVGElement): string {
+function serializeSvgForExport(
+  svgEl: SVGSVGElement,
+  width: number,
+  height: number
+): string {
   const clone = svgEl.cloneNode(true) as SVGSVGElement;
   clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
-  clone.setAttribute("width", String(SVG_WIDTH));
-  clone.setAttribute("height", String(SVG_HEIGHT));
+  clone.setAttribute("width", String(width));
+  clone.setAttribute("height", String(height));
 
   const bg = document.createElementNS("http://www.w3.org/2000/svg", "rect");
   bg.setAttribute("x", "0");
   bg.setAttribute("y", "0");
-  bg.setAttribute("width", String(SVG_WIDTH));
-  bg.setAttribute("height", String(SVG_HEIGHT));
+  bg.setAttribute("width", String(width));
+  bg.setAttribute("height", String(height));
   bg.setAttribute("fill", "#060608");
   clone.insertBefore(bg, clone.firstChild);
 
@@ -253,7 +181,24 @@ export function ChannelGraph({
     useState(defaultHideRetired);
   const [internalShowCc, setInternalShowCc] = useState(defaultShowCc);
   const [pulseProgress, setPulseProgress] = useState<number | null>(null);
+  const [measuredWidth, setMeasuredWidth] = useState<number>(DEFAULT_CHANNEL_WIDTH);
+  const wellRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
+
+  useEffect(() => {
+    const el = wellRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const update = () => {
+      const w = Math.floor(el.clientWidth - 16);
+      if (w > 0) {
+        setMeasuredWidth(Math.max(460, w));
+      }
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const hideRetired = controlledHideRetired ?? internalHideRetired;
   const showCc = controlledShowCc ?? internalShowCc;
@@ -273,42 +218,78 @@ export function ChannelGraph({
     [graph, hideRetired, showCc]
   );
 
-  const placedNodes = useMemo(
-    () => layoutEllipseNodes(filtered.nodes),
-    [filtered.nodes]
+  const layout = useMemo(
+    () =>
+      layoutChannelNodes(filtered.nodes, {
+        width: measuredWidth,
+        height: MIN_CHANNEL_HEIGHT,
+      }),
+    [filtered.nodes, measuredWidth]
   );
 
-  const nodePositions = useMemo(() => {
-    const map = new Map<string, { x: number; y: number }>();
-    for (const p of placedNodes) {
-      map.set(p.node.id, { x: p.x, y: p.y });
+  const nodeRects = useMemo(() => {
+    const map = new Map<string, Rect>();
+    for (const placed of layout.nodes) {
+      map.set(placed.node.id, placed.rect);
     }
     return map;
-  }, [placedNodes]);
+  }, [layout.nodes]);
 
   const renderedEdges = useMemo(() => {
-    const pairCounts = new Map<string, number>();
-    return filtered.edges
-      .map((edge) => {
-        const fromPos = nodePositions.get(edge.from);
-        const toPos = nodePositions.get(edge.to);
-        if (!fromPos || !toPos) return null;
+    const resolved: Array<{
+      edge: ChannelEdge;
+      fromRect: Rect;
+      toRect: Rect;
+      pairKey: string;
+    }> = [];
 
-        const pairKey = `${edge.from}->${edge.to}`;
-        const laneIdx = pairCounts.get(pairKey) ?? 0;
-        pairCounts.set(pairKey, laneIdx + 1);
+    for (const edge of filtered.edges) {
+      const fromRect = nodeRects.get(edge.from);
+      const toRect = nodeRects.get(edge.to);
+      if (!fromRect || !toRect) continue;
+      const pairKey = [edge.from, edge.to].sort().join("\u0000");
+      resolved.push({ edge, fromRect, toRect, pairKey });
+    }
 
-        const geom = buildEdgeGeometry(fromPos, toPos, laneIdx);
-        const isCurrent =
-          graph.current !== null &&
-          graph.current.from === edge.from &&
-          graph.current.to === edge.to &&
-          graph.current.kind === edge.kind;
+    const pairTotals = new Map<string, number>();
+    for (const item of resolved) {
+      pairTotals.set(item.pairKey, (pairTotals.get(item.pairKey) ?? 0) + 1);
+    }
 
-        return { edge, geom, isCurrent };
-      })
-      .filter((item): item is NonNullable<typeof item> => item !== null);
-  }, [filtered.edges, nodePositions, graph.current]);
+    const pairIndices = new Map<string, number>();
+    const routed = resolved.map((item) => {
+      const parallelIndex = pairIndices.get(item.pairKey) ?? 0;
+      pairIndices.set(item.pairKey, parallelIndex + 1);
+      const parallelCount = pairTotals.get(item.pairKey) ?? 1;
+      const geom = routeEdge(item.fromRect, item.toRect, {
+        parallelIndex,
+        parallelCount,
+      });
+      const isCurrent =
+        graph.current !== null &&
+        graph.current.from === item.edge.from &&
+        graph.current.to === item.edge.to &&
+        graph.current.kind === item.edge.kind;
+
+      return { edge: item.edge, geom, isCurrent };
+    });
+
+    const anchors = routed.map((r) => r.geom.labelAnchor);
+    const sizes = routed.map((r) => {
+      const digits = String(r.edge.count).length;
+      return { width: Math.max(24, digits * 8 + 12), height: 20 };
+    });
+    const obstacleRects = layout.nodes.map((n) => n.rect);
+    const labelRects = placeLabels(anchors, sizes, obstacleRects, {
+      width: layout.width,
+      height: layout.height,
+    });
+
+    return routed.map((item, idx) => ({
+      ...item,
+      labelRect: labelRects[idx],
+    }));
+  }, [filtered.edges, nodeRects, layout, graph.current]);
 
   const pulseGeom = useMemo(() => {
     if (!pulse) return null;
@@ -319,11 +300,11 @@ export function ChannelGraph({
         re.edge.kind === pulse.channel.kind
     );
     if (match) return match.geom;
-    const fromPos = nodePositions.get(pulse.channel.from);
-    const toPos = nodePositions.get(pulse.channel.to);
-    if (!fromPos || !toPos) return null;
-    return buildEdgeGeometry(fromPos, toPos, 0);
-  }, [pulse, renderedEdges, nodePositions]);
+    const fromRect = nodeRects.get(pulse.channel.from);
+    const toRect = nodeRects.get(pulse.channel.to);
+    if (!fromRect || !toRect) return null;
+    return routeEdge(fromRect, toRect, { parallelIndex: 0, parallelCount: 1 });
+  }, [pulse, renderedEdges, nodeRects]);
 
   useEffect(() => {
     if (reducedMotion || !pulse || !pulseGeom || pulseKey <= 0) {
@@ -356,7 +337,7 @@ export function ChannelGraph({
 
   function handleExportSvg() {
     if (!svgRef.current) return;
-    const source = serializeSvgForExport(svgRef.current);
+    const source = serializeSvgForExport(svgRef.current, layout.width, layout.height);
     const blob = new Blob([source], { type: "image/svg+xml;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     triggerDownload(url, "channel-graph.svg");
@@ -365,15 +346,15 @@ export function ChannelGraph({
 
   function handleExportPng() {
     if (!svgRef.current) return;
-    const source = serializeSvgForExport(svgRef.current);
+    const source = serializeSvgForExport(svgRef.current, layout.width, layout.height);
     const svgBlob = new Blob([source], { type: "image/svg+xml;charset=utf-8" });
     const svgUrl = URL.createObjectURL(svgBlob);
     const img = new Image();
     img.onload = () => {
       const scale = 2;
       const canvas = document.createElement("canvas");
-      canvas.width = SVG_WIDTH * scale;
-      canvas.height = SVG_HEIGHT * scale;
+      canvas.width = layout.width * scale;
+      canvas.height = layout.height * scale;
       const ctx = canvas.getContext("2d");
       if (ctx) {
         ctx.fillStyle = "#060608";
@@ -399,7 +380,7 @@ export function ChannelGraph({
     <section
       data-testid="channel-graph"
       aria-label="Communication channel graph"
-      className="crypt-panel p-4 flex flex-col gap-3"
+      className="crypt-panel p-4 flex flex-col gap-3 h-full"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
@@ -460,13 +441,18 @@ export function ChannelGraph({
         </div>
       </div>
 
-      <div className="crypt-well w-full overflow-x-auto p-2">
+      <div
+        ref={wellRef}
+        className="crypt-well w-full flex-1 flex items-center justify-center overflow-x-auto p-2"
+      >
         <svg
           ref={svgRef}
-          viewBox={`0 0 ${SVG_WIDTH} ${SVG_HEIGHT}`}
+          width={layout.width}
+          height={layout.height}
+          viewBox={`0 0 ${layout.width} ${layout.height}`}
           role="group"
           aria-label="Channel graph between Necromancer, skeletons, Warden, and You"
-          className="w-full min-w-[540px] h-auto block"
+          className="block shrink-0"
         >
           <defs>
             {[
@@ -482,7 +468,7 @@ export function ChannelGraph({
                 key={m.id}
                 id={m.id}
                 viewBox="0 0 10 10"
-                refX="8"
+                refX="9"
                 refY="5"
                 markerWidth="5.5"
                 markerHeight="5.5"
@@ -493,36 +479,33 @@ export function ChannelGraph({
             ))}
           </defs>
 
-          {/* Subtle ellipse guide */}
+          {/* Subtle ellipse guides */}
           <ellipse
-            cx={SVG_WIDTH / 2}
-            cy={SVG_HEIGHT / 2}
-            rx={250}
-            ry={185}
+            cx={layout.cx}
+            cy={layout.cy}
+            rx={layout.rx}
+            ry={layout.ry}
             fill="none"
             stroke="rgba(241, 236, 226, 0.06)"
             strokeDasharray="4 6"
           />
+          {layout.innerRx && layout.innerRy && (
+            <ellipse
+              cx={layout.cx}
+              cy={layout.cy}
+              rx={layout.innerRx}
+              ry={layout.innerRy}
+              fill="none"
+              stroke="rgba(241, 236, 226, 0.05)"
+              strokeDasharray="3 6"
+            />
+          )}
 
-          {/* Directed curved edges */}
+          {/* Directed curved edges (drawn below labels and pill nodes) */}
           {renderedEdges.map(({ edge, geom, isCurrent }) => {
             const width = edgeStrokeWidth(edge.count, edge.kind);
             const stroke = isCurrent ? "#f1ece2" : edgeColor(edge.kind);
-            const markerId = isCurrent
-              ? "url(#ch-arrow-current)"
-              : edge.kind === "dispatch" || edge.kind === "merged"
-              ? "url(#ch-arrow-purple)"
-              : edge.kind === "verdict" || edge.kind === "approved"
-              ? "url(#ch-arrow-emerald)"
-              : edge.kind === "ask" ||
-                edge.kind === "approval" ||
-                edge.kind === "answer"
-              ? "url(#ch-arrow-amber)"
-              : edge.kind === "denied"
-              ? "url(#ch-arrow-crimson)"
-              : edge.kind === "cc"
-              ? "url(#ch-arrow-slate)"
-              : "url(#ch-arrow-light)";
+            const markerId = edgeMarkerUrl(edge.kind, isCurrent);
 
             return (
               <g
@@ -577,33 +560,44 @@ export function ChannelGraph({
                     />
                   </>
                 )}
-
-                <g transform={`translate(${geom.mid.x}, ${geom.mid.y})`}>
-                  <rect
-                    x={-13}
-                    y={-10}
-                    width={26}
-                    height={20}
-                    rx={6}
-                    fill="#0a0a0c"
-                    stroke={isCurrent ? "#f1ece2" : "rgba(241,236,226,0.22)"}
-                    strokeWidth={1}
-                  />
-                  <text
-                    x={0}
-                    y={4}
-                    textAnchor="middle"
-                    fontSize={12}
-                    fontWeight={700}
-                    fontFamily="var(--font-mono-stack)"
-                    fill="#f1ece2"
-                  >
-                    {edge.count}
-                  </text>
-                </g>
               </g>
             );
           })}
+
+          {/* Count labels (rendered above all edge paths so curves stay behind labels) */}
+          {renderedEdges.map(({ edge, isCurrent, labelRect }) => (
+            <g
+              key={`label-${edge.from}-${edge.to}-${edge.kind}`}
+              data-testid={`channel-edge-label-${edge.from}-${edge.to}-${edge.kind}`}
+              data-label-x={labelRect.x}
+              data-label-y={labelRect.y}
+              data-label-width={labelRect.width}
+              data-label-height={labelRect.height}
+              transform={`translate(${labelRect.x}, ${labelRect.y})`}
+            >
+              <rect
+                x={0}
+                y={0}
+                width={labelRect.width}
+                height={labelRect.height}
+                rx={6}
+                fill="var(--bg-slab)"
+                stroke={isCurrent ? "#f1ece2" : "rgba(241,236,226,0.28)"}
+                strokeWidth={1}
+              />
+              <text
+                x={labelRect.width / 2}
+                y={14}
+                textAnchor="middle"
+                fontSize={12}
+                fontWeight={700}
+                fontFamily="var(--font-mono-stack)"
+                fill="#f1ece2"
+              >
+                {edge.count}
+              </text>
+            </g>
+          ))}
 
           {/* Pulse dot along current channel hop */}
           {pulsePoint && !reducedMotion && (
@@ -626,8 +620,8 @@ export function ChannelGraph({
             </g>
           )}
 
-          {/* Pill nodes */}
-          {placedNodes.map(({ node, x, y }) => {
+          {/* Pill nodes (rendered last so they sit above edges and labels) */}
+          {layout.nodes.map(({ node, rect, fullLabel, displayLabel }) => {
             const isHighlighted =
               hoveredSkeletonId !== null && hoveredSkeletonId === node.id;
             const dash = !node.interacted
@@ -646,40 +640,36 @@ export function ChannelGraph({
               : "rgba(241, 236, 226, 0.35)";
 
             const textFill = node.retired ? "#9a948a" : "#f1ece2";
-            const displayLabel =
-              node.taskId && node.id !== "necromancer" && node.id !== "owner"
-                ? `${node.label} (${node.taskId})`
-                : node.label;
-            const truncatedLabel =
-              displayLabel.length > 16
-                ? `${displayLabel.slice(0, 14)}..`
-                : displayLabel;
 
             return (
               <g
                 key={node.id}
-                transform={`translate(${x - PILL_WIDTH / 2}, ${y - PILL_HEIGHT / 2})`}
+                transform={`translate(${rect.x}, ${rect.y})`}
                 data-testid={`channel-node-${node.id}`}
                 data-node-id={node.id}
+                data-node-x={rect.x}
+                data-node-y={rect.y}
+                data-node-width={rect.width}
+                data-node-height={rect.height}
                 data-retired={node.retired ? "true" : "false"}
                 data-interacted={node.interacted ? "true" : "false"}
                 data-highlighted={isHighlighted ? "true" : "false"}
                 opacity={node.retired ? 0.6 : 1}
                 tabIndex={0}
                 role="button"
-                aria-label={`${displayLabel}${node.retired ? " (retired)" : ""}${!node.interacted ? " (no edges yet)" : ""}`}
+                aria-label={`${fullLabel}${node.retired ? " (retired)" : ""}${!node.interacted ? " (no edges yet)" : ""}`}
                 onMouseEnter={() => onHoverSkeleton?.(node.id)}
                 onMouseLeave={() => onHoverSkeleton?.(null)}
                 onFocus={() => onHoverSkeleton?.(node.id)}
                 onBlur={() => onHoverSkeleton?.(null)}
                 style={{ cursor: "pointer" }}
               >
-                <title>{displayLabel}</title>
+                <title>{fullLabel}</title>
                 <rect
                   x={0}
                   y={0}
-                  width={PILL_WIDTH}
-                  height={PILL_HEIGHT}
+                  width={rect.width}
+                  height={rect.height}
                   rx={20}
                   fill="#13141a"
                   stroke={stroke}
@@ -725,7 +715,7 @@ export function ChannelGraph({
                   fill={textFill}
                   textDecoration={node.retired ? "line-through" : undefined}
                 >
-                  {truncatedLabel}
+                  {displayLabel}
                 </text>
               </g>
             );

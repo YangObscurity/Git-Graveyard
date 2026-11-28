@@ -10,6 +10,8 @@ export interface CryptPlotCardProps {
   plot: CryptPlot;
   large?: boolean;
   compact?: boolean;
+  width?: number;
+  height?: number;
   hoveredSkeletonId?: string | null;
   brieflyWorkingId?: string | null;
   mergeDraw?: boolean;
@@ -52,6 +54,8 @@ export function CryptPlotCard({
   plot,
   large = false,
   compact = false,
+  width,
+  height,
   hoveredSkeletonId = null,
   brieflyWorkingId = null,
   mergeDraw = false,
@@ -67,11 +71,26 @@ export function CryptPlotCard({
       : "";
   const heading = isStaff ? "Staff" : plot.title ?? plot.taskId ?? "Task";
 
-  const widthClass = large
-    ? "w-[268px] px-4 py-3.5"
+  const paddingClass = large
+    ? "px-4 py-3.5"
     : compact
-    ? "w-[156px] px-2.5 py-2"
-    : "w-[188px] px-3 py-2.5";
+    ? "px-2.5 py-2"
+    : "px-3 py-2.5";
+  const widthClass = width
+    ? paddingClass
+    : large
+    ? `w-[268px] ${paddingClass}`
+    : compact
+    ? `w-[156px] ${paddingClass}`
+    : `w-[188px] ${paddingClass}`;
+
+  const explicitStyle =
+    width !== undefined || height !== undefined
+      ? {
+          ...(width !== undefined ? { width: `${width}px` } : {}),
+          ...(height !== undefined ? { height: `${height}px` } : {}),
+        }
+      : undefined;
 
   return (
     <article
@@ -79,6 +98,7 @@ export function CryptPlotCard({
       data-plot-id={plot.id}
       data-plot-kind={plot.kind}
       data-plot-status={plot.status}
+      style={explicitStyle}
       className={`crypt-plot crypt-plot-headstone relative ${borderClass} ${widthClass} flex flex-col gap-2 text-left`.trim()}
     >
       {plot.status === "running" && !reducedMotion && (

@@ -1,21 +1,32 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import type { CryptEdge, CryptEdgeKind, CryptPulse } from "@/lib/ui/crypt-map-model";
+import { routeEdge, type Point2D, type Rect } from "@/lib/ui/replay-layout";
 
-export interface Point2D {
-  x: number;
-  y: number;
-}
+export type { Point2D };
 
 export interface CryptEdgeLayerProps {
   width: number;
   height: number;
   edges: readonly CryptEdge[];
-  positions: ReadonlyMap<string, Point2D>;
+  rects: ReadonlyMap<string, Rect>;
   pulse?: CryptPulse | null;
   pulseKey?: number;
   reducedMotion?: boolean;
+}
+
+function sameRect(a: Rect, b: Rect): boolean {
+  return (
+    a.x === b.x &&
+    a.y === b.y &&
+    a.width === b.width &&
+    a.height === b.height
+  );
+}
+
+function rectKey(r: Rect): string {
+  return `${r.x},${r.y},${r.width},${r.height}`;
 }
 
 function edgeStrokeProps(kind: CryptEdgeKind, reducedMotion: boolean) {
@@ -55,25 +66,6 @@ function edgeStrokeProps(kind: CryptEdgeKind, reducedMotion: boolean) {
   }
 }
 
-function curvedPath(from: Point2D, to: Point2D, curveBias = 22): {
-  d: string;
-  ctrl: Point2D;
-} {
-  const dx = to.x - from.x;
-  const dy = to.y - from.y;
-  const len = Math.hypot(dx, dy) || 1;
-  const nx = -dy / len;
-  const ny = dx / len;
-  const ctrl = {
-    x: (from.x + to.x) / 2 + nx * curveBias,
-    y: (from.y + to.y) / 2 + ny * curveBias,
-  };
-  return {
-    d: `M ${from.x.toFixed(1)} ${from.y.toFixed(1)} Q ${ctrl.x.toFixed(1)} ${ctrl.y.toFixed(1)} ${to.x.toFixed(1)} ${to.y.toFixed(1)}`,
-    ctrl,
-  };
-}
-
 function quadPoint(p0: Point2D, p1: Point2D, p2: Point2D, t: number): Point2D {
   const mt = 1 - t;
   return {
@@ -86,24 +78,62 @@ export function CryptEdgeLayer({
   width,
   height,
   edges,
-  positions,
+  rects,
   pulse = null,
   pulseKey = 0,
   reducedMotion = false,
 }: CryptEdgeLayerProps) {
   const [pulseProgress, setPulseProgress] = useState<number | null>(null);
 
+  const routedEdges = useMemo(() => {
+    const resolved: Array<{
+      edge: CryptEdge;
+      fromRect: Rect;
+      toRect: Rect;
+      pairKey: string;
+    }> = [];
+
+    for (const edge of edges) {
+      const fromRect = rects.get(edge.from);
+      const toRect = rects.get(edge.to);
+      if (!fromRect || !toRect || sameRect(fromRect, toRect)) continue;
+      const pairKey = [rectKey(fromRect), rectKey(toRect)].sort().join("|");
+      resolved.push({ edge, fromRect, toRect, pairKey });
+    }
+
+    const pairTotals = new Map<string, number>();
+    for (const item of resolved) {
+      pairTotals.set(item.pairKey, (pairTotals.get(item.pairKey) ?? 0) + 1);
+    }
+
+    const pairIndices = new Map<string, number>();
+    return resolved.map((item) => {
+      const parallelIndex = pairIndices.get(item.pairKey) ?? 0;
+      pairIndices.set(item.pairKey, parallelIndex + 1);
+      const parallelCount = pairTotals.get(item.pairKey) ?? 1;
+      const route = routeEdge(item.fromRect, item.toRect, {
+        parallelIndex,
+        parallelCount,
+      });
+      return { edge: item.edge, route };
+    });
+  }, [edges, rects]);
+
   const pulseFrom = pulse
-    ? positions.get(pulse.crypt.from) ??
-      (pulse.crypt.plotId ? positions.get(pulse.crypt.plotId) : undefined)
+    ? rects.get(pulse.crypt.from) ??
+      (pulse.crypt.plotId ? rects.get(pulse.crypt.plotId) : undefined)
     : undefined;
   const pulseTo = pulse
-    ? positions.get(pulse.crypt.to) ??
-      (pulse.crypt.plotId ? positions.get(pulse.crypt.plotId) : undefined)
+    ? rects.get(pulse.crypt.to) ??
+      (pulse.crypt.plotId ? rects.get(pulse.crypt.plotId) : undefined)
     : undefined;
+  const pulseRoute = useMemo(() => {
+    if (!pulseFrom || !pulseTo || sameRect(pulseFrom, pulseTo)) return null;
+    return routeEdge(pulseFrom, pulseTo, { parallelIndex: 0, parallelCount: 1 });
+  }, [pulseFrom, pulseTo]);
 
   useEffect(() => {
-    if (reducedMotion || !pulse || !pulseFrom || !pulseTo || pulseKey <= 0) {
+    if (reducedMotion || !pulse || !pulseRoute || pulseKey <= 0) {
       setPulseProgress(null);
       return;
     }
@@ -125,24 +155,26 @@ export function CryptEdgeLayer({
     };
     rafId = requestAnimationFrame(step);
     return () => cancelAnimationFrame(rafId);
-  }, [reducedMotion, pulse?.seq, pulseKey, pulseFrom?.x, pulseFrom?.y, pulseTo?.x, pulseTo?.y]);
+  }, [reducedMotion, pulse?.seq, pulseKey, pulseRoute]);
 
   const pulseDotPos =
-    pulseProgress !== null && pulseFrom && pulseTo
-      ? quadPoint(pulseFrom, curvedPath(pulseFrom, pulseTo, 18).ctrl, pulseTo, pulseProgress)
+    pulseProgress !== null && pulseRoute
+      ? quadPoint(pulseRoute.start, pulseRoute.ctrl, pulseRoute.end, pulseProgress)
       : null;
 
   return (
     <svg
       viewBox={`0 0 ${width} ${height}`}
+      width={width}
+      height={height}
       aria-hidden="true"
-      className="pointer-events-none absolute inset-0 w-full h-full overflow-visible"
+      className="pointer-events-none absolute inset-0 z-0 w-full h-full overflow-visible"
     >
       <defs>
         <marker
           id="crypt-arrow-done"
           viewBox="0 0 10 10"
-          refX="8"
+          refX="9"
           refY="5"
           markerWidth="6"
           markerHeight="6"
@@ -153,7 +185,7 @@ export function CryptEdgeLayer({
         <marker
           id="crypt-arrow-message"
           viewBox="0 0 10 10"
-          refX="8"
+          refX="9"
           refY="5"
           markerWidth="5"
           markerHeight="5"
@@ -164,7 +196,7 @@ export function CryptEdgeLayer({
         <marker
           id="crypt-arrow-waiting"
           viewBox="0 0 10 10"
-          refX="8"
+          refX="9"
           refY="5"
           markerWidth="6"
           markerHeight="6"
@@ -175,7 +207,7 @@ export function CryptEdgeLayer({
         <marker
           id="crypt-arrow-rejected"
           viewBox="0 0 10 10"
-          refX="8"
+          refX="9"
           refY="5"
           markerWidth="5"
           markerHeight="5"
@@ -185,19 +217,13 @@ export function CryptEdgeLayer({
         </marker>
       </defs>
 
-      {edges.map((edge, index) => {
-        const from = positions.get(edge.from);
-        const to = positions.get(edge.to);
-        if (!from || !to) return null;
-
-        const bias = edge.kind === "message" ? 26 : edge.kind === "waiting" ? -20 : 12;
-        const { d } = curvedPath(from, to, bias);
+      {routedEdges.map(({ edge, route }, index) => {
         const style = edgeStrokeProps(edge.kind, reducedMotion);
 
         return (
           <path
             key={`${edge.kind}-${edge.from}-${edge.to}-${edge.seq}-${index}`}
-            d={d}
+            d={route.d}
             fill="none"
             stroke={style.stroke}
             strokeWidth={style.strokeWidth}
@@ -206,6 +232,8 @@ export function CryptEdgeLayer({
             markerEnd={style.markerEnd}
             data-crypt-edge-kind={edge.kind}
             data-crypt-edge-seq={edge.seq}
+            data-crypt-edge-from={edge.from}
+            data-crypt-edge-to={edge.to}
             className={style.className}
           >
             <title>{`#${edge.seq} ${edge.kind}: ${edge.from} -> ${edge.to}`}</title>

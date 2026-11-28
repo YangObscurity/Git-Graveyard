@@ -8,10 +8,53 @@ import {
   edgeStrokeWidth,
 } from "@/components/channels/ChannelGraph";
 import { buildChannelGraph } from "@/lib/ui/crypt-map-model";
+import { rectsOverlap, type Rect } from "@/lib/ui/replay-layout";
+import {
+  REPLAY_STAGE_MULTI_TASK_EVENTS,
+  REPLAY_STAGE_T40_LIKE_EVENTS,
+} from "@/lib/debug/ui-fixtures";
 import type { RunEvent } from "@/lib/ui/run-model";
 
 function render(el: React.ReactElement): string {
   return renderToStaticMarkup(el);
+}
+
+function parseNodeRects(html: string): Array<{ id: string; rect: Rect }> {
+  const results: Array<{ id: string; rect: Rect }> = [];
+  const regex =
+    /data-testid="(channel-node-[^"]+)"[^>]*data-node-x="(\d+)"[^>]*data-node-y="(\d+)"[^>]*data-node-width="(\d+)"[^>]*data-node-height="(\d+)"/g;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(html)) !== null) {
+    results.push({
+      id: match[1],
+      rect: {
+        x: Number(match[2]),
+        y: Number(match[3]),
+        width: Number(match[4]),
+        height: Number(match[5]),
+      },
+    });
+  }
+  return results;
+}
+
+function parseLabelRects(html: string): Array<{ id: string; rect: Rect }> {
+  const results: Array<{ id: string; rect: Rect }> = [];
+  const regex =
+    /data-testid="(channel-edge-label-[^"]+)"[^>]*data-label-x="(\d+)"[^>]*data-label-y="(\d+)"[^>]*data-label-width="(\d+)"[^>]*data-label-height="(\d+)"/g;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(html)) !== null) {
+    results.push({
+      id: match[1],
+      rect: {
+        x: Number(match[2]),
+        y: Number(match[3]),
+        width: Number(match[4]),
+        height: Number(match[5]),
+      },
+    });
+  }
+  return results;
 }
 
 function makeChannelEvents(): RunEvent[] {
@@ -113,5 +156,77 @@ describe("ChannelGraph component", () => {
     // Hiding cc removes cc edge
     const hiddenCcHtml = render(<ChannelGraph graph={graph} showCc={false} />);
     assert.ok(!hiddenCcHtml.includes('data-edge-kind="cc"'));
+  });
+
+  it("drops edges with a missing endpoint and renders no <path> for them", () => {
+    const events = makeChannelEvents();
+    const graph = buildChannelGraph(events, events.length);
+    const graphWithMissing = {
+      ...graph,
+      edges: [
+        ...graph.edges,
+        {
+          from: "necromancer",
+          to: "ghost-missing-node",
+          kind: "message" as const,
+          count: 1,
+          firstSeq: 90,
+          lastSeq: 90,
+        },
+      ],
+    };
+
+    const html = render(<ChannelGraph graph={graphWithMissing} />);
+    assert.ok(!html.includes("channel-edge-necromancer-ghost-missing-node-message"));
+  });
+
+  it("renders T40-like and 3-task fixtures with pairwise disjoint node rects and non-overlapping count labels", () => {
+    for (const [label, events] of [
+      ["T40-like", REPLAY_STAGE_T40_LIKE_EVENTS],
+      ["3-task", REPLAY_STAGE_MULTI_TASK_EVENTS],
+    ] as const) {
+      const graph = buildChannelGraph(events, events.length);
+      const html = render(<ChannelGraph graph={graph} />);
+      const nodes = parseNodeRects(html);
+      const labels = parseLabelRects(html);
+
+      assert.equal(
+        nodes.length,
+        graph.nodes.length,
+        `${label}: expected all ${graph.nodes.length} nodes parsed`
+      );
+      assert.equal(
+        labels.length,
+        graph.edges.length,
+        `${label}: expected all ${graph.edges.length} edge labels parsed`
+      );
+
+      for (let i = 0; i < nodes.length; i++) {
+        for (let j = i + 1; j < nodes.length; j++) {
+          assert.equal(
+            rectsOverlap(nodes[i].rect, nodes[j].rect, 0),
+            false,
+            `${label}: ${nodes[i].id} and ${nodes[j].id} overlap`
+          );
+        }
+      }
+
+      for (let i = 0; i < labels.length; i++) {
+        for (const node of nodes) {
+          assert.equal(
+            rectsOverlap(labels[i].rect, node.rect, 0),
+            false,
+            `${label}: ${labels[i].id} overlaps node ${node.id}`
+          );
+        }
+        for (let j = i + 1; j < labels.length; j++) {
+          assert.equal(
+            rectsOverlap(labels[i].rect, labels[j].rect, 0),
+            false,
+            `${label}: ${labels[i].id} overlaps ${labels[j].id}`
+          );
+        }
+      }
+    }
   });
 });
