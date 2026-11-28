@@ -25,11 +25,11 @@ function isUserPromptMessage(msg: PactChannelMessage): boolean {
 function getKindBadgeClass(kind: PactChannelMessage["kind"]): string {
   switch (kind) {
     case "decision":
-      return "bg-emerald-950/50 border-emerald-500/35 text-emerald-300";
+      return "bg-emerald-950/50 border-emerald-500/35 text-[var(--state-risen-fg)]";
     case "approval":
       return "bg-emerald-950/60 border-emerald-400/40 text-emerald-200";
     case "ask":
-      return "bg-amber-950/50 border-amber-500/35 text-amber-300";
+      return "bg-amber-950/50 border-amber-500/35 text-[var(--state-wait-fg)]";
     default:
       return "bg-neutral-900/90 border-white/10 text-ash";
   }
@@ -93,9 +93,9 @@ export function PactChannel({
                 key={tab}
                 type="button"
                 onClick={() => setFilter(tab)}
-                className={`px-2.5 py-1 rounded text-[11px] capitalize border transition-colors ${
+                className={`px-2.5 py-1 rounded text-xs capitalize border transition-colors ${
                   filter === tab
-                    ? "bg-emerald-950/50 text-emerald-300 border-emerald-500/45 font-semibold"
+                    ? "bg-emerald-950/50 text-[var(--state-risen-fg)] border-emerald-500/45 font-semibold"
                     : "crypt-btn-ghost text-ash hover:text-bone"
                 }`}
               >
@@ -131,17 +131,17 @@ export function PactChannel({
                     : "bg-emerald-950/15 border-emerald-500/20 border-l-2 border-l-emerald-500/60 text-parchment"
                 }`}
               >
-                <div className="flex items-center justify-between text-[11px] text-dust">
+                <div className="flex items-center justify-between text-xs text-dust">
                   <div className="flex items-center gap-2">
                     <span
                       className={`font-semibold uppercase ${
-                        isPrompt ? "text-amber-300" : "text-emerald-300"
+                        isPrompt ? "text-[var(--state-wait-fg)]" : "text-[var(--state-risen-fg)]"
                       }`}
                     >
                       [{msg.actor}]
                     </span>
                     <span
-                      className={`px-1.5 py-0.5 rounded border text-[10px] uppercase tracking-wider ${getKindBadgeClass(msg.kind)}`}
+                      className={`px-1.5 py-0.5 rounded border text-xs uppercase tracking-wider ${getKindBadgeClass(msg.kind)}`}
                     >
                       {msg.kind}
                     </span>
@@ -152,7 +152,7 @@ export function PactChannel({
                   {msg.text}
                 </div>
                 {msg.refs && msg.refs.length > 0 && (
-                  <div className="text-[10px] text-ash flex flex-wrap gap-1 pt-1">
+                  <div className="text-xs text-ash flex flex-wrap gap-1 pt-1">
                     <span className="text-dust">Refs:</span>
                     {msg.refs.map((ref, idx) => (
                       <span

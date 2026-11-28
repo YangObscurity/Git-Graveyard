@@ -19,10 +19,50 @@ import { PactChannel, type PactChannelMessage } from "./PactChannel";
 import { PactDiff } from "./PactDiff";
 import { CryptOrnament } from "./ui/CryptOrnament";
 import { StatusPill } from "./ui/StatusPill";
+import { StateGlyph, type StateFamily, type StateGlyphVariant } from "./ui/StateGlyph";
+import { Mascot, type MascotRole } from "./ui/Mascot";
+import { GlossedTerm } from "./GlossedTerm";
 
 // ---------------------------------------------------------------------------
 // Pure Constants & Utilities (Client-Safe, No Node.js Dependencies)
 // ---------------------------------------------------------------------------
+
+/** The three files that make up a Kiro spec, in the order they are shown. */
+export const KIRO_SPEC_FILES = [
+  "requirements.md",
+  "design.md",
+  "tasks.md",
+] as const;
+
+export type KiroSpecFileName = (typeof KIRO_SPEC_FILES)[number];
+
+/** Copy shown when a spec file has no content in this run. */
+export const KIRO_SPEC_EMPTY_NOTICE = "Empty in this run";
+
+/** Small icon + text state tag (colour is the third signal). */
+function StateTag({
+  family,
+  variant,
+  children,
+  className = "",
+}: {
+  family: StateFamily;
+  variant?: StateGlyphVariant;
+  children: React.ReactNode;
+  className?: string;
+}) {
+  return (
+    <span className={`crypt-tag crypt-tag--${family} ${className}`.trim()}>
+      <StateGlyph family={family} variant={variant} />
+      <span>{children}</span>
+    </span>
+  );
+}
+
+/** Map a role to its mascot, so a task card can show who will carry it out. */
+function roleToMascot(role: PactRole): MascotRole {
+  return role === "soul-stitcher" ? "soul-stitcher" : "bonesetter";
+}
 
 export const NON_REMOVABLE_REQUIREMENTS = [
   "warden_final_check",
@@ -144,6 +184,13 @@ export interface PactEditorProps {
     status?: string;
     ceiling?: BudgetCeiling;
     deathCertificate?: DeathCertificate;
+    spec?: {
+      requirements?: string;
+      design?: string;
+      tasks?: string;
+      path?: string;
+      activeFile?: KiroSpecFileName;
+    };
   };
   inviteCode?: string;
   onApprove?: (approvalResult: unknown) => void;
@@ -200,6 +247,20 @@ export function PactEditor({
   const [disabledTaskIds, setDisabledTaskIds] = useState<string[]>([]);
   const [markdown, setMarkdown] = useState<string>(initialData?.markdown ?? "");
   const [showMarkdownEditor, setShowMarkdownEditor] = useState<boolean>(false);
+
+  // Kiro spec trio: requirements.md / design.md / tasks.md. The run supplies
+  // whatever it has; a file with no content is shown as empty, never invented.
+  const [specRequirements, setSpecRequirements] = useState<string>(
+    initialData?.spec?.requirements ?? ""
+  );
+  const [specDesign, setSpecDesign] = useState<string>(
+    initialData?.spec?.design ?? ""
+  );
+  const [specPath, setSpecPath] = useState<string | undefined>(
+    initialData?.spec?.path
+  );
+  const [activeSpecFile, setActiveSpecFile] =
+    useState<KiroSpecFileName>(initialData?.spec?.activeFile ?? "tasks.md");
 
   // Ceilings & Budget
   const [ceiling, setCeiling] = useState<BudgetCeiling>(
@@ -313,6 +374,21 @@ export function PactEditor({
       }
       if (typeof pactData.markdown === "string") {
         setMarkdown(pactData.markdown);
+      }
+      // The Kiro spec trio travels with the Pact when the run has it. A file
+      // that is missing or an empty string stays empty and is shown as such.
+      const spec = (pactData as { spec?: unknown }).spec;
+      if (spec && typeof spec === "object") {
+        const s = spec as Record<string, unknown>;
+        if (typeof s.requirements === "string") {
+          setSpecRequirements(s.requirements);
+        }
+        if (typeof s.design === "string") {
+          setSpecDesign(s.design);
+        }
+        if (typeof s.path === "string") {
+          setSpecPath(s.path);
+        }
       }
       if (pactData.pendingRevision) {
         setIsRevising(true);
@@ -965,7 +1041,7 @@ export function PactEditor({
         className="crypt-panel border-l-2 border-l-rose-500 p-6 font-mono text-xs text-parchment space-y-4"
       >
         <div className="flex items-center justify-between gap-3">
-          <h2 className="text-base font-bold text-rose-300 uppercase tracking-wide">
+          <h2 className="text-base font-bold text-[var(--state-fail-fg)] uppercase tracking-wide">
             Pact Error
           </h2>
           <StatusPill tone="crimson" label="Error" uiState="error" />
@@ -974,7 +1050,7 @@ export function PactEditor({
           {errorMessage}
         </p>
         {validationError && (
-          <p data-testid="pact-error-action-failed" className="text-rose-300">
+          <p data-testid="pact-error-action-failed" className="text-[var(--state-fail-fg)]">
             {validationError}
           </p>
         )}
@@ -1054,7 +1130,7 @@ export function PactEditor({
             </div>
             <p
               data-testid="pact-drafting-sentence"
-              className="text-amber-300 text-sm mt-1.5 font-semibold"
+              className="text-[var(--state-wait-fg)] text-sm mt-1.5 font-semibold"
             >
               The Necromancer&apos;s Planner is writing the Pact
             </p>
@@ -1134,7 +1210,7 @@ export function PactEditor({
           className="crypt-well p-4 text-parchment leading-relaxed space-y-2"
         >
           <p>This run is currently parked because it was idle during Pact review.</p>
-          <p className="text-amber-300 font-semibold">
+          <p className="text-[var(--state-wait-fg)] font-semibold">
             Resuming clones the repository again.
           </p>
         </div>
@@ -1155,6 +1231,14 @@ export function PactEditor({
   const activeTaskCount = tasks.filter(
     (t) => !disabledTaskIds.includes(t.id)
   ).length;
+
+  // The real content of the selected Kiro spec file. tasks.md is the live
+  // markdown; requirements.md and design.md come from the run when present.
+  const specFileContent = (file: KiroSpecFileName): string => {
+    if (file === "requirements.md") return specRequirements;
+    if (file === "design.md") return specDesign;
+    return markdown;
+  };
   const isReadOnlyPhase =
     phase === "legion" ||
     phase === "final_check" ||
@@ -1204,18 +1288,17 @@ export function PactEditor({
         </div>
       )}
 
-      {/* Top Pact Header Bar: sticky from md up; on phones it scrolls with the page
-          so it does not cover the sections below it. */}
-      <div className="crypt-panel-engraved p-4 md:p-5 md:sticky md:top-14 md:z-20 backdrop-blur-md space-y-3">
+      {/* Pact header: title, state, version, and the primary actions. */}
+      <div className="crypt-panel-engraved p-4 md:p-5 space-y-3">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-2.5">
-              <h2 className="text-base font-bold text-bone uppercase tracking-wider">
-                Pact Review &amp; Approval
+              <h2 className="text-lg font-bold text-bone tracking-tight">
+                The <GlossedTerm term="Pact" />
               </h2>
               <span
                 data-testid="pact-version-badge"
-                className="px-2.5 py-0.5 rounded-full text-[11px] bg-emerald-950/50 text-emerald-300 border border-emerald-500/35 font-semibold"
+                className="crypt-tag crypt-tag--idle text-xs"
               >
                 Version: {pactVersion}
               </span>
@@ -1244,12 +1327,12 @@ export function PactEditor({
                 uiState={editorUiState}
               />
             </div>
-            <p className="text-ash text-xs">
+            <p className="text-ash text-sm">
               Read, edit, and approve the resurrection plan before skeletons are raised.
             </p>
           </div>
 
-          {/* Primary header actions */}
+          {/* Secondary header actions; the approve action lives in the right column. */}
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -1268,42 +1351,24 @@ export function PactEditor({
             >
               Stop
             </button>
-            <button
-              type="button"
-              data-testid="pact-btn-approve"
-              onClick={handleApprove}
-              disabled={isApproving || isRevising || isSavingEdit || isReadOnlyPhase}
-              className="crypt-btn-primary px-4 py-1.5 rounded text-xs uppercase tracking-wider"
-            >
-              <CryptOrnament kind="wax-seal" className="w-4 h-4" />
-              <span>
-                {isApproving
-                  ? "Approving..."
-                  : isReadOnlyPhase
-                  ? isApproved
-                    ? "Approved"
-                    : "Locked"
-                  : "Seal & Approve Pact"}
-              </span>
-            </button>
           </div>
         </div>
 
-        {/* Non-removable requirement lock badges */}
-        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/[0.06] text-[11px]">
-          <span className="text-dust uppercase tracking-wider text-[10px]">
+        {/* Mandatory wards as icon + text state tags (colour is the third signal). */}
+        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/[0.06]">
+          <span className="text-dust uppercase tracking-wider text-xs">
             Mandatory Wards:
           </span>
-          <span className="px-2 py-0.5 rounded bg-amber-950/40 border border-amber-500/35 text-amber-200">
+          <StateTag family="wait" variant="lock">
             Grimoire Gate
-          </span>
-          <span className="px-2 py-0.5 rounded bg-amber-950/40 border border-amber-500/35 text-amber-200">
+          </StateTag>
+          <StateTag family="wait" variant="lock">
             Warden Audit
-          </span>
-          <span className="px-2 py-0.5 rounded bg-amber-950/40 border border-amber-500/35 text-amber-200">
+          </StateTag>
+          <StateTag family="wait" variant="lock">
             Scribe Report
-          </span>
-          <span className="ml-auto text-ash tabular-nums">
+          </StateTag>
+          <span className="ml-auto text-ash tabular-nums text-xs">
             {activeTaskCount} / {tasks.length} tasks active
           </span>
         </div>
@@ -1313,11 +1378,11 @@ export function PactEditor({
       {activeCycleMessage && (
         <div
           data-testid="pact-cycle-error"
-          className="crypt-panel border-l-2 border-l-rose-500 bg-rose-950/30 border-rose-500/40 p-4 text-rose-200 flex items-start gap-3"
+          className="crypt-panel border-l-2 border-l-rose-500 bg-rose-950/30 border-rose-500/40 p-4 text-[var(--state-fail-fg)] flex items-start gap-3"
         >
           <CryptOrnament kind="wax-seal" className="w-5 h-5 text-rose-400 mt-0.5" />
           <div className="space-y-1">
-            <h4 className="font-bold uppercase tracking-wide text-xs text-rose-300">
+            <h4 className="font-bold uppercase tracking-wide text-xs text-[var(--state-fail-fg)]">
               Cycle Error
             </h4>
             <p>{activeCycleMessage}</p>
@@ -1372,9 +1437,9 @@ export function PactEditor({
       {validationError && (
         <div
           data-testid="pact-validation-error"
-          className="crypt-panel border-l-2 border-l-amber-400 bg-amber-950/25 border-amber-500/40 p-4 text-amber-200 space-y-2"
+          className="crypt-panel border-l-2 border-l-amber-400 bg-amber-950/25 border-amber-500/40 p-4 text-[var(--state-wait-fg)] space-y-2"
         >
-          <h4 className="font-bold uppercase tracking-wide text-xs text-amber-300">
+          <h4 className="font-bold uppercase tracking-wide text-xs text-[var(--state-wait-fg)]">
             Validation Error
           </h4>
           <p>{validationError}</p>
@@ -1383,7 +1448,7 @@ export function PactEditor({
               type="button"
               data-testid="pact-btn-try-again"
               onClick={() => setValidationError(null)}
-              className="crypt-btn-ghost px-3 py-1 rounded text-[11px]"
+              className="crypt-btn-ghost px-3 py-1 rounded text-xs"
             >
               Try again
             </button>
@@ -1391,7 +1456,7 @@ export function PactEditor({
               type="button"
               data-testid="pact-btn-stop-from-error"
               onClick={handleStopRun}
-              className="crypt-btn-danger px-3 py-1 rounded text-[11px]"
+              className="crypt-btn-danger px-3 py-1 rounded text-xs"
             >
               Stop
             </button>
@@ -1403,9 +1468,9 @@ export function PactEditor({
       {flaggedDependencies.length > 0 && (
         <div
           data-testid="pact-flagged-dependencies"
-          className="crypt-panel border-l-2 border-l-amber-400/80 bg-amber-950/20 border-amber-500/35 p-4 text-amber-200 space-y-2"
+          className="crypt-panel border-l-2 border-l-amber-400/80 bg-amber-950/20 border-amber-500/35 p-4 text-[var(--state-wait-fg)] space-y-2"
         >
-          <h4 className="font-bold uppercase tracking-wide text-xs text-amber-300">
+          <h4 className="font-bold uppercase tracking-wide text-xs text-[var(--state-wait-fg)]">
             Flagged Tasks (Disabled Dependency)
           </h4>
           <ul className="list-disc list-inside space-y-1 text-xs">
@@ -1435,7 +1500,7 @@ export function PactEditor({
       {isRevising && (
         <div
           data-testid="pact-revising-banner"
-          className="crypt-panel border-l-2 border-l-amber-400 bg-amber-950/25 border-amber-500/35 p-4 text-amber-200 flex items-center justify-between gap-3"
+          className="crypt-panel border-l-2 border-l-amber-400 bg-amber-950/25 border-amber-500/35 p-4 text-[var(--state-wait-fg)] flex items-center justify-between gap-3"
         >
           <span>The Planner is revising the Pact. Edits are currently locked.</span>
           <button
@@ -1448,8 +1513,60 @@ export function PactEditor({
         </div>
       )}
 
-      {/* Markdown View or Structured Tasks View */}
-      {showMarkdownEditor ? (
+      {/* Two-column layout: the Pact as a warm sheet on the left, the approve
+          action, budget ceilings, the Planner ask and the channel on the right. */}
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,24rem)] gap-6 items-start">
+        <section
+          data-testid="pact-sheet"
+          className="crypt-sheet"
+        >
+          <div className="crypt-sheet__head flex-col items-stretch gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span className="crypt-kiro">
+                <StateGlyph family="kiro" variant="spec" />
+                <span>Kiro spec file</span>
+              </span>
+              {specPath && (
+                <code className="text-xs text-ash break-all">
+                  {specPath}
+                </code>
+              )}
+            </div>
+            <div
+              role="tablist"
+              aria-label="Kiro spec files"
+              className="kiro-panel p-1.5 flex flex-wrap gap-1.5"
+            >
+              {KIRO_SPEC_FILES.map((file) => {
+                const slug = file.replace(/\.md$/, "");
+                const selected = activeSpecFile === file;
+                return (
+                  <button
+                    key={file}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    data-testid={`pact-spec-tab-${slug}`}
+                    onClick={() => setActiveSpecFile(file)}
+                    className={`inline-flex items-center gap-2 px-3 py-1.5 rounded font-mono text-xs font-bold border transition-colors ${
+                      selected
+                        ? "bg-[var(--kiro-purple-soft)] text-bone border-[var(--spectral-violet-border)]"
+                        : "bg-transparent text-parchment border-transparent hover:bg-white/5"
+                    }`}
+                  >
+                    <StateGlyph family="kiro" variant="spec" />
+                    <span>{file}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="crypt-sheet__body space-y-6">
+            {activeSpecFile === "tasks.md" ? (
+              <>
+                {/* Markdown View or Structured Tasks View */}
+                {showMarkdownEditor ? (
         <div
           data-testid="pact-raw-markdown-editor"
           className="crypt-panel p-5 space-y-3"
@@ -1489,7 +1606,7 @@ export function PactEditor({
               <h3 className="text-xs font-semibold text-bone uppercase tracking-wide">
                 Non-Removable Verification Requirements
               </h3>
-              <p className="text-ash text-[11px] mt-0.5">
+              <p className="text-ash text-xs mt-0.5">
                 These phases are mandatory safeguards enforced by the resurrection engine.
               </p>
             </div>
@@ -1517,14 +1634,14 @@ export function PactEditor({
                       </span>
                       <span
                         title={item.reason}
-                        className="px-1.5 py-0.5 rounded text-[10px] bg-amber-950/50 border border-amber-500/35 text-amber-300 font-semibold"
+                        className="px-1.5 py-0.5 rounded text-xs bg-amber-950/50 border border-amber-500/35 text-[var(--state-wait-fg)] font-semibold"
                       >
                         [Locked]
                       </span>
                     </div>
                     <p
                       data-testid={`locked-reason-${item.key}`}
-                      className="text-ash text-[11px] pl-5 leading-relaxed"
+                      className="text-ash text-xs pl-5 leading-relaxed"
                     >
                       {item.reason}
                     </p>
@@ -1541,7 +1658,7 @@ export function PactEditor({
                 <h3 className="text-sm font-semibold text-bone uppercase tracking-wide">
                   Planned Tasks
                 </h3>
-                <p className="text-ash text-[11px]">
+                <p className="text-ash text-xs">
                   Tasks to be executed by Bonesetter and Soul-stitcher skeletons.
                 </p>
               </div>
@@ -1723,24 +1840,33 @@ export function PactEditor({
                               aria-label={`Include task ${task.id}: ${task.title}`}
                               className="rounded border-white/20 bg-recessed text-emerald-400"
                             />
-                            <span className="font-bold text-bone text-xs">
+                            <span className="font-bold text-bone text-sm">
                               {task.id}: {task.title}
                             </span>
-                            <span className="px-2 py-0.5 rounded text-[10px] bg-recessed border border-white/10 text-parchment font-semibold uppercase tracking-wider">
-                              {task.role}
+                            <span className="crypt-kiro">
+                              <Mascot
+                                role={roleToMascot(task.role)}
+                                size={18}
+                                className="shrink-0"
+                              />
+                              <span>{task.role}</span>
+                              <span className="text-ash font-normal">
+                                one kiro-cli session
+                              </span>
                             </span>
                             {task.hard && (
-                              <span className="px-1.5 py-0.5 rounded text-[10px] bg-amber-950/60 border border-amber-500/40 text-amber-300 font-semibold">
-                                Hard
-                              </span>
+                              <StateTag family="wait" variant="flame">
+                                Hard task (requires Opus tier)
+                              </StateTag>
                             )}
                             {lockInfo.locked && (
                               <span
                                 data-testid={`task-locked-badge-${task.id}`}
                                 title={lockInfo.reason}
-                                className="px-1.5 py-0.5 rounded text-[10px] bg-amber-950/50 border border-amber-500/40 text-amber-300 font-bold"
                               >
-                                [Locked]
+                                <StateTag family="idle" variant="lock">
+                                  [Locked]
+                                </StateTag>
                               </span>
                             )}
                           </div>
@@ -1749,21 +1875,21 @@ export function PactEditor({
                           {lockInfo.locked && lockInfo.reason && (
                             <p
                               data-testid={`task-locked-reason-${task.id}`}
-                              className="text-ash text-[11px] leading-relaxed pl-5"
+                              className="text-ash text-xs leading-relaxed pl-5"
                             >
                               {lockInfo.reason}
                             </p>
                           )}
 
                           {/* Task details */}
-                          <div className="text-[11px] text-ash space-y-1.5 pl-5">
+                          <div className="text-xs text-ash space-y-1.5 pl-5">
                             {deps.length > 0 && (
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="text-dust">Dependencies:</span>
                                 {deps.map((dep) => (
                                   <span
                                     key={dep}
-                                    className="crypt-well px-2 py-0.5 text-[11px] text-parchment"
+                                    className="crypt-well px-2 py-0.5 text-xs text-parchment"
                                   >
                                     depends on: {dep}
                                   </span>
@@ -1779,7 +1905,7 @@ export function PactEditor({
                             {task.acceptanceCommand && (
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="text-dust">Accept:</span>
-                                <code className="crypt-well px-2 py-0.5 text-emerald-300/90">
+                                <code className="crypt-well px-2 py-0.5 text-[var(--state-risen-fg)]">
                                   {task.acceptanceCommand}
                                 </code>
                               </div>
@@ -1797,7 +1923,7 @@ export function PactEditor({
                                 setEditingTaskId(isEditing ? null : task.id)
                               }
                               disabled={mutationsLocked}
-                              className="crypt-btn-ghost px-2.5 py-1 rounded text-[11px]"
+                              className="crypt-btn-ghost px-2.5 py-1 rounded text-xs"
                             >
                               {isEditing ? "Close" : "Edit"}
                             </button>
@@ -1806,7 +1932,7 @@ export function PactEditor({
                               data-testid={`task-btn-delete-${task.id}`}
                               onClick={() => handleDeleteTask(task.id)}
                               disabled={mutationsLocked}
-                              className="crypt-btn-danger px-2.5 py-1 rounded text-[11px]"
+                              className="crypt-btn-danger px-2.5 py-1 rounded text-xs"
                             >
                               Delete
                             </button>
@@ -1965,6 +2091,27 @@ export function PactEditor({
           </div>
         </div>
       )}
+              </>
+            ) : (
+              <div
+                data-testid="pact-spec-file"
+                className="space-y-3"
+              >
+                {specFileContent(activeSpecFile).trim().length > 0 ? (
+                  <pre className="crypt-well crypt-code crypt-code--wrap p-4 text-xs text-parchment">
+                    {specFileContent(activeSpecFile)}
+                  </pre>
+                ) : (
+                  <p
+                    data-testid="pact-spec-empty"
+                    className="text-ash text-sm"
+                  >
+                    {KIRO_SPEC_EMPTY_NOTICE}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
 
       {/* Requirement 36.4: Uncovered Failures under "Not addressed by any task" */}
       {uncoveredFailures.length > 0 && (
@@ -1975,11 +2122,11 @@ export function PactEditor({
           <div className="border-b border-rose-500/20 pb-2">
             <h3
               data-testid="uncovered-failures-heading"
-              className="text-xs font-bold text-rose-300 uppercase tracking-wide"
+              className="text-sm font-bold text-[var(--state-fail-fg)] uppercase tracking-wide"
             >
               Not addressed by any task
             </h3>
-            <p className="text-ash text-[11px] mt-0.5">
+            <p className="text-ash text-xs mt-0.5">
               The following baseline failures detected in the death certificate are not covered by any enabled task.
             </p>
           </div>
@@ -1991,8 +2138,8 @@ export function PactEditor({
                 data-testid={`uncovered-failure-${idx}`}
                 className="crypt-well border-rose-500/25 p-3 text-parchment space-y-1 text-xs"
               >
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="font-bold text-rose-300">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-bold text-[var(--state-fail-fg)]">
                     Step: {uf.step}
                   </span>
                   {uf.ruleId && (
@@ -2003,7 +2150,7 @@ export function PactEditor({
                 </div>
                 <div className="text-bone">{uf.message}</div>
                 {uf.excerpt && (
-                  <pre className="text-[10px] text-ash bg-crypt p-2 rounded border border-white/10 overflow-x-auto">
+                  <pre className="text-xs text-ash bg-crypt p-2 rounded border border-white/10 overflow-x-auto">
                     {uf.excerpt}
                   </pre>
                 )}
@@ -2012,6 +2159,37 @@ export function PactEditor({
           </div>
         </div>
       )}
+        </section>
+
+        <aside className="space-y-6">
+          {/* Approve: the purple primary action, visible in the first screen. */}
+          <div className="crypt-panel approve-block p-5 space-y-3">
+            <h3 className="text-sm font-semibold text-bone uppercase tracking-wide">
+              Approve
+            </h3>
+            <button
+              type="button"
+              data-testid="pact-btn-approve"
+              onClick={handleApprove}
+              disabled={isApproving || isRevising || isSavingEdit || isReadOnlyPhase}
+              className="crypt-btn-primary approve-btn w-full rounded uppercase tracking-wider"
+            >
+              <CryptOrnament kind="wax-seal" className="w-5 h-5" />
+              <span>
+                {isApproving
+                  ? "Approving..."
+                  : isReadOnlyPhase
+                  ? isApproved
+                    ? "Approved"
+                    : "Locked"
+                  : "Seal & Approve Pact"}
+              </span>
+            </button>
+            <p className="text-ash text-xs">
+              Approving starts the Legion phase and raises Skeletons according to
+              the approved plan.
+            </p>
+          </div>
 
       {/* Budget Settings Component (Requirements 36.11, 36.12, 36.13) */}
       <PactBudgetSettings
@@ -2032,10 +2210,10 @@ export function PactEditor({
         data-testid="pact-revision-panel"
         className="crypt-panel p-5 space-y-3"
       >
-        <h3 className="text-xs font-semibold text-bone uppercase tracking-wide">
-          Ask the Planner for a Revision
+        <h3 className="text-sm font-semibold text-bone uppercase tracking-wide">
+          Ask the Planner
         </h3>
-        <p className="text-ash text-[11px]">
+        <p className="text-ash text-xs">
           Describe what you want changed or added. The Planner will draft the revision.
         </p>
         <textarea
@@ -2057,32 +2235,7 @@ export function PactEditor({
           {isRevising ? "Revising..." : "Request Revision"}
         </button>
       </div>
-
-      {/* Approval and Final Controls (Requirements 36.7, 15.3) */}
-      <div className="crypt-panel p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="text-ash text-xs">
-          Approving starts the Legion phase and raises Skeletons according to the approved plan.
-        </div>
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            data-testid="pact-btn-approve-footer"
-            onClick={handleApprove}
-            disabled={isApproving || isRevising || isSavingEdit || isReadOnlyPhase}
-            className="crypt-btn-primary px-5 py-2.5 rounded text-xs uppercase tracking-wider"
-          >
-            <CryptOrnament kind="wax-seal" className="w-4 h-4" />
-            <span>
-              {isApproving
-                ? "Approving..."
-                : isReadOnlyPhase
-                ? isApproved
-                  ? "Approved"
-                  : "Locked"
-                : "Seal & Approve Pact"}
-            </span>
-          </button>
-        </div>
+        </aside>
       </div>
     </div>
   );
