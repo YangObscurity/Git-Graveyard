@@ -1,0 +1,409 @@
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  buildChannelGraphAt,
+  buildCryptMapAt,
+  createCryptMapIndex,
+  pulseForAt,
+} from "@/lib/ui/crypt-map-model";
+import {
+  nextDelayMs,
+  type ReplayPacing,
+  type ReplaySpeed,
+} from "@/lib/ui/replay-clock";
+import { CryptMap } from "@/components/crypt-map/CryptMap";
+import { ChannelGraph } from "@/components/channels/ChannelGraph";
+import { Roster } from "@/components/roster/Roster";
+import { isReducedMotionPreferred } from "@/components/ReplayPlayer";
+import { Timeline } from "./Timeline";
+import { EventPanel } from "./EventPanel";
+
+export interface ReplayStageProps {
+  events: readonly unknown[];
+  live?: boolean;
+  autoplayIntro?: boolean;
+  introTrigger?: number;
+  initialCursor?: number;
+  reducedMotion?: boolean;
+  defaultHoveredSkeletonId?: string | null;
+  defaultRosterOpen?: boolean;
+  className?: string;
+}
+
+const INTRO_DURATION_MS = 10_000;
+const PULSE_DURATION_MS = 450;
+const WORKING_FLASH_MS = 480;
+const MERGE_DRAW_MS = 700;
+
+export function ReplayStage({
+  events,
+  live = false,
+  autoplayIntro = false,
+  introTrigger = 0,
+  initialCursor,
+  reducedMotion: reducedMotionOverride,
+  defaultHoveredSkeletonId = null,
+  defaultRosterOpen = false,
+  className = "",
+}: ReplayStageProps) {
+  const total = events.length;
+  const resolvedInitialCursor =
+    typeof initialCursor === "number"
+      ? Math.max(0, Math.min(total, Math.floor(initialCursor)))
+      : autoplayIntro
+      ? 0
+      : total;
+
+  const [cursor, setCursor] = useState<number>(resolvedInitialCursor);
+  const [playing, setPlaying] = useState<boolean>(autoplayIntro && total > 0);
+  const [pacing, setPacing] = useState<ReplayPacing>("even");
+  const [speed, setSpeed] = useState<ReplaySpeed>(autoplayIntro ? 2 : 1);
+  const [introActive, setIntroActive] = useState<boolean>(
+    autoplayIntro && total > 0
+  );
+  const [isFollowingLive, setIsFollowingLive] = useState<boolean>(false);
+  const [hoveredSkeletonId, setHoveredSkeletonId] = useState<string | null>(
+    defaultHoveredSkeletonId
+  );
+  const [rosterOpen, setRosterOpen] = useState<boolean>(defaultRosterOpen);
+  const [detectedReducedMotion, setDetectedReducedMotion] =
+    useState<boolean>(false);
+
+  // Visual step feedback state (disabled when reducedMotion is true)
+  const [pulseKey, setPulseKey] = useState<number>(0);
+  const [brieflyWorkingId, setBrieflyWorkingId] = useState<string | null>(null);
+  const [recentlyMergedPlotIds, setRecentlyMergedPlotIds] = useState<
+    Set<string>
+  >(() => new Set());
+  const [altarBumpKey, setAltarBumpKey] = useState<number>(0);
+
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const prevCursorRef = useRef<number>(resolvedInitialCursor);
+  const prevEventsLengthRef = useRef<number>(total);
+  const prevMergedIdsRef = useRef<Set<string> | null>(null);
+  const prevMergedCountRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (reducedMotionOverride !== undefined) return;
+    const syncMotion = () => {
+      setDetectedReducedMotion(isReducedMotionPreferred());
+    };
+    syncMotion();
+    if (typeof window === "undefined" || typeof document === "undefined") return;
+
+    const mq =
+      typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-reduced-motion: reduce)")
+        : null;
+    mq?.addEventListener?.("change", syncMotion);
+
+    const observer =
+      typeof MutationObserver !== "undefined"
+        ? new MutationObserver(syncMotion)
+        : null;
+    observer?.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-ui-reduced-motion"],
+    });
+
+    return () => {
+      mq?.removeEventListener?.("change", syncMotion);
+      observer?.disconnect();
+    };
+  }, [reducedMotionOverride]);
+
+  const reducedMotion = reducedMotionOverride ?? detectedReducedMotion;
+
+  const index = useMemo(() => createCryptMapIndex(events), [events]);
+
+  const cryptMap = useMemo(
+    () => buildCryptMapAt(index, cursor),
+    [index, cursor]
+  );
+  const channelGraph = useMemo(
+    () => buildChannelGraphAt(index, cursor),
+    [index, cursor]
+  );
+  const currentPulse = useMemo(
+    () => pulseForAt(index, cursor),
+    [index, cursor]
+  );
+
+  // Reset cursor bounds if events array shrinks/replaces
+  useEffect(() => {
+    if (total === 0) {
+      setCursor(0);
+      setPlaying(false);
+      setIntroActive(false);
+      prevEventsLengthRef.current = 0;
+      return;
+    }
+
+    if (isFollowingLive && total > prevEventsLengthRef.current) {
+      setCursor(total);
+    } else if (cursor > total) {
+      setCursor(total);
+    }
+    prevEventsLengthRef.current = total;
+  }, [total, isFollowingLive, cursor]);
+
+  // Trigger intro when introTrigger increments
+  useEffect(() => {
+    if (introTrigger <= 0 || total === 0) return;
+    setIsFollowingLive(false);
+    setCursor(0);
+    setSpeed(2);
+    setPlaying(true);
+    setIntroActive(true);
+  }, [introTrigger, total]);
+
+  const stopIntro = useCallback(() => {
+    setIntroActive((wasIntro) => {
+      if (wasIntro) {
+        setPlaying(false);
+      }
+      return false;
+    });
+  }, []);
+
+  // Intro 10-second timer + cancel on any pointer / key / wheel input
+  useEffect(() => {
+    if (!introActive) return;
+
+    const timer = setTimeout(() => {
+      setIntroActive(false);
+      setPlaying(false);
+    }, INTRO_DURATION_MS);
+
+    let armed = false;
+    const armId = requestAnimationFrame(() => {
+      armed = true;
+    });
+
+    const onInput = () => {
+      if (!armed) return;
+      setIntroActive(false);
+      setPlaying(false);
+    };
+
+    window.addEventListener("pointerdown", onInput, { capture: true });
+    window.addEventListener("keydown", onInput, { capture: true });
+    window.addEventListener("wheel", onInput, { capture: true, passive: true });
+
+    return () => {
+      clearTimeout(timer);
+      cancelAnimationFrame(armId);
+      window.removeEventListener("pointerdown", onInput, { capture: true });
+      window.removeEventListener("keydown", onInput, { capture: true });
+      window.removeEventListener("wheel", onInput, { capture: true });
+    };
+  }, [introActive]);
+
+  // Playback timer driven by replay-clock nextDelayMs
+  useEffect(() => {
+    if (!playing) return;
+    if (cursor >= total) {
+      setPlaying(false);
+      setIntroActive(false);
+      return;
+    }
+
+    const delay = Math.max(
+      16,
+      nextDelayMs(events, cursor, { pacing, speed })
+    );
+    const timer = setTimeout(() => {
+      setCursor((prev) => Math.min(total, prev + 1));
+    }, delay);
+
+    return () => clearTimeout(timer);
+  }, [playing, cursor, total, events, pacing, speed]);
+
+  // Step pulse + brief working target + merge draw/bump (skipped under reducedMotion)
+  useEffect(() => {
+    const mergedPlotIdsNow = new Set(
+      cryptMap.plots
+        .filter((p) => p.kind === "task" && p.status === "merged")
+        .map((p) => p.id)
+    );
+
+    if (reducedMotion) {
+      prevCursorRef.current = cursor;
+      prevMergedIdsRef.current = mergedPlotIdsNow;
+      prevMergedCountRef.current = cryptMap.altar.mergedTasks;
+      setPulseKey(0);
+      setBrieflyWorkingId(null);
+      setRecentlyMergedPlotIds(new Set());
+      return;
+    }
+
+    const prevCursor = prevCursorRef.current;
+    prevCursorRef.current = cursor;
+
+    const cleanups: Array<() => void> = [];
+
+    if (cursor !== prevCursor && currentPulse) {
+      setPulseKey((k) => k + 1);
+      const targetId = currentPulse.crypt.residentId ?? currentPulse.to;
+      if (targetId && targetId !== "owner" && targetId !== "altar") {
+        const startWorking = setTimeout(() => {
+          setBrieflyWorkingId(targetId);
+        }, PULSE_DURATION_MS);
+        const stopWorking = setTimeout(() => {
+          setBrieflyWorkingId((cur) => (cur === targetId ? null : cur));
+        }, PULSE_DURATION_MS + WORKING_FLASH_MS);
+        cleanups.push(() => {
+          clearTimeout(startWorking);
+          clearTimeout(stopWorking);
+        });
+      }
+    }
+
+    const prevMergedIds = prevMergedIdsRef.current;
+    const prevMergedCount = prevMergedCountRef.current;
+    prevMergedIdsRef.current = mergedPlotIdsNow;
+    prevMergedCountRef.current = cryptMap.altar.mergedTasks;
+
+    if (prevMergedIds !== null && prevMergedCount !== null && cursor > prevCursor) {
+      const newlyMerged: string[] = [];
+      for (const id of mergedPlotIdsNow) {
+        if (!prevMergedIds.has(id)) newlyMerged.push(id);
+      }
+      if (newlyMerged.length > 0) {
+        setRecentlyMergedPlotIds(new Set(newlyMerged));
+        const clearDraw = setTimeout(() => {
+          setRecentlyMergedPlotIds(new Set());
+        }, MERGE_DRAW_MS);
+        cleanups.push(() => clearTimeout(clearDraw));
+      }
+      if (cryptMap.altar.mergedTasks > prevMergedCount) {
+        setAltarBumpKey((k) => k + 1);
+      }
+    }
+
+    return () => {
+      for (const fn of cleanups) fn();
+    };
+  }, [cursor, currentPulse, cryptMap.plots, cryptMap.altar.mergedTasks, reducedMotion]);
+
+  const handleCursorChange = useCallback((next: number) => {
+    const clamped = Math.max(0, Math.min(total, Math.floor(next)));
+    setCursor(clamped);
+    if (clamped < total) {
+      setIsFollowingLive(false);
+    }
+  }, [total]);
+
+  const handleTogglePlay = useCallback(() => {
+    setIsFollowingLive(false);
+    setPlaying((prev) => {
+      if (!prev && cursor >= total && total > 0) {
+        setCursor(0);
+      }
+      return !prev;
+    });
+  }, [cursor, total]);
+
+  const handleJumpLive = useCallback(() => {
+    setIntroActive(false);
+    setPlaying(false);
+    setIsFollowingLive(true);
+    setCursor(total);
+  }, [total]);
+
+  const rosterCount =
+    cryptMap.roster.groups.active.length +
+    cryptMap.roster.groups.needsYou.length +
+    cryptMap.roster.groups.stalled.length +
+    cryptMap.roster.groups.standingBy.length +
+    cryptMap.roster.groups.retired.length;
+
+  return (
+    <div
+      ref={stageRef}
+      data-testid="replay-stage"
+      data-reduced-motion={reducedMotion ? "true" : "false"}
+      data-intro-active={introActive ? "true" : "false"}
+      className={`space-y-4 ${className}`.trim()}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="text-xs text-ash font-mono">
+          {introActive
+            ? "Intro preview running at 2x (any input stops)"
+            : isFollowingLive
+            ? "Following live run stream"
+            : "Synchronized replay stage"}
+        </div>
+
+        <button
+          type="button"
+          data-testid="replay-stage-roster-toggle"
+          aria-expanded={rosterOpen}
+          onClick={() => {
+            stopIntro();
+            setRosterOpen((v) => !v);
+          }}
+          className="crypt-btn-ghost crypt-btn-sm min-[1680px]:hidden"
+        >
+          {rosterOpen ? `Hide roster (${rosterCount})` : `Roster (${rosterCount})`}
+        </button>
+      </div>
+
+      <div className="replay-stage-grid replay-stage-grid--with-roster">
+        <div className="space-y-4 min-w-0">
+          <div className="replay-stage-panes">
+            <CryptMap
+              map={cryptMap}
+              pulse={currentPulse}
+              pulseKey={pulseKey}
+              hoveredSkeletonId={hoveredSkeletonId}
+              onHoverSkeleton={setHoveredSkeletonId}
+              reducedMotion={reducedMotion}
+              brieflyWorkingId={brieflyWorkingId}
+              recentlyMergedPlotIds={recentlyMergedPlotIds}
+              altarBumpKey={altarBumpKey}
+            />
+
+            <ChannelGraph
+              graph={channelGraph}
+              pulse={currentPulse}
+              pulseKey={pulseKey}
+              hoveredSkeletonId={hoveredSkeletonId}
+              onHoverSkeleton={setHoveredSkeletonId}
+              reducedMotion={reducedMotion}
+            />
+          </div>
+
+          <Timeline
+            events={events}
+            cursor={cursor}
+            onCursorChange={handleCursorChange}
+            playing={playing}
+            onTogglePlay={handleTogglePlay}
+            pacing={pacing}
+            onPacingChange={setPacing}
+            speed={speed}
+            onSpeedChange={setSpeed}
+            live={live}
+            isFollowingLive={isFollowingLive}
+            onJumpLive={handleJumpLive}
+            onUserInteract={stopIntro}
+            className="sticky bottom-2 z-20 xl:static"
+          />
+
+          <EventPanel current={cryptMap.current} />
+        </div>
+
+        {/* Third column on >=1680px, or drawer when toggled below 1680px */}
+        <div className={rosterOpen ? "block" : "hidden min-[1680px]:block"}>
+          <Roster
+            roster={cryptMap.roster}
+            hoveredSkeletonId={hoveredSkeletonId}
+            onHoverSkeleton={setHoveredSkeletonId}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
