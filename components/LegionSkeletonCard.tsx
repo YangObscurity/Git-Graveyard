@@ -5,7 +5,7 @@ import { CryptOrnament } from "./ui/CryptOrnament";
 import { StatusPill } from "./ui/StatusPill";
 import { CommandRow, type CommandRowItem } from "./CommandRow";
 import { LayToRestModal } from "./LayToRestModal";
-import { recoveryOutcomeLabel } from "@/lib/ui/run-model";
+import { recoveryOutcomeLabel, skeletonElapsedSeconds } from "@/lib/ui/run-model";
 import { announcePolite } from "@/components/a11y/AriaAnnouncer";
 
 /**
@@ -31,6 +31,10 @@ export interface SkeletonData {
   state: string;
   taskIds: string[];
   attempt: number;
+  sessionId?: string | null;
+  modelId?: string | null;
+  startedAt?: number | null;
+  endedAt?: number | null;
   currentToolCall: {
     tool: string;
     toolCallId?: string;
@@ -359,6 +363,12 @@ export function LegionSkeletonCard({
   const allLogs = skeleton.logs ?? [];
   const logStartIndex = Math.max(0, allLogs.length - 50);
   const tailLogs = allLogs.slice(logStartIndex);
+  const displayedElapsedSeconds =
+    skeleton.elapsedSeconds > 0
+      ? skeleton.elapsedSeconds
+      : skeletonElapsedSeconds(skeleton);
+  const sessionIdText = skeleton.sessionId || "Not reported";
+  const modelIdText = skeleton.modelId || "Not reported";
 
   return (
     <article
@@ -373,7 +383,7 @@ export function LegionSkeletonCard({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-white/[0.08] pb-3 gap-2">
         <div id={cardTitleId} className="flex items-center gap-2.5 flex-wrap">
           <CryptOrnament kind="skeleton-skull" className={`w-4 h-4 ${skullClass}`} />
-          <span className="text-[11px] uppercase tracking-wider px-2 py-0.5 rounded border border-[var(--border-engraved)] bg-recessed text-parchment font-semibold">
+          <span className="text-xs uppercase tracking-wider px-2 py-0.5 rounded border border-[var(--border-engraved)] bg-recessed text-parchment font-semibold">
             {role}
           </span>
           <span className="text-xs text-ash font-medium">
@@ -416,10 +426,38 @@ export function LegionSkeletonCard({
         </div>
       </div>
 
+      {/* kiro-cli session metadata chip (I-08) */}
+      <div
+        data-testid={`skeleton-session-chip-${skeleton.skeletonId}`}
+        className="kiro-panel px-3 py-2 text-xs flex flex-wrap items-center gap-x-4 gap-y-1"
+      >
+        <span className="font-semibold text-bone uppercase tracking-wider">
+          kiro-cli session
+        </span>
+        <span className="text-parchment">
+          <span className="text-ash">Session: </span>
+          <code
+            data-testid={`skeleton-session-id-${skeleton.skeletonId}`}
+            className={skeleton.sessionId ? "text-bone" : "text-ash"}
+          >
+            {sessionIdText}
+          </code>
+        </span>
+        <span className="text-parchment">
+          <span className="text-ash">Model: </span>
+          <code
+            data-testid={`skeleton-model-id-${skeleton.skeletonId}`}
+            className={skeleton.modelId ? "text-bone" : "text-ash"}
+          >
+            {modelIdText}
+          </code>
+        </span>
+      </div>
+
       {/* Meta Grid */}
       <div className="crypt-well grid grid-cols-2 md:grid-cols-4 gap-3 text-xs p-3">
         <div>
-          <span className="text-dust text-[11px] uppercase tracking-wider block">
+          <span className="text-dust text-xs uppercase tracking-wider block">
             Task IDs
           </span>
           <span className="text-bone mt-0.5 block">
@@ -430,7 +468,7 @@ export function LegionSkeletonCard({
         </div>
 
         <div>
-          <span className="text-dust text-[11px] uppercase tracking-wider block">
+          <span className="text-dust text-xs uppercase tracking-wider block">
             Attempt
           </span>
           <span className="text-bone mt-0.5 block tabular-nums">
@@ -439,25 +477,25 @@ export function LegionSkeletonCard({
         </div>
 
         <div>
-          <span className="text-dust text-[11px] uppercase tracking-wider block">
+          <span className="text-dust text-xs uppercase tracking-wider block">
             Elapsed Time
           </span>
           <span className="text-bone mt-0.5 block tabular-nums">
-            {formatClock(skeleton.elapsedSeconds || 0)}
+            {formatClock(displayedElapsedSeconds)}
           </span>
         </div>
 
         <div>
-          <span className="text-dust text-[11px] uppercase tracking-wider block">
+          <span className="text-dust text-xs uppercase tracking-wider block">
             Worktree
           </span>
           <span className="text-bone truncate block mt-0.5">
-            {skeleton.worktree || "default"}
+            {skeleton.worktree || "Not reported"}
           </span>
         </div>
 
         <div>
-          <span className="text-dust text-[11px] uppercase tracking-wider block">
+          <span className="text-dust text-xs uppercase tracking-wider block">
             Tool Calls
           </span>
           <span className="text-bone mt-0.5 block tabular-nums">
@@ -466,14 +504,14 @@ export function LegionSkeletonCard({
         </div>
 
         <div>
-          <span className="text-dust text-[11px] uppercase tracking-wider block">
+          <span className="text-dust text-xs uppercase tracking-wider block">
             Credits
           </span>
           <span className="text-bone mt-0.5 block">{creditsText}</span>
         </div>
 
         <div className="col-span-2">
-          <span className="text-dust text-[11px] uppercase tracking-wider block">
+          <span className="text-dust text-xs uppercase tracking-wider block">
             Last Event
           </span>
           <span className="text-parchment truncate block mt-0.5">
@@ -486,7 +524,7 @@ export function LegionSkeletonCard({
 
       {/* Current Tool Call */}
       <div className="space-y-1.5">
-        <span className="text-[11px] uppercase tracking-wider text-dust block">
+        <span className="text-xs uppercase tracking-wider text-dust block">
           Current Tool Call
         </span>
         {skeleton.currentToolCall ? (
@@ -508,7 +546,7 @@ export function LegionSkeletonCard({
       {/* Optional Command Rows */}
       {skeleton.commands && skeleton.commands.length > 0 && (
         <div className="space-y-1.5">
-          <span className="text-[11px] uppercase tracking-wider text-dust block">
+          <span className="text-xs uppercase tracking-wider text-dust block">
             Executed Commands
           </span>
           <div className="space-y-2">
@@ -522,7 +560,7 @@ export function LegionSkeletonCard({
       {/* Log Tail / Terminal Stream */}
       <div className="space-y-1.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-[11px] uppercase tracking-wider text-dust block">
+          <span className="text-xs uppercase tracking-wider text-dust block">
             Log Tail
           </span>
           <button
@@ -530,7 +568,7 @@ export function LegionSkeletonCard({
             data-testid={`skeleton-log-announce-toggle-${skeleton.skeletonId}`}
             aria-pressed={announceLogs}
             onClick={() => setAnnounceLogs((prev) => !prev)}
-            className="crypt-btn-ghost px-2 py-0.5 text-[11px] rounded"
+            className="crypt-btn-ghost px-2 py-0.5 text-xs rounded"
           >
             {announceLogs ? "Log announcements: On" : "Log announcements: Off"}
           </button>
@@ -566,7 +604,7 @@ export function LegionSkeletonCard({
       </div>
 
       {/* Bottom Candidate SHA & Warden Verdict Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] pt-1">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-1">
         <div className="flex items-center gap-2 flex-wrap">
           <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-recessed border border-white/[0.08] text-ash">
             <span className="text-dust">candidateSha256:</span>
@@ -581,7 +619,7 @@ export function LegionSkeletonCard({
             tone={verdictTone}
             icon={<span aria-hidden="true">{verdictIcon}</span>}
             label={verdictLabel}
-            className="text-[10px] px-2 py-0"
+            className="text-xs px-2 py-0"
           />
         </div>
       </div>
@@ -650,7 +688,7 @@ export function LegionSkeletonCard({
         >
           <label
             htmlFor={`skeleton-composer-input-${skeleton.skeletonId}`}
-            className="block text-[11px] uppercase tracking-wider text-dust"
+            className="block text-xs uppercase tracking-wider text-dust"
           >
             {isWarden ? "Review focus for the Warden" : "Instruction for this Skeleton"}
           </label>
@@ -830,7 +868,7 @@ export function SkeletonInterruptConfirm({
       </p>
       <p
         data-testid={`skeleton-interrupt-expiry-notice-${skeletonId}`}
-        className="text-[11px] text-parchment"
+        className="text-xs text-parchment"
       >
         Advance notice: This confirmation applies only to the current tool call and
         closes automatically when it finishes.
