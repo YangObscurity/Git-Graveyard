@@ -14,6 +14,7 @@ import {
 } from "../backend/network-policy";
 import { BOX_COMMAND_ENV } from "../backend/box-env";
 import { neutralizeUntrustedContent } from "../security/untrusted-content";
+import { redactEvent } from "../security/redactor";
 import type { EventEnvelope, EventInput, EventStore } from "../events/event-store";
 import { getDefaultEventStore } from "../events/event-store";
 import { GitService, TaskWorktreeResult } from "../git/git-service";
@@ -21,7 +22,14 @@ import type { PactRole } from "../pact/pact-parser";
 import type { RuntimeHost } from "../runtime/runtime-host";
 import type { HeadlessAskRequest } from "../acp/stream-parser";
 import { buildAskAutoDeniedEventData } from "../acp/headless-fallback";
+import type {
+  ApprovalManager,
+  ApprovalStallSignal,
+} from "../gateway/approval-manager";
+import type { AskManager, AskStallSignal } from "../hitl/ask-manager";
 import {
+  clampStallThreshold,
+  DEFAULT_STALL_THRESHOLD,
   SkeletonSupervisor,
 } from "../supervisor/skeleton-supervisor";
 import type {
@@ -45,6 +53,8 @@ import type {
   SchedulerSummary,
 } from "./types";
 import type { BudgetGovernor } from "../governor/budget-governor";
+
+export { DEFAULT_STALL_THRESHOLD, clampStallThreshold };
 
 /**
  * Result of a single worker execution session.
@@ -142,6 +152,20 @@ export interface ActiveTaskTracking {
    * `reraiseSkeleton` resumes the same work instead of recreating it.
    */
   preserveWorktree?: boolean;
+  /** Consecutive stall events observed for this Skeleton session. */
+  stallCount?: number;
+  /** True once this Skeleton session hit the consecutive stall threshold. */
+  stalled?: boolean;
+  /** Rejection reason recorded when the Skeleton stalled. */
+  stallReason?: string;
+  /** Most recent stalled command argv, if the stall ended on an approval. */
+  stallLastArgv?: string[];
+  /** Most recent stalled question, if the stall ended on an ask. */
+  stallLastQuestion?: string;
+  /** Deduplication keys for stall events already counted in this session. */
+  stallDedupKeys?: Set<string>;
+  /** Pending graceful cancellation promise triggered on stall. */
+  stallStopPromise?: Promise<void>;
 }
 
 /**
@@ -214,6 +238,15 @@ export interface TaskDispatcherOptions {
    * latch the exceeding dimension and stop the run with `budget_stopped`.
    */
   budgetGovernor?: BudgetGovernor;
+  /**
+   * Consecutive unanswered approvals or asks before stopping the Skeleton and
+   * rejecting its task. Defaults to 3 and is clamped to 1..10.
+   */
+  stallThreshold?: number;
+  /** Optional approval manager monitored for stall and reset signals. */
+  approvalManager?: ApprovalManager;
+  /** Optional ask manager monitored for stall and reset signals. */
+  askManager?: AskManager;
 }
 
 /**
@@ -230,6 +263,7 @@ export class TaskDispatcher {
   readonly baseSha?: string;
   readonly pollIntervalMs: number;
   readonly maxSteps?: number;
+  readonly stallThreshold: number;
   readonly options: TaskDispatcherOptions;
 
   private isStoppedState = false;
@@ -279,6 +313,7 @@ export class TaskDispatcher {
    */
   private readonly reraisingTasks: Set<string> = new Set();
   private readonly eventStore?: EventStore | any;
+  private readonly stallUnsubscribers: Array<() => void> = [];
 
   private mergeLock: Promise<void> = Promise.resolve();
 
@@ -326,6 +361,301 @@ export class TaskDispatcher {
       (options.host as any)?.eventStore ??
       getDefaultEventStore();
     this.budgetGovernor = options.budgetGovernor;
+    this.stallThreshold = clampStallThreshold(options.stallThreshold);
+    this.attachStallMonitors();
+  }
+
+  private attachStallMonitors(): void {
+    const approvalManagers = new Set<ApprovalManager>();
+    if (this.options.approvalManager) {
+      approvalManagers.add(this.options.approvalManager);
+    }
+    const hostApprovalMgr = (this.host?.gateway as any)?.approvalManager as
+      | ApprovalManager
+      | undefined;
+    if (hostApprovalMgr) {
+      approvalManagers.add(hostApprovalMgr);
+    }
+    for (const mgr of approvalManagers) {
+      if (typeof mgr.onStallSignal === "function") {
+        this.stallUnsubscribers.push(
+          mgr.onStallSignal((signal) => {
+            this.handleApprovalStallSignal(signal);
+          })
+        );
+      }
+    }
+
+    const askManagers = new Set<AskManager>();
+    if (this.options.askManager) {
+      askManagers.add(this.options.askManager);
+    }
+    const hostAskMgr = (this.host as any)?.askManager as AskManager | undefined;
+    if (hostAskMgr) {
+      askManagers.add(hostAskMgr);
+    }
+    for (const mgr of askManagers) {
+      if (typeof mgr.onStallSignal === "function") {
+        this.stallUnsubscribers.push(
+          mgr.onStallSignal((signal) => {
+            this.handleAskStallSignal(signal);
+          })
+        );
+      }
+    }
+
+    if (this.host && typeof this.host.onEvent === "function") {
+      const unsub = this.host.onEvent((evt) => {
+        this.observeRuntimeEvent(evt);
+      });
+      if (typeof unsub === "function") {
+        this.stallUnsubscribers.push(unsub);
+      }
+    }
+  }
+
+  private handleApprovalStallSignal(signal: ApprovalStallSignal): void {
+    if (signal.runId && signal.runId !== this.runId) {
+      return;
+    }
+    const active = this.findActiveBySkeleton(signal.skeletonId);
+    if (!active) {
+      return;
+    }
+    if (signal.type === "reset") {
+      this.resetActiveStallCounter(active);
+      return;
+    }
+    this.recordActiveStallEvent(active, {
+      argv: signal.argv,
+      dedupKey: `approval:${signal.approvalId}`,
+    });
+  }
+
+  private handleAskStallSignal(signal: AskStallSignal): void {
+    if (signal.runId && signal.runId !== this.runId) {
+      return;
+    }
+    const active =
+      (signal.skeletonId
+        ? this.findActiveBySkeleton(signal.skeletonId)
+        : undefined) ??
+      (signal.taskId ? this.activeTasks.get(signal.taskId) : undefined);
+    if (!active) {
+      return;
+    }
+    if (signal.type === "reset") {
+      this.resetActiveStallCounter(active);
+      return;
+    }
+    this.recordActiveStallEvent(active, {
+      argv: signal.argv,
+      question: signal.argv ? undefined : signal.question,
+      dedupKey: `ask:${signal.askId}`,
+    });
+  }
+
+  private observeRuntimeEvent(
+    event: EventInput | EventEnvelope | undefined
+  ): void {
+    if (!event || typeof event.kind !== "string") {
+      return;
+    }
+    if (event.runId && event.runId !== this.runId) {
+      return;
+    }
+    const data = (event.data ?? {}) as Record<string, unknown>;
+    const skeletonId =
+      typeof event.skeletonId === "string"
+        ? event.skeletonId
+        : typeof data.skeletonId === "string"
+        ? data.skeletonId
+        : undefined;
+    const taskId =
+      typeof event.taskId === "string"
+        ? event.taskId
+        : typeof data.taskId === "string"
+        ? data.taskId
+        : undefined;
+
+    const active =
+      (skeletonId ? this.findActiveBySkeleton(skeletonId) : undefined) ??
+      (taskId ? this.activeTasks.get(taskId) : undefined);
+    if (!active) {
+      return;
+    }
+
+    if (event.kind === "command.started" || event.kind === "command.result") {
+      this.resetActiveStallCounter(active);
+      return;
+    }
+
+    if (event.kind === "skeleton.tool_result") {
+      const tool =
+        typeof data.tool === "string" ? data.tool.trim().toLowerCase() : "";
+      const status =
+        typeof data.status === "string" ? data.status.trim().toLowerCase() : "";
+      const writeTools = new Set([
+        "write",
+        "fs_write",
+        "edit",
+        "write_file",
+        "edit_file",
+        "create_file",
+        "str_replace",
+        "patch",
+      ]);
+      if (
+        writeTools.has(tool) &&
+        status !== "failed" &&
+        status !== "error" &&
+        status !== "rejected" &&
+        status !== "denied" &&
+        status !== "refused"
+      ) {
+        this.resetActiveStallCounter(active);
+      }
+      return;
+    }
+
+    if (event.kind === "ask.auto_denied") {
+      if (
+        active.supervisor &&
+        typeof (active.supervisor as any).recordStallEvent === "function"
+      ) {
+        return;
+      }
+      const askId = typeof data.askId === "string" ? data.askId : undefined;
+      const question =
+        typeof data.question === "string"
+          ? data.question
+          : typeof data.text === "string"
+          ? data.text
+          : undefined;
+      this.recordActiveStallEvent(active, {
+        question,
+        dedupKey: askId ? `ask_auto_denied:${askId}` : undefined,
+      });
+    }
+  }
+
+  private resetActiveStallCounter(active: ActiveTaskTracking): void {
+    if (active.stalled) {
+      return;
+    }
+    if (
+      active.supervisor &&
+      typeof (active.supervisor as any).resetStallCounter === "function"
+    ) {
+      (active.supervisor as any).resetStallCounter();
+    }
+    active.stallCount = 0;
+    active.stallLastArgv = undefined;
+    active.stallLastQuestion = undefined;
+  }
+
+  private recordActiveStallEvent(
+    active: ActiveTaskTracking,
+    info: { argv?: string[]; question?: string; dedupKey?: string }
+  ): void {
+    if (active.stalled) {
+      return;
+    }
+    if (
+      active.supervisor &&
+      typeof (active.supervisor as any).recordStallEvent === "function"
+    ) {
+      (active.supervisor as any).recordStallEvent(info);
+      return;
+    }
+    if (info.dedupKey) {
+      if (!active.stallDedupKeys) {
+        active.stallDedupKeys = new Set();
+      }
+      if (active.stallDedupKeys.has(info.dedupKey)) {
+        return;
+      }
+      active.stallDedupKeys.add(info.dedupKey);
+    }
+    active.stallCount = (active.stallCount ?? 0) + 1;
+    if (Array.isArray(info.argv) && info.argv.length > 0) {
+      active.stallLastArgv = [...info.argv];
+      active.stallLastQuestion = undefined;
+    } else if (typeof info.question === "string" && info.question.length > 0) {
+      active.stallLastQuestion = info.question;
+      active.stallLastArgv = undefined;
+    }
+    if (active.stallCount >= this.stallThreshold) {
+      this.handleSkeletonStalled(active, {
+        role: String(active.task?.role ?? "bonesetter"),
+        taskId: active.taskId,
+        count: active.stallCount,
+        lastArgv: active.stallLastArgv,
+        lastQuestion: active.stallLastQuestion,
+      });
+    }
+  }
+
+  private handleSkeletonStalled(
+    active: ActiveTaskTracking,
+    info: {
+      role?: string;
+      taskId?: string | null;
+      count?: number;
+      lastArgv?: string[];
+      lastQuestion?: string;
+      reason?: string;
+    }
+  ): void {
+    if (active.stalled) {
+      return;
+    }
+    const count = info.count ?? active.stallCount ?? this.stallThreshold;
+    const stallReason =
+      info.reason ??
+      `stalled: ${this.stallThreshold} consecutive unanswered approvals or asks`;
+    active.stalled = true;
+    active.stallReason = stallReason;
+
+    const role = String(info.role ?? active.task?.role ?? "bonesetter");
+    const taskId = info.taskId ?? active.taskId;
+    const lastArgv = info.lastArgv ?? active.stallLastArgv;
+    const lastQuestion = info.lastQuestion ?? active.stallLastQuestion;
+
+    const redactedEvent = redactEvent({
+      runId: this.runId,
+      kind: "skeleton.stalled",
+      actor: "dispatcher",
+      skeletonId: active.skeletonId,
+      taskId,
+      data: {
+        role,
+        taskId,
+        count,
+        ...(lastArgv && lastArgv.length > 0
+          ? { lastArgv: [...lastArgv] }
+          : lastQuestion !== undefined
+          ? { lastQuestion }
+          : {}),
+        refs: [],
+      },
+    });
+    try {
+      const res = this.emitEvent(redactedEvent as EventInput);
+      if (res && typeof (res as Promise<void>).catch === "function") {
+        (res as Promise<void>).catch(() => {});
+      }
+    } catch {
+      // Best-effort event emission
+    }
+
+    this.transitionTaskOutOfRunning(active, stallReason);
+    active.abortController.abort();
+    if (active.supervisor && typeof active.supervisor.cancel === "function") {
+      active.stallStopPromise = active.supervisor
+        .cancel(stallReason)
+        .catch(() => {});
+    }
   }
 
   public isPaused(): boolean {
@@ -811,7 +1141,7 @@ export class TaskDispatcher {
     delivery?: string
   ): Promise<boolean> {
     const active = this.resolveTrackedSkeleton(skeletonId);
-    if (!active) {
+    if (!active || active.stalled) {
       return false;
     }
     const trimmed = typeof text === "string" ? text.trim() : "";
@@ -928,6 +1258,9 @@ export class TaskDispatcher {
   }
 
   public emitEvent(event: EventInput): EventEnvelope | void | Promise<void> {
+    if (this.options.emitEvent || !this.host) {
+      this.observeRuntimeEvent(event);
+    }
     if (this.options.emitEvent) {
       return this.options.emitEvent(event);
     }
@@ -946,6 +1279,12 @@ export class TaskDispatcher {
     this.isStoppedState = true;
     this.stopReason = reason;
     this.scheduler.requestStop(reason);
+    while (this.stallUnsubscribers.length > 0) {
+      const unsub = this.stallUnsubscribers.pop();
+      try {
+        unsub?.();
+      } catch {}
+    }
 
     const activePromises: Promise<void>[] = [];
     for (const [taskId, active] of this.activeTasks.entries()) {
@@ -1241,6 +1580,13 @@ export class TaskDispatcher {
     activeTracking.branch = worktreeRes.branch;
     activeTracking.abortController = abortController;
     activeTracking.preserveWorktree = false;
+    activeTracking.stalled = false;
+    activeTracking.stallReason = undefined;
+    activeTracking.stallCount = 0;
+    activeTracking.stallLastArgv = undefined;
+    activeTracking.stallLastQuestion = undefined;
+    activeTracking.stallDedupKeys?.clear();
+    activeTracking.stallStopPromise = undefined;
     this.activeTasks.set(task.id, activeTracking);
     this.rememberSkeletonTask(activeTracking);
 
@@ -1364,6 +1710,15 @@ export class TaskDispatcher {
           { gatewayUrl, bearerToken, role }
         );
         activeTracking.supervisor = supervisor;
+        if (typeof (supervisor as any).setSuppressStallEventEmit === "function") {
+          (supervisor as any).setSuppressStallEventEmit(true);
+        }
+        const onStalled = (payload: any): void => {
+          this.handleSkeletonStalled(activeTracking, payload ?? {});
+        };
+        if (typeof supervisor.on === "function") {
+          supervisor.on("stalled", onStalled);
+        }
 
         const taskPromptText = [
           `Task ${task.id}: ${task.title}`,
@@ -1383,12 +1738,17 @@ export class TaskDispatcher {
         this.budgetGovernor?.recordPromptStart(skeletonId);
         try {
           await supervisor.raise();
-          await supervisor.dispatchTask({
-            taskId: task.id,
-            taskText: taskPromptText,
-            role: task.role,
-          });
+          if (!activeTracking.stalled && !abortController.signal.aborted) {
+            await supervisor.dispatchTask({
+              taskId: task.id,
+              taskText: taskPromptText,
+              role: task.role,
+            });
+          }
         } finally {
+          if (typeof supervisor.off === "function") {
+            supervisor.off("stalled", onStalled);
+          }
           this.finishPromptBudgetMetering(skeletonId);
           if (typeof supervisor.finish === "function") {
             try {
@@ -1409,6 +1769,23 @@ export class TaskDispatcher {
     } catch (err: any) {
       workerFailed = true;
       workerError = err;
+    }
+
+    if (activeTracking.stalled) {
+      const stopPromise = activeTracking.stallStopPromise as
+        | Promise<void>
+        | undefined;
+      if (stopPromise) {
+        await stopPromise.catch(() => {});
+      }
+      this.transitionTaskOutOfRunning(
+        activeTracking,
+        activeTracking.stallReason ??
+          `stalled: ${this.stallThreshold} consecutive unanswered approvals or asks`
+      );
+      await this.settleCancelledPipeline(activeTracking, worktreeRes);
+      this.tasksProcessed++;
+      return;
     }
 
     if (abortController.signal.aborted || this.isStoppedState) {
@@ -2171,7 +2548,15 @@ export class TaskDispatcher {
         ? { onApproval: this.options.onApproval }
         : {}),
       ...(askAutoDeny ? { onAskAutoDeny: askAutoDeny } : {}),
-    };
+      stallThreshold: this.stallThreshold,
+      suppressStallEventEmit: true,
+      ...(this.options.approvalManager
+        ? { approvalManager: this.options.approvalManager }
+        : {}),
+      ...(this.options.askManager
+        ? { askManager: this.options.askManager }
+        : {}),
+    } as SkeletonSupervisorOptions;
 
     if (this.host && typeof this.host.createSupervisor === "function") {
       return this.host.createSupervisor(supervisorOpts);
