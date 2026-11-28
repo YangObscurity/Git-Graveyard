@@ -39,9 +39,12 @@ import {
   type StepName,
 } from "./death-certificate";
 import {
+  createNoTestsFoundRecord,
   inspectRepositoryManifests,
+  isPytestCollectExitCode5,
   markStepsNotRunOnInstallFailure,
 } from "./script-detector";
+import { BOX_COMMAND_ENV } from "../backend/box-env";
 import {
   handleEarlyCompletion,
   persistDeathCertificate,
@@ -798,7 +801,11 @@ export class ExhumerHarness {
   ): Promise<CommandExecutionResult> {
     const runner = this.options.runner ?? this.runbox;
     const cwd = this.worktreeDir;
-    const env = sanitizeRunnerEnv(this.options.env);
+    const callerEnv = sanitizeRunnerEnv(this.options.env);
+    const env = {
+      ...BOX_COMMAND_ENV,
+      ...(callerEnv ?? {}),
+    };
 
     if (!runner) {
       throw new RunnerRequiredError();
@@ -1270,16 +1277,21 @@ export class ExhumerHarness {
         "test"
       );
 
-      // Requirement 11.10: Python pytest collect returns exit code 5 -> No tests found with M13
+      // Requirement 11.10: Python test runner returns exit code 5 -> No tests found with M13
       if (
         inspection.primaryLanguage === "python" &&
-        executedTest.exitCode === 5
+        typeof executedTest.exitCode === "number" &&
+        isPytestCollectExitCode5(executedTest.exitCode)
       ) {
+        const noTestsRecord = createNoTestsFoundRecord(
+          "Python test runner exit code 5 (no tests found)",
+          "python"
+        );
         testRow = {
           ...executedTest,
-          status: NO_TESTS_FOUND_LABEL,
-          ruleId: NO_TESTS_FOUND_RULE_ID,
-          reason: "pytest --collect-only exit code 5 (no tests collected)",
+          status: noTestsRecord.status,
+          ruleId: noTestsRecord.ruleId,
+          reason: noTestsRecord.reason,
           noTestsFound: true,
         };
       } else {
