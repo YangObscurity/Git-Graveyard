@@ -149,6 +149,10 @@ describe("Design tokens and WCAG contrast (app/globals.css)", () => {
       "--ease-in",
       "--ease-standard",
       "--ease-stamp",
+      "--kiro-purple",
+      "--kiro-purple-hover",
+      "--kiro-purple-soft",
+      "--kiro-on-purple",
     ]) {
       assert.ok(rootVars.has(token), `Expected ${token} in :root`);
     }
@@ -161,6 +165,10 @@ describe("Design tokens and WCAG contrast (app/globals.css)", () => {
       "--color-state-risen",
       "--color-state-wait",
       "--color-state-fail",
+      "--color-kiro-purple",
+      "--color-kiro-purple-hover",
+      "--color-kiro-purple-soft",
+      "--color-kiro-on-purple",
       "--font-body",
       "--font-ritual",
       "--font-mono",
@@ -170,6 +178,39 @@ describe("Design tokens and WCAG contrast (app/globals.css)", () => {
         `Expected ${themeToken} in @theme inline`
       );
     }
+  });
+
+  it("passes >= 4.5:1 WCAG contrast for white on --kiro-purple and --kiro-purple-hover", () => {
+    const white = resolveCssValue("--kiro-on-purple", rootVars);
+    assert.equal(white.toLowerCase(), "#ffffff");
+
+    for (const bgToken of ["--kiro-purple", "--kiro-purple-hover"] as const) {
+      const bgHex = resolveCssValue(bgToken, rootVars);
+      const ratio = wcagContrastRatio(white, bgHex);
+      assert.ok(
+        ratio >= 4.5,
+        `Contrast for ${white} on ${bgToken} (${bgHex}) is ${ratio.toFixed(2)}:1 (< 4.5:1)`
+      );
+    }
+  });
+
+  it("never sets CSS color: to a purple token", () => {
+    const cleaned = globalsCss.replace(/\/\*[\s\S]*?\*\//g, "");
+    const colorDeclRe = /(?:^|[;\s{])color\s*:\s*([^;{}]+)/gi;
+    const purpleTokenRe = /--(?:kiro-purple|spectral-violet)/i;
+    const matches: string[] = [];
+    let match: RegExpExecArray | null;
+    while ((match = colorDeclRe.exec(cleaned)) !== null) {
+      const value = match[1].trim();
+      if (purpleTokenRe.test(value)) {
+        matches.push(`color: ${value}`);
+      }
+    }
+    assert.deepEqual(
+      matches,
+      [],
+      `app/globals.css must never set color: to a purple token, found: ${matches.join(", ")}`
+    );
   });
 });
 

@@ -4,6 +4,7 @@ import React from "react";
 import Link from "next/link";
 import { BuiltWithKiroEvidence } from "@/components/BuiltWithKiroEvidence";
 import { CryptOrnament } from "@/components/ui/CryptOrnament";
+import { Mascot } from "@/components/ui/Mascot";
 import type { EvidenceBundle } from "@/lib/evidence/evidence-service";
 import { routes } from "@/lib/ui/run-routes";
 
@@ -36,20 +37,20 @@ export function BuiltWithKiroView({ bundle }: BuiltWithKiroViewProps) {
       data-ui-element="built-with-kiro-view"
       data-ui-state="populated"
     >
-      <header className="crypt-panel-engraved p-5 md:p-6">
+      <header className="kiro-panel p-6 md:p-7">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-start gap-3.5">
-            <div className="mt-0.5 p-2 rounded border border-[var(--necromancy-emerald-border)] bg-emerald-950/40 text-emerald-400">
-              <CryptOrnament kind="arch-sigil" className="w-6 h-6" />
+          <div className="flex items-start gap-4">
+            <div className="mt-0.5 p-2 rounded-2xl border border-[var(--kiro-purple)]/50 bg-[#13141a]/75">
+              <Mascot role="scribe" size={80} />
             </div>
             <div>
-              <div className="text-[10px] uppercase tracking-[0.2em] text-emerald-400/90 font-semibold">
+              <div className="text-[10px] uppercase tracking-[0.2em] text-parchment font-semibold">
                 STAGE V · BUILT WITH KIRO
               </div>
               <h1 className="font-serif-ritual text-2xl md:text-3xl font-bold tracking-tight text-bone mt-0.5">
                 Built with Kiro
               </h1>
-              <p className="text-xs md:text-sm text-ash mt-1">
+              <p className="text-xs md:text-sm text-parchment mt-1">
                 Real build and runtime evidence, generated from files and recorded
                 runs. A section with no source file says None found.
               </p>
@@ -59,14 +60,14 @@ export function BuiltWithKiroView({ bundle }: BuiltWithKiroViewProps) {
             <Link
               href={routes.history()}
               data-testid="built-with-kiro-history-link"
-              className="crypt-btn-ghost px-3 py-1.5 rounded"
+              className="crypt-btn-ghost px-3.5 py-2 rounded-xl"
             >
               History Vault
             </Link>
             <Link
               href={routes.admin()}
               data-testid="built-with-kiro-admin-link"
-              className="crypt-btn-ghost px-3 py-1.5 rounded"
+              className="crypt-btn-ghost px-3.5 py-2 rounded-xl"
             >
               Admin
             </Link>

@@ -567,7 +567,7 @@ Interaction rules that matter for the demo:
 - Hovering a signal chip highlights the exact source line in the diff view; clicking copies `file:line`.
 - Every console line is also a DOM node with `data-rule` and `data-file`, so the demo can be driven by a keyboard and read by a screen reader.
 - Motion budget: fog drift and candle flicker only, both disabled under `prefers-reduced-motion`. No parallax, no scroll hijack.
-- Contrast: body text at least 4.5:1 on `#0a0a0c`; the accent purple is used for borders and icons, never for small text.
+- Contrast: body text at least 4.5:1 on `#0a0a0c`; purple may be used as a fill for navigation chrome, primary buttons and Kiro-marked panels when the text on it is white or bone at 4.5:1 or more; purple is never used as a text colour on dark surfaces.
 - Failure copy is specific: `RATE_LIMITED` shows the reset time and offers "use a token"; `LANGUAGE_UNKNOWN` names the files it looked for.
 
 ## R2-9 Optional Kiro lane (the honest way to show Kiro in the loop)

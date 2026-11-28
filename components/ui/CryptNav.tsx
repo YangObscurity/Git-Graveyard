@@ -178,22 +178,22 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
       data-ui-state={activeStage}
       data-ui-variant={resolvedRunId ? "with-run" : "global"}
       data-run-phase={knownPhase ?? undefined}
-      className="sticky top-0 z-40 border-b border-white/10 bg-[#0b0d11]/85 backdrop-blur-md"
+      className="sticky top-0 z-40 border-b border-white/20 bg-[var(--kiro-purple)] text-[var(--kiro-on-purple)] shadow-[0_8px_28px_-12px_rgba(144,70,255,0.55)]"
     >
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
         {/* Left Cluster: Brand Sigil */}
         <Link
           href="/"
-          className="flex items-center gap-2.5 group focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400 rounded"
+          className="flex items-center gap-2.5 whitespace-nowrap group focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white rounded-lg"
         >
           <CryptOrnament
             kind="arch-sigil"
-            className="w-5 h-5 text-emerald-400 group-hover:text-emerald-300 transition-colors"
+            className="w-5 h-5 text-white transition-colors"
           />
-          <span className="text-sm font-bold tracking-wider text-bone group-hover:text-emerald-200 transition-colors">
+          <span className="text-sm font-bold tracking-wider text-white">
             GIT-GRAVEYARD
           </span>
-          <span className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded border border-white/10 bg-white/[0.03] text-[10px] tracking-widest text-dust uppercase">
+          <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full border border-white/30 bg-[#5c23b8] text-[10px] tracking-widest text-white uppercase">
             v0.1 · CRYPT
           </span>
         </Link>
@@ -201,7 +201,7 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
         {/* Center Cluster: 5-Stage Ritual Stepper */}
         <nav
           aria-label="Ritual pipeline stages"
-          className="hidden lg:flex items-center gap-1 text-[11px] font-mono"
+          className="hidden lg:flex items-center gap-1 text-[11px] font-mono whitespace-nowrap"
         >
           {PIPELINE_STAGES.map((stage, idx) => {
             const isActive = activeStage === stage.key;
@@ -209,17 +209,17 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
             const { href, lockedReason } = resolveStage(stage.key);
 
             const stageClasses = isActive
-              ? "px-2.5 py-1 rounded border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 font-semibold shadow-[0_0_14px_-6px_rgba(16,185,129,0.5)]"
+              ? "px-3 py-1.5 rounded-lg border border-white bg-[#13141a] text-white font-semibold shadow-sm"
               : href && isCompleted
-              ? "px-2.5 py-1 rounded border border-transparent text-neutral-300 hover:text-bone hover:border-white/10"
+              ? "px-3 py-1.5 rounded-lg border border-transparent text-white hover:bg-[var(--kiro-purple-hover)] hover:border-white/35 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
               : href
-              ? "px-2.5 py-1 rounded border border-transparent text-neutral-400 hover:text-neutral-200 hover:border-white/10"
-              : "px-2.5 py-1 rounded border border-transparent text-neutral-600";
+              ? "px-3 py-1.5 rounded-lg border border-transparent text-white hover:bg-[var(--kiro-purple-hover)] hover:border-white/35 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+              : "px-3 py-1.5 rounded-lg border border-dashed border-white/40 bg-[#6b21cc]/75 text-white cursor-not-allowed";
 
             return (
               <React.Fragment key={stage.key}>
                 {idx > 0 && (
-                  <span aria-hidden="true" className="text-neutral-700 px-0.5">
+                  <span aria-hidden="true" className="text-white px-0.5">
                     →
                   </span>
                 )}
@@ -248,12 +248,12 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
 
           {activeStage === "replay" && (
             <>
-              <span aria-hidden="true" className="text-neutral-700 px-1">
+              <span aria-hidden="true" className="text-white px-1">
                 ·
               </span>
               <span
                 aria-current="page"
-                className="px-2.5 py-1 rounded border border-violet-500/40 bg-violet-500/10 text-violet-300 font-semibold"
+                className="px-3 py-1.5 rounded-lg border border-white bg-[#13141a] text-white font-semibold"
               >
                 REPLAY
               </span>
@@ -262,14 +262,14 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
         </nav>
 
         {/* Right Cluster: Utility Links */}
-        <div className="flex items-center gap-2 text-xs font-mono">
+        <div className="flex items-center gap-2 text-xs font-mono whitespace-nowrap">
           <Link
             href={routes.builtWithKiro()}
             data-nav-link="built-with-kiro"
-            className={`px-2.5 py-1 rounded border transition-colors ${
+            className={`px-3.5 py-1.5 rounded-full border font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${
               pathname.startsWith("/built-with-kiro")
-                ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
-                : "border-white/10 bg-white/[0.03] text-neutral-300 hover:text-bone hover:border-white/20"
+                ? "border-white bg-white text-[#13141a] shadow-sm"
+                : "border-white/80 bg-[#5c23b8] text-white hover:bg-[#491996]"
             }`}
           >
             Built with Kiro
@@ -278,10 +278,10 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
           <Link
             href={routes.admin()}
             data-nav-link="admin"
-            className={`px-2.5 py-1 rounded border transition-colors ${
+            className={`px-3 py-1.5 rounded-lg border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${
               pathname.startsWith("/admin")
-                ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
-                : "border-white/10 bg-white/[0.03] text-neutral-300 hover:text-bone hover:border-white/20"
+                ? "border-white bg-[#13141a] text-white font-semibold"
+                : "border-white/30 bg-[var(--kiro-purple-hover)] text-white hover:bg-[#5c23b8] hover:border-white/50"
             }`}
           >
             Admin
@@ -290,10 +290,10 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
           <Link
             href={routes.history()}
             data-nav-link="history"
-            className={`px-2.5 py-1 rounded border transition-colors ${
+            className={`px-3 py-1.5 rounded-lg border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${
               activeStage === "history"
-                ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
-                : "border-white/10 bg-white/[0.03] text-neutral-300 hover:text-bone hover:border-white/20"
+                ? "border-white bg-[#13141a] text-white font-semibold"
+                : "border-white/30 bg-[var(--kiro-purple-hover)] text-white hover:bg-[#5c23b8] hover:border-white/50"
             }`}
           >
             History Vault
@@ -302,10 +302,10 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
           {showUiLab && (
             <Link
               href="/debug/ui"
-              className={`px-2 py-1 rounded border text-[11px] transition-colors ${
+              className={`px-2.5 py-1.5 rounded-lg border text-[11px] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${
                 activeStage === "debug"
-                  ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-300"
-                  : "border-emerald-500/25 bg-emerald-950/30 text-emerald-400/90 hover:text-emerald-300 hover:border-emerald-400/45"
+                  ? "border-white bg-[#13141a] text-white font-semibold"
+                  : "border-white/30 bg-[#5c23b8] text-white hover:bg-[#491996] hover:border-white/50"
               }`}
             >
               UI Lab
