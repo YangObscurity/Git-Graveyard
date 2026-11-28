@@ -4,6 +4,8 @@ import React, { useEffect, useState, useMemo, useCallback } from "react";
 import Link from "next/link";
 import type { EventEnvelope } from "@/lib/events/types";
 import { summarizeEvent } from "@/lib/ui/event-summary";
+import { routes } from "@/lib/ui/run-routes";
+import { StateGlyph } from "@/components/ui/StateGlyph";
 import { StatusPill } from "@/components/ui/StatusPill";
 import { CryptOrnament } from "@/components/ui/CryptOrnament";
 import {
@@ -117,18 +119,18 @@ export function formatTimestamp(ts?: number | null): string {
 function getEventKindBadgeClass(kind: string): string {
   const k = kind.toLowerCase();
   if (k.startsWith("admin.") || k.includes("error") || k.includes("exceeded") || k.includes("fail")) {
-    return "bg-rose-950/60 text-rose-300 border-[var(--crimson-seal-border)]";
+    return "bg-rose-950/60 text-[var(--state-fail-fg)] border-[var(--crimson-seal-border)]";
   }
   if (k.startsWith("skeleton.") || k.startsWith("gate.") || k.startsWith("verdict")) {
-    return "bg-emerald-950/50 text-emerald-300 border-[var(--necromancy-emerald-border)]";
+    return "bg-emerald-950/50 text-[var(--state-risen-fg)] border-[var(--necromancy-emerald-border)]";
   }
   if (k.startsWith("pact.") || k.startsWith("necromancer.")) {
-    return "bg-violet-950/40 text-bone border-[var(--spectral-violet-border)]";
+    return "bg-[var(--spectral-violet-dim)] text-bone border-[var(--spectral-violet-border)]";
   }
   if (k.startsWith("run.") || k.startsWith("artifact.")) {
-    return "bg-amber-950/50 text-amber-300 border-[var(--arcane-amber-border)]";
+    return "bg-amber-950/50 text-[var(--state-wait-fg)] border-[var(--arcane-amber-border)]";
   }
-  return "bg-neutral-900 text-parchment border-white/15";
+  return "bg-[var(--bg-recessed)] text-parchment border-[var(--border-engraved)]";
 }
 
 export function getEventKindIcon(kind: string): string {
@@ -470,9 +472,9 @@ export function ReplayPlayer({
     return (
       <div
         data-testid="replay-banner"
-        className="sticky top-14 z-30 border-b border-[var(--border-engraved)] bg-[#0b0d11]/95 backdrop-blur-md px-4 sm:px-6 py-3 shadow-lg"
+        className="sticky top-16 z-30 border-b border-[var(--border-engraved)] bg-[var(--bg-glass)] backdrop-blur-md px-4 sm:px-6 py-3.5 shadow-lg"
       >
-        <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-3">
+        <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3">
             <StatusPill
               tone="amber"
@@ -489,23 +491,23 @@ export function ReplayPlayer({
               Run: {runId}
             </span>
             {events.length > 0 ? (
-              <span className="crypt-well px-2 py-0.5 text-[11px] text-ash tabular-nums">
+              <span className="crypt-well rounded-lg px-2.5 py-0.5 text-xs text-ash tabular-nums">
                 seq {seqBounds.fromSeq}..{seqBounds.toSeq}
               </span>
             ) : null}
           </div>
 
           {/* Requirement 33.9: show both replay time and original time */}
-          <div className="flex flex-wrap items-center gap-3 text-xs text-ash">
+          <div className="flex flex-wrap items-center gap-2.5 text-xs text-ash">
             <span
               data-testid="replay-time"
-              className="crypt-well px-2.5 py-1 text-emerald-300 tabular-nums"
+              className="crypt-well rounded-lg px-3 py-1 text-[var(--state-risen-fg)] tabular-nums"
             >
               Replay time: {formatTimeMs(elapsedReplayMs)}
             </span>
             <span
               data-testid="original-time"
-              className="crypt-well px-2.5 py-1 text-parchment tabular-nums"
+              className="crypt-well rounded-lg px-3 py-1 text-parchment tabular-nums"
             >
               Original time: {originalTimeDisplay}
             </span>
@@ -522,16 +524,16 @@ export function ReplayPlayer({
     );
 
     return (
-      <div className="sticky bottom-3 z-30 max-w-5xl mx-auto px-4 sm:px-6">
-        <div className="crypt-panel-engraved bg-[#0b0d11]/95 backdrop-blur-md p-3.5 sm:p-4 space-y-3 shadow-2xl">
+      <div className="sticky bottom-3 z-30 max-w-6xl mx-auto px-4 sm:px-6">
+        <div className="crypt-panel-engraved rounded-2xl bg-[var(--bg-glass)] backdrop-blur-md p-4 sm:p-5 space-y-3.5 shadow-2xl">
           {/* Interactive Timeline Scrubber Track */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-[11px] text-ash">
-              <div className="flex items-center gap-2">
-                <span className="uppercase tracking-wider text-dust text-[10px]">
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-xs text-ash">
+              <div className="flex items-center gap-2.5">
+                <span className="uppercase tracking-wider text-dust text-xs">
                   Timeline Scrubber
                 </span>
-                <span className="text-emerald-300 tabular-nums font-semibold">
+                <span className="text-[var(--state-risen-fg)] tabular-nums font-semibold">
                   seq {seqBounds.fromSeq}..{seqBounds.toSeq}
                 </span>
               </div>
@@ -541,7 +543,7 @@ export function ReplayPlayer({
             </div>
 
             <div className="relative h-6 flex items-center">
-              <div className="w-full h-1.5 rounded-full bg-recessed border border-white/10 overflow-hidden">
+              <div className="w-full h-2 rounded-full bg-[var(--bg-recessed)] border border-[var(--border-hairline)] overflow-hidden">
                 <div
                   className={`h-full bg-gradient-to-r from-emerald-600 to-emerald-400 ${
                     reducedMotion ? "transition-none" : "transition-all duration-150"
@@ -564,8 +566,8 @@ export function ReplayPlayer({
             </div>
 
             {/* Phase Chapter Markers */}
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[10px] uppercase tracking-wider text-dust mr-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs uppercase tracking-wider text-dust mr-1">
                 Chapters:
               </span>
               {chapterMarkers.map((marker) => (
@@ -576,7 +578,7 @@ export function ReplayPlayer({
                     setIsPlaying(false);
                     setPlaybackIndex(marker.index);
                   }}
-                  className="px-2 py-0.5 rounded text-[10px] border border-white/10 bg-neutral-900/80 text-ash hover:text-emerald-300 hover:border-emerald-500/40 transition-colors cursor-pointer"
+                  className="px-2.5 py-0.5 rounded-lg text-xs border border-[var(--border-hairline)] bg-[var(--bg-recessed)] text-ash hover:text-[var(--state-risen-fg)] hover:border-[var(--necromancy-emerald-border)] transition-colors cursor-pointer"
                 >
                   {marker.label}
                 </button>
@@ -585,13 +587,13 @@ export function ReplayPlayer({
           </div>
 
           {/* Transport Controls & Keyboard Hints (Replay playback only; NO run action buttons) */}
-          <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="pt-3 border-t border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-3 text-xs">
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 data-testid="replay-toggle-play"
                 onClick={handleTogglePlay}
-                className="crypt-btn-primary px-3 py-1 rounded text-xs font-mono"
+                className="crypt-btn-primary crypt-btn-sm rounded-xl font-mono"
               >
                 {isPlaying ? "Pause" : isAtEnd ? "Replay Again" : "Play"}
               </button>
@@ -599,7 +601,7 @@ export function ReplayPlayer({
                 type="button"
                 onClick={handleStepBackward}
                 disabled={playbackIndex <= 0}
-                className="crypt-btn-ghost px-2.5 py-1 rounded text-xs font-mono"
+                className="crypt-btn-ghost crypt-btn-sm rounded-xl font-mono"
               >
                 Step -1
               </button>
@@ -608,7 +610,7 @@ export function ReplayPlayer({
                 data-testid="replay-step-forward"
                 disabled={isAtEnd}
                 onClick={handleStepForward}
-                className="crypt-btn-ghost px-2.5 py-1 rounded text-xs font-mono"
+                className="crypt-btn-ghost crypt-btn-sm rounded-xl font-mono"
               >
                 Step +1
               </button>
@@ -619,7 +621,7 @@ export function ReplayPlayer({
                   setIsPlaying(false);
                   setPlaybackIndex(timeline.length);
                 }}
-                className="crypt-btn-ghost px-2.5 py-1 rounded text-xs font-mono"
+                className="crypt-btn-ghost crypt-btn-sm rounded-xl font-mono"
               >
                 Jump to End
               </button>
@@ -631,7 +633,7 @@ export function ReplayPlayer({
                   setPlaybackIndex(0);
                   setElapsedReplayMs(0);
                 }}
-                className="crypt-btn-ghost px-2.5 py-1 rounded text-xs font-mono"
+                className="crypt-btn-ghost crypt-btn-sm rounded-xl font-mono"
               >
                 Reset
               </button>
@@ -645,10 +647,10 @@ export function ReplayPlayer({
                     key={speed}
                     type="button"
                     onClick={() => setPlaybackSpeed(speed)}
-                    className={`px-2 py-0.5 rounded text-xs border transition-colors cursor-pointer ${
+                    className={`px-2.5 py-1 rounded-lg text-xs border transition-colors cursor-pointer ${
                       playbackSpeed === speed
-                        ? "bg-emerald-950/60 text-emerald-300 border-[var(--necromancy-emerald-border)] font-semibold"
-                        : "bg-neutral-900/80 text-ash border-white/10 hover:text-bone"
+                        ? "bg-emerald-950/60 text-[var(--state-risen-fg)] border-[var(--necromancy-emerald-border)] font-semibold"
+                        : "bg-[var(--bg-recessed)] text-ash border-[var(--border-hairline)] hover:text-bone"
                     }`}
                   >
                     {speed}x
@@ -659,7 +661,7 @@ export function ReplayPlayer({
               {/* Keyboard Hints */}
               <div
                 data-testid="replay-shortcut-hints"
-                className="hidden sm:flex items-center gap-1.5 text-[10px] text-dust"
+                className="hidden sm:flex items-center gap-1.5 text-xs text-dust"
               >
                 {shortcutsDisabled ? (
                   <span>Shortcuts disabled</span>
@@ -685,13 +687,13 @@ export function ReplayPlayer({
         data-ui-element="replay-player"
         data-ui-state={uiState}
         data-ui-variant={uiVariant}
-        className="space-y-4 font-mono pb-8"
+        className="space-y-5 font-mono pb-8"
       >
         {renderBanner()}
-        <div className="max-w-5xl mx-auto px-4 sm:px-6">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6">
           <div
             data-testid="replay-loading"
-            className="crypt-panel p-5 text-ash text-sm flex items-center gap-3"
+            className="crypt-panel rounded-2xl p-6 text-ash text-sm flex items-center gap-3"
           >
             <span className="w-2 h-2 rounded-full bg-emerald-400 crypt-pulse-emerald" aria-hidden="true" />
             <span>Loading replay events...</span>
@@ -707,15 +709,26 @@ export function ReplayPlayer({
         data-ui-element="replay-player"
         data-ui-state={uiState}
         data-ui-variant={uiVariant}
-        className="space-y-4 font-mono pb-8"
+        className="space-y-5 font-mono pb-8"
       >
         {renderBanner()}
-        <div className="max-w-5xl mx-auto px-4 sm:px-6">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6">
           <div
             data-testid="replay-error"
-            className="crypt-panel p-5 border-rose-500/40 bg-rose-950/20 text-rose-300 text-sm border-l-2 border-l-rose-500"
+            className="crypt-notice crypt-notice--fail rounded-2xl p-6 text-[var(--state-fail-fg)] text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4"
           >
-            {error}
+            <div className="flex items-center gap-3">
+              <StateGlyph family="fail" variant="cross" />
+              <span>{error}</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Link href={routes.history()} className="crypt-btn-ghost crypt-btn-sm rounded-xl">
+                Open History
+              </Link>
+              <Link href={routes.gate()} className="crypt-btn-ghost crypt-btn-sm rounded-xl">
+                Return to Gate
+              </Link>
+            </div>
           </div>
         </div>
       </div>
@@ -728,13 +741,13 @@ export function ReplayPlayer({
         data-ui-element="replay-player"
         data-ui-state={uiState}
         data-ui-variant={uiVariant}
-        className="space-y-4 font-mono pb-8"
+        className="space-y-5 font-mono pb-8"
       >
         {renderBanner()}
-        <div className="max-w-5xl mx-auto px-4 sm:px-6">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6">
           <div
             data-testid="replay-empty"
-            className="crypt-panel p-8 text-ash text-sm text-center"
+            className="crypt-panel rounded-2xl p-10 text-ash text-sm text-center"
           >
             No events recorded for this run.
           </div>
@@ -762,11 +775,11 @@ export function ReplayPlayer({
       data-ui-state={uiState}
       data-ui-variant={uiVariant}
       data-reduced-motion={reducedMotion ? "true" : "false"}
-      className="space-y-5 font-mono pb-8"
+      className="space-y-6 font-mono pb-8"
     >
       {renderBanner()}
 
-      <div className="max-w-5xl mx-auto px-4 sm:px-6 space-y-3">
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 space-y-3">
         {visibleItems.map((item, idx) => {
           if (item.type === "gap") {
             const gapLabel =
@@ -777,7 +790,7 @@ export function ReplayPlayer({
               <div
                 key={`gap-${item.fromSeq}-${item.toSeq}-${idx}`}
                 data-testid="replay-gap"
-                className="p-3 rounded-lg border border-dashed border-amber-500/50 bg-amber-950/20 text-amber-300 text-xs font-mono flex items-center gap-2"
+                className="crypt-notice crypt-notice--wait p-3.5 rounded-xl border-dashed text-[var(--state-wait-fg)] text-xs font-mono flex items-center gap-2"
               >
                 <span aria-hidden="true">[!]</span>
                 <span>Gap: missing event {gapLabel}</span>
@@ -786,6 +799,7 @@ export function ReplayPlayer({
           }
 
           const ev = item.event;
+          const isCurrentCursor = idx === visibleItems.length - 1;
           // Requirement 33.9: label every shortened wait
           const isShortenedWait =
             prevEventTs !== null && ev.ts - prevEventTs > 2000;
@@ -801,9 +815,9 @@ export function ReplayPlayer({
             <div
               key={`event-${ev.seq}`}
               data-testid={`replay-event-${ev.seq}`}
-              className={`crypt-panel p-4 text-xs space-y-2.5 hover:border-white/20 ${
-                reducedMotion ? "transition-none" : "transition-colors"
-              }`}
+              className={`crypt-panel rounded-2xl p-4 sm:p-5 text-xs space-y-2.5 hover:border-[var(--border-engraved)] overflow-hidden ${
+                isCurrentCursor ? "is-cursor" : ""
+              } ${reducedMotion ? "transition-none" : "transition-colors"}`}
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
@@ -815,7 +829,7 @@ export function ReplayPlayer({
                   </span>
                   <span
                     data-testid="event-kind"
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-semibold border ${getEventKindBadgeClass(ev.kind)}`}
+                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md font-semibold border ${getEventKindBadgeClass(ev.kind)}`}
                   >
                     <span aria-hidden="true">{getEventKindIcon(ev.kind)}</span>
                     <span>{ev.kind}</span>
@@ -827,14 +841,14 @@ export function ReplayPlayer({
                     actor: {ev.actor}
                   </span>
                   {ev.taskId ? (
-                    <span className="crypt-well px-1.5 py-0.5 text-dust font-mono">
+                    <span className="crypt-well rounded-md px-2 py-0.5 text-dust font-mono">
                       task: {ev.taskId}
                     </span>
                   ) : null}
                   {isShortenedWait ? (
                     <span
                       data-testid="shortened-wait-label"
-                      className="px-2 py-0.5 rounded text-[11px] bg-amber-950/40 text-amber-300 border border-[var(--arcane-amber-border)]"
+                      className="px-2.5 py-0.5 rounded-md text-xs bg-amber-950/40 text-[var(--state-wait-fg)] border border-[var(--arcane-amber-border)]"
                     >
                       <span aria-hidden="true">[⏱] </span>
                       Shortened wait (time between events was compressed)
@@ -842,7 +856,7 @@ export function ReplayPlayer({
                   ) : null}
                 </div>
 
-                <div className="text-dust text-[11px] tabular-nums">
+                <div className="text-dust text-xs tabular-nums">
                   {formatTimestamp(ev.ts)}
                 </div>
               </div>
@@ -850,7 +864,7 @@ export function ReplayPlayer({
               {isRedaction ? (
                 <div
                   data-testid="redaction-label"
-                  className="crypt-well p-3 text-ash italic border-white/15"
+                  className="crypt-well rounded-xl p-3 text-ash italic border-[var(--border-engraved)]"
                 >
                   Redacted by the owner
                 </div>
@@ -863,14 +877,14 @@ export function ReplayPlayer({
                     {summarizeEvent(ev)}
                   </p>
                   <details data-testid="event-raw">
-                    <summary className="cursor-pointer select-none w-fit text-[11px] text-dust hover:text-ash">
+                    <summary className="cursor-pointer select-none w-fit text-xs text-dust hover:text-ash">
                       Raw event
                     </summary>
                     <div className="overflow-x-auto mt-2">
                       <pre
                         tabIndex={0}
                         aria-label={`Raw event payload for seq ${ev.seq}`}
-                        className="crypt-well font-mono text-[11px] whitespace-pre-wrap break-all text-parchment p-3"
+                        className="crypt-well rounded-xl font-mono text-xs whitespace-pre-wrap break-all text-parchment p-3.5"
                       >
                         {JSON.stringify(ev.data, null, 2)}
                       </pre>
@@ -882,7 +896,7 @@ export function ReplayPlayer({
               {isLastEventAndKilled ? (
                 <div
                   data-testid="run-stopped-label"
-                  className="p-2.5 rounded border border-[var(--crimson-seal-border)] border-l-2 border-l-rose-500 bg-rose-950/30 text-rose-300 text-xs font-semibold"
+                  className="crypt-notice crypt-notice--fail p-3 rounded-xl text-[var(--state-fail-fg)] text-xs font-semibold"
                 >
                   <span aria-hidden="true">[✕] </span>
                   Point where the run was stopped
@@ -896,12 +910,12 @@ export function ReplayPlayer({
         {isAtEnd ? (
           <div
             data-testid="replay-ended-state"
-            className="crypt-panel-engraved p-6 text-center space-y-3 mt-6"
+            className="crypt-panel-engraved rounded-2xl p-8 text-center space-y-4 mt-6"
           >
-            <div className="flex justify-center text-emerald-400">
-              <CryptOrnament kind="wax-seal" className="w-7 h-7" />
+            <div className="flex justify-center text-[var(--necromancy-emerald-bright)]">
+              <CryptOrnament kind="wax-seal" className="w-10 h-10" />
             </div>
-            <div className="text-sm font-semibold text-bone">
+            <div className="font-serif-ritual text-xl font-bold text-bone">
               Run ended
             </div>
             <p className="text-xs text-ash">
@@ -911,7 +925,7 @@ export function ReplayPlayer({
               <Link
                 href={`/runs/${encodeURIComponent(runId)}/relic`}
                 data-testid="replay-reliquary-link"
-                className="crypt-btn-primary px-4 py-2 text-xs rounded"
+                className="crypt-btn-primary px-5 py-2.5 text-xs rounded-xl"
               >
                 View Reliquary
               </Link>

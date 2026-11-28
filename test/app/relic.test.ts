@@ -41,12 +41,12 @@ describe("Task 15.5 / Requirement 38: Reliquary results page (slice)", () => {
 
     it("formats all outcomes into plain English words without jargon", () => {
       assert.equal(formatOutcomeBannerText("resurrected_build_only"), "Resurrected (build only)");
-      assert.equal(formatOutcomeBannerText("partial"), "Partially Resurrected");
-      assert.equal(formatOutcomeBannerText("not_resurrected"), "Not Resurrected");
-      assert.equal(formatOutcomeBannerText("healthy_already"), "Healthy Already");
+      assert.equal(formatOutcomeBannerText("partial"), "Partial");
+      assert.equal(formatOutcomeBannerText("not_resurrected"), "Not resurrected");
+      assert.equal(formatOutcomeBannerText("healthy_already"), "Already healthy");
       assert.equal(formatOutcomeBannerText("cancelled"), "Cancelled");
       assert.equal(formatOutcomeBannerText("killed"), "Killed");
-      assert.equal(formatOutcomeBannerText("budget_stopped"), "Budget Exceeded");
+      assert.equal(formatOutcomeBannerText("budget_stopped"), "Stopped at budget");
       assert.equal(formatOutcomeBannerText("error"), "Error");
     });
 

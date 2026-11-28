@@ -39,9 +39,11 @@
   50%      { opacity: 0.95; transform: scale(1.03); }
 }
 
+/* Scroll reveal moves content only. It never changes opacity, so text below the
+   fold is always fully readable and keeps its contrast before it scrolls in. */
 @keyframes reveal-rise {
-  from { opacity: 0; transform: translateY(18px); }
-  to   { opacity: 1; transform: none; }
+  from { transform: translateY(18px); }
+  to   { transform: none; }
 }
 
 @keyframes skel-raise {
