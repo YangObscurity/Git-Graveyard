@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import { CryptOrnament } from "./ui/CryptOrnament";
+import { StateGlyph } from "./ui/StateGlyph";
 import { StatusPill } from "./ui/StatusPill";
 
 export type ChannelFilter = "all" | "decisions" | "asks" | "approvals" | "messages";
@@ -42,24 +43,29 @@ export function LegionNecromancerChannel({
   });
 
   return (
-    <div
+    <section
       data-ui-element="legion-necromancer-channel"
       data-ui-state={filteredEntries.length === 0 ? "empty" : "populated"}
       data-ui-variant={activeFilter}
-      className="crypt-panel p-5 space-y-4 font-mono text-bone"
+      className="crypt-panel rounded-2xl p-5 space-y-4 text-[var(--fg-bone)]"
     >
-      <div className="flex flex-col md:flex-row md:items-center md:justify-between border-b border-white/[0.08] pb-3 gap-3">
+      <div className="flex flex-col gap-3 border-b border-[var(--border-hairline)] pb-3.5">
         <div className="flex items-start gap-2.5">
-          <CryptOrnament kind="arch-sigil" className="w-4 h-4 text-emerald-400 mt-0.5" />
+          <CryptOrnament
+            kind="arch-sigil"
+            className="w-5 h-5 text-[var(--state-risen-fg)] mt-0.5 shrink-0"
+          />
           <div>
-            <h3 className="text-base font-bold text-bone">Necromancer Channel</h3>
-            <p className="text-xs text-ash mt-0.5">
+            <h2 className="t-h3 text-base sm:text-lg font-bold text-[var(--fg-bone)]">
+              Necromancer Channel
+            </h2>
+            <p className="text-xs text-[var(--fg-ash)] mt-0.5">
               Decisions, asks, approvals and Skeleton communication
             </p>
           </div>
         </div>
 
-        {/* Filters (Requirement 37.14) */}
+        {/* Filters */}
         <div className="flex flex-wrap gap-1.5">
           {(["all", "decisions", "asks", "approvals", "messages"] as const).map((filter) => {
             const isSelected = activeFilter === filter;
@@ -68,11 +74,12 @@ export function LegionNecromancerChannel({
               <button
                 key={filter}
                 type="button"
+                aria-pressed={isSelected}
                 onClick={() => setActiveFilter(filter)}
-                className={`px-2.5 py-1 text-xs rounded border transition-colors ${
+                className={`px-3 py-1.5 text-xs rounded-lg border transition-colors ${
                   isSelected
-                    ? "bg-emerald-950/60 text-emerald-200 border-[var(--necromancy-emerald-border)] font-semibold"
-                    : "bg-recessed text-ash border-white/[0.08] hover:text-bone hover:border-white/20"
+                    ? "bg-[var(--necromancy-emerald-dim)] text-[var(--state-risen-fg)] border-[var(--necromancy-emerald-border)] font-semibold"
+                    : "bg-[var(--bg-recessed)] text-[var(--fg-ash)] border-[var(--border-hairline)] hover:text-[var(--fg-bone)] hover:border-[var(--border-engraved)]"
                 }`}
               >
                 {label}
@@ -85,7 +92,7 @@ export function LegionNecromancerChannel({
       {/* Entry List */}
       <div className="space-y-3 max-h-96 overflow-y-auto pr-1">
         {filteredEntries.length === 0 ? (
-          <div className="crypt-well text-xs text-dust p-5 text-center">
+          <div className="crypt-well rounded-xl text-xs text-[var(--fg-ash)] p-6 text-center">
             {activeFilter === "decisions"
               ? "No decisions recorded yet."
               : activeFilter === "asks"
@@ -112,58 +119,60 @@ export function LegionNecromancerChannel({
 
             const accentBorder =
               entry.type === "decision"
-                ? "border-l-2 border-l-violet-400/70"
+                ? "border-l-4 border-l-[var(--spectral-violet)]"
                 : entry.type === "ask"
-                ? "border-l-2 border-l-amber-400/70"
+                ? "border-l-4 border-l-[var(--arcane-amber)]"
                 : entry.type === "approval"
-                ? "border-l-2 border-l-emerald-400/70"
-                : "border-l-2 border-l-white/15";
+                ? "border-l-4 border-l-[var(--necromancy-emerald)]"
+                : "border-l-4 border-l-[var(--border-engraved)]";
 
             return (
               <div
                 key={entry.id || `entry-${entry.seq}`}
-                className={`crypt-well text-xs p-3 space-y-2 ${accentBorder}`}
+                className={`crypt-well rounded-xl text-xs p-3.5 space-y-2 ${accentBorder}`}
               >
-                <div className="flex items-center justify-between border-b border-white/[0.06] pb-1.5 gap-2">
+                <div className="flex items-center justify-between border-b border-[var(--border-hairline)] pb-2 gap-2">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <StatusPill
-                      tone={tone}
-                      label={entry.type}
-                      className="text-[10px] px-2 py-0"
-                    />
+                    <StatusPill tone={tone} label={entry.type} />
                     {entry.actor && (
-                      <span className="text-parchment font-semibold">{entry.actor}</span>
+                      <span className="text-[var(--fg-parchment)] font-semibold">
+                        {entry.actor}
+                      </span>
                     )}
                     {entry.skeletonId && (
-                      <span className="text-dust">({entry.skeletonId})</span>
+                      <span className="font-mono text-[var(--fg-ash)]">
+                        ({entry.skeletonId})
+                      </span>
                     )}
                   </div>
-                  <span className="text-dust text-[10px] tabular-nums shrink-0">
+                  <span className="font-mono text-[var(--fg-dust)] text-xs tabular-nums shrink-0">
                     seq #{entry.seq}
                   </span>
                 </div>
 
-                <div className="text-bone whitespace-pre-wrap leading-relaxed">
+                <div className="text-[var(--fg-bone)] whitespace-pre-wrap leading-relaxed">
                   {entry.text}
                 </div>
 
-                {/* Evidence links or "no evidence cited" (Requirement 28.5, 37.14) */}
+                {/* Evidence links or "no evidence cited" */}
                 {isDecision && (
-                  <div className="pt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
-                    <span className="text-dust">Evidence:</span>
+                  <div className="pt-1 flex flex-wrap items-center gap-1.5 text-xs">
+                    <span className="text-[var(--fg-ash)]">Evidence:</span>
                     {hasRefs ? (
                       entry.refs!.map((ref, idx) => (
                         <span
                           key={idx}
-                          className="px-1.5 py-0.5 bg-slab text-violet-300 border border-[var(--spectral-violet-border)] rounded"
+                          className="crypt-kiro"
                           title={`Evidence reference: ${ref}`}
                         >
-                          [{ref}]
+                          <StateGlyph family="kiro" variant="spec" />
+                          <span>[{ref}]</span>
                         </span>
                       ))
                     ) : (
-                      <span className="px-1.5 py-0.5 bg-slab text-amber-300/90 border border-[var(--arcane-amber-border)] rounded italic">
-                        no evidence cited
+                      <span className="crypt-tag crypt-tag--wait">
+                        <StateGlyph family="wait" variant="hourglass" />
+                        <span>no evidence cited</span>
                       </span>
                     )}
                   </div>
@@ -173,7 +182,7 @@ export function LegionNecromancerChannel({
           })
         )}
       </div>
-    </div>
+    </section>
   );
 }
 
