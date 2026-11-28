@@ -683,11 +683,14 @@ describe("prepareBonesetterSession", () => {
       assert.deepEqual(prepared.manifestAllowPatterns, [
         ...BONESETTER_MANIFEST_ALLOW_PATTERNS,
       ]);
-      // The validated custom template is the one copied into the Skeleton.
-      assert.equal(
-        fs.readFileSync(path.join(prepared.paths.homeAgentsDir, "bonesetter.md"), "utf-8"),
-        readTemplate()
+      // The validated custom template is the one copied into the Skeleton, followed
+      // by the command rules generated from the committed command policy.
+      const provisioned = fs.readFileSync(
+        path.join(prepared.paths.homeAgentsDir, "bonesetter.md"),
+        "utf-8"
       );
+      assert.ok(provisioned.startsWith(readTemplate().trimEnd()));
+      assert.ok(provisioned.includes("## Command rules"));
       assert.ok(fs.existsSync(path.join(prepared.paths.agentsDir, "bonesetter.md")));
     } finally {
       fs.rmSync(base, { recursive: true, force: true });
