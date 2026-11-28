@@ -95,6 +95,12 @@ import {
   registerRunNetworkPolicy,
   releaseRunNetworkPolicy,
 } from "../backend/network-policy";
+import { BOX_COMMAND_ENV } from "../backend/box-env";
+import {
+  inspectRepositoryManifests,
+  isPytestCollectExitCode5,
+} from "../exhume/script-detector";
+import type { FileEntry } from "../exhume/types";
 import type { BaselineCommandRow } from "../exhume/death-certificate";
 import {
   BudgetGovernor,
@@ -1135,8 +1141,7 @@ export class RunOrchestrator extends EventEmitter {
           },
           boxImage,
           env: {
-            HOME: "/tmp",
-            npm_config_cache: "/tmp/.npm",
+            ...BOX_COMMAND_ENV,
           },
           ...manifestInputs,
           enableGrimoire: true,
@@ -2213,15 +2218,43 @@ export class RunOrchestrator extends EventEmitter {
         } catch {}
       }
 
-      const pkgScripts = this.detectPackageScriptsFromPaths([
-        path.join(finalCheckDir, "package.json"),
-      ]);
-      const hasPkgJson = pkgScripts.hasPkgJson;
-      const hasBuild = pkgScripts.hasBuild ?? false;
-      const hasTests = pkgScripts.hasTests ?? false;
-      let buildCmd = ["npm", "run", "build"];
-      let testCmd = ["npm", "test"];
-      let installCmd = ["npm", "install", "--ignore-scripts"];
+      const manifestInputs = this.collectExhumeManifestInputs(finalCheckDir);
+      const inspection = inspectRepositoryManifests(manifestInputs);
+      const hasManifest = inspection.manifestFiles.length > 0;
+      const isPython = inspection.primaryLanguage === "python";
+
+      const installCmd: string[] = hasManifest
+        ? [...inspection.installCommand]
+        : [];
+      const hasBuild: boolean | null = hasManifest
+        ? inspection.build.hasBuildScript
+        : null;
+      const buildCmd: string[] =
+        hasManifest && hasBuild && inspection.build.command
+          ? [...inspection.build.command]
+          : [];
+      let hasTests: boolean | null = hasManifest
+        ? inspection.test.hasTests
+        : null;
+      const testCmd: string[] =
+        hasManifest && hasTests && inspection.test.testCommand
+          ? [...inspection.test.testCommand]
+          : [];
+
+      const installCmdLabel =
+        installCmd.length > 0 ? installCmd.join(" ") : "(none)";
+      const buildCmdLabel =
+        buildCmd.length > 0
+          ? buildCmd.join(" ")
+          : !hasManifest || isPython
+            ? "(none)"
+            : "npm run build";
+      const testCmdLabel =
+        testCmd.length > 0
+          ? testCmd.join(" ")
+          : !hasManifest || isPython
+            ? "(none)"
+            : "npm test";
 
       await this.ensureRunNetworkPolicy(runId);
 
@@ -2243,7 +2276,7 @@ export class RunOrchestrator extends EventEmitter {
         exitCode: null,
         duration: null,
         output: null,
-        command: installCmd.join(" "),
+        command: installCmdLabel,
       };
       let buildCell: {
         status: string;
@@ -2252,11 +2285,14 @@ export class RunOrchestrator extends EventEmitter {
         output: string | null;
         command: string;
       } = {
-        status: "not run",
+        status:
+          hasManifest && hasBuild === false && isPython
+            ? "not run (no build script)"
+            : "not run",
         exitCode: null,
         duration: null,
         output: null,
-        command: buildCmd.join(" "),
+        command: buildCmdLabel,
       };
       let testCell: {
         status: string;
@@ -2265,130 +2301,144 @@ export class RunOrchestrator extends EventEmitter {
         output: string | null;
         command: string;
       } = {
-        status: "not run",
+        status:
+          hasManifest && hasTests === false ? "no tests found" : "not run",
         exitCode: null,
         duration: null,
-        output: null,
-        command: testCmd.join(" "),
+        output:
+          hasManifest && hasTests === false
+            ? (inspection.test.reason ?? null)
+            : null,
+        command: testCmdLabel,
       };
 
-      let installPassed = !hasPkgJson;
-      let buildPassed = !hasBuild;
-      let testsPassed = !hasTests;
+      let installPassed: boolean | null = null;
+      let buildPassed: boolean | null = null;
+      let testsPassed: boolean | null = null;
       let lastExitCode = 0;
 
-      try {
-        const liveBackend = this.wrapBackendForLiveDocker(backend);
-        checkSandbox = await liveBackend.create({
-          idempotencyKey: `auditbox-${runId}-final-${Date.now()}`,
-          labels: { runId, role: "auditbox", phase: "final_check" },
-          user: { uid: 1000 },
-          argv: ["sleep", "infinity"],
-          env: {
-            HOME: "/tmp",
-            npm_config_cache: "/tmp/.npm",
-          },
-          workspace: {
-            mode: "bind",
-            hostPath: finalCheckDir,
-            mountAt: "/workspace",
-          },
-          resources: { diskMiB: 2048 },
-          settings: {
-            maxTimeoutMs: wallClockTimeoutMs,
-            housekeepingTimeoutMs: 60000,
-          },
-          image: boxImage,
-          network: buildSandboxNetworkSpec(getRunNetworkPolicy(runId)),
-        });
-
-        const containerEnv = {
-          HOME: "/tmp",
-          npm_config_cache: "/tmp/.npm",
-        };
-
-        if (hasPkgJson) {
-          const t0 = Date.now();
-          const res = await checkSandbox.run({
-            argv: installCmd,
-            cwd: "/workspace",
-            env: containerEnv,
-            timeoutMs: cmdTimeoutMs,
-            idempotencyKey: `final-install-${runId}-${Date.now()}`,
+      if (hasManifest) {
+        try {
+          const liveBackend = this.wrapBackendForLiveDocker(backend);
+          checkSandbox = await liveBackend.create({
+            idempotencyKey: `auditbox-${runId}-final-${Date.now()}`,
+            labels: { runId, role: "auditbox", phase: "final_check" },
+            user: { uid: 1000 },
+            argv: ["sleep", "infinity"],
+            env: {
+              ...BOX_COMMAND_ENV,
+            },
+            workspace: {
+              mode: "bind",
+              hostPath: finalCheckDir,
+              mountAt: "/workspace",
+            },
+            resources: { diskMiB: 2048 },
+            settings: {
+              maxTimeoutMs: wallClockTimeoutMs,
+              housekeepingTimeoutMs: 60000,
+            },
+            image: boxImage,
+            network: buildSandboxNetworkSpec(getRunNetworkPolicy(runId)),
           });
-          const dur = Date.now() - t0;
-          const code = typeof res.exitCode === "number" ? res.exitCode : 1;
-          installPassed = code === 0;
-          lastExitCode = code;
-          installCell = {
-            status: installPassed ? "passed" : "failed",
-            exitCode: code,
-            duration: dur,
-            output: [res.stdoutTail, res.stderrTail].filter(Boolean).join("\n") || null,
-            command: installCmd.join(" "),
-          };
-        } else {
-          installCell = {
-            status: "passed",
-            exitCode: 0,
-            duration: 0,
-            output: "No package.json present",
-            command: "(none)",
-          };
-        }
 
-        if (installPassed && hasBuild) {
-          const t0 = Date.now();
-          const res = await checkSandbox.run({
-            argv: buildCmd,
-            cwd: "/workspace",
-            env: containerEnv,
-            timeoutMs: cmdTimeoutMs,
-            idempotencyKey: `final-build-${runId}-${Date.now()}`,
-          });
-          const dur = Date.now() - t0;
-          const code = typeof res.exitCode === "number" ? res.exitCode : 1;
-          buildPassed = code === 0;
-          lastExitCode = code;
-          buildCell = {
-            status: buildPassed ? "passed" : "failed",
-            exitCode: code,
-            duration: dur,
-            output: [res.stdoutTail, res.stderrTail].filter(Boolean).join("\n") || null,
-            command: buildCmd.join(" "),
+          const containerEnv = {
+            ...BOX_COMMAND_ENV,
           };
-        } else if (!installPassed && hasBuild) {
-          buildPassed = false;
-        }
 
-        if (installPassed && hasTests) {
-          const t0 = Date.now();
-          const res = await checkSandbox.run({
-            argv: testCmd,
-            cwd: "/workspace",
-            env: containerEnv,
-            timeoutMs: cmdTimeoutMs,
-            idempotencyKey: `final-test-${runId}-${Date.now()}`,
-          });
-          const dur = Date.now() - t0;
-          const code = typeof res.exitCode === "number" ? res.exitCode : 1;
-          testsPassed = code === 0;
-          lastExitCode = code;
-          testCell = {
-            status: testsPassed ? "passed" : "failed",
-            exitCode: code,
-            duration: dur,
-            output: [res.stdoutTail, res.stderrTail].filter(Boolean).join("\n") || null,
-            command: testCmd.join(" "),
-          };
-        } else if (!installPassed && hasTests) {
-          testsPassed = false;
-        }
-      } finally {
-        if (checkSandbox && typeof checkSandbox.destroy === "function") {
-          try {
-            await checkSandbox.destroy();
-          } catch {}
+          if (installCmd.length > 0) {
+            const t0 = Date.now();
+            const res = await checkSandbox.run({
+              argv: installCmd,
+              cwd: "/workspace",
+              env: containerEnv,
+              timeoutMs: cmdTimeoutMs,
+              idempotencyKey: `final-install-${runId}-${Date.now()}`,
+            });
+            const dur = Date.now() - t0;
+            const code = typeof res.exitCode === "number" ? res.exitCode : 1;
+            installPassed = code === 0;
+            lastExitCode = code;
+            installCell = {
+              status: installPassed ? "passed" : "failed",
+              exitCode: code,
+              duration: dur,
+              output:
+                [res.stdoutTail, res.stderrTail].filter(Boolean).join("\n") ||
+                null,
+              command: installCmd.join(" "),
+            };
+          }
+
+          if (installPassed === true && hasBuild === true && buildCmd.length > 0) {
+            const t0 = Date.now();
+            const res = await checkSandbox.run({
+              argv: buildCmd,
+              cwd: "/workspace",
+              env: containerEnv,
+              timeoutMs: cmdTimeoutMs,
+              idempotencyKey: `final-build-${runId}-${Date.now()}`,
+            });
+            const dur = Date.now() - t0;
+            const code = typeof res.exitCode === "number" ? res.exitCode : 1;
+            buildPassed = code === 0;
+            lastExitCode = code;
+            buildCell = {
+              status: buildPassed ? "passed" : "failed",
+              exitCode: code,
+              duration: dur,
+              output:
+                [res.stdoutTail, res.stderrTail].filter(Boolean).join("\n") ||
+                null,
+              command: buildCmd.join(" "),
+            };
+          } else if (installPassed === true && hasBuild === false) {
+            buildPassed = true;
+          }
+
+          if (installPassed === true && hasTests === true && testCmd.length > 0) {
+            const t0 = Date.now();
+            const res = await checkSandbox.run({
+              argv: testCmd,
+              cwd: "/workspace",
+              env: containerEnv,
+              timeoutMs: cmdTimeoutMs,
+              idempotencyKey: `final-test-${runId}-${Date.now()}`,
+            });
+            const dur = Date.now() - t0;
+            const code = typeof res.exitCode === "number" ? res.exitCode : 1;
+            lastExitCode = code;
+            if (isPython && isPytestCollectExitCode5(code)) {
+              hasTests = false;
+              testsPassed = null;
+              testCell = {
+                status: "no tests found",
+                exitCode: code,
+                duration: dur,
+                output:
+                  [res.stdoutTail, res.stderrTail].filter(Boolean).join("\n") ||
+                  null,
+                command: testCmd.join(" "),
+              };
+            } else {
+              testsPassed = code === 0;
+              testCell = {
+                status: testsPassed ? "passed" : "failed",
+                exitCode: code,
+                duration: dur,
+                output:
+                  [res.stdoutTail, res.stderrTail].filter(Boolean).join("\n") ||
+                  null,
+                command: testCmd.join(" "),
+              };
+            }
+          }
+        } finally {
+          if (checkSandbox && typeof checkSandbox.destroy === "function") {
+            try {
+              await checkSandbox.destroy();
+            } catch {}
+          }
         }
       }
 
@@ -2417,7 +2467,7 @@ export class RunOrchestrator extends EventEmitter {
             exitCode: beforeRowsMeta?.install?.exitCode ?? null,
             duration: beforeRowsMeta?.install?.durationMs ?? null,
             output: beforeRowsMeta?.install?.errorExcerpt ?? null,
-            command: beforeRowsMeta?.install?.command ?? installCmd.join(" "),
+            command: beforeRowsMeta?.install?.command ?? installCmdLabel,
           },
           after: installCell,
         },
@@ -2429,7 +2479,7 @@ export class RunOrchestrator extends EventEmitter {
             exitCode: beforeRowsMeta?.build?.exitCode ?? null,
             duration: beforeRowsMeta?.build?.durationMs ?? null,
             output: beforeRowsMeta?.build?.errorExcerpt ?? null,
-            command: beforeRowsMeta?.build?.command ?? buildCmd.join(" "),
+            command: beforeRowsMeta?.build?.command ?? buildCmdLabel,
           },
           after: buildCell,
         },
@@ -2441,7 +2491,7 @@ export class RunOrchestrator extends EventEmitter {
             exitCode: beforeRowsMeta?.test?.exitCode ?? null,
             duration: beforeRowsMeta?.test?.durationMs ?? null,
             output: beforeRowsMeta?.test?.errorExcerpt ?? null,
-            command: beforeRowsMeta?.test?.command ?? testCmd.join(" "),
+            command: beforeRowsMeta?.test?.command ?? testCmdLabel,
           },
           after: testCell,
         },
@@ -2456,14 +2506,18 @@ export class RunOrchestrator extends EventEmitter {
         },
       });
 
-      const passed = installPassed && buildPassed && (hasTests ? testsPassed : true);
+      const passed =
+        hasManifest &&
+        installPassed === true &&
+        (hasBuild === false || buildPassed === true) &&
+        (hasTests === false || testsPassed === true);
       return {
         ok: passed,
         passed,
         installPassed,
         buildPassed,
         hasBuild,
-        testsPassed: hasTests ? testsPassed : undefined,
+        testsPassed,
         hasTests,
         integrationHead: integrationSha,
         exitCode: lastExitCode,
@@ -2687,8 +2741,7 @@ export class RunOrchestrator extends EventEmitter {
               ...spec,
               argv: spec?.argv ?? spec?.command ?? ["sleep", "infinity"],
               env: {
-                HOME: "/tmp",
-                npm_config_cache: "/tmp/.npm",
+                ...BOX_COMMAND_ENV,
                 ...(spec?.env ?? {}),
               },
             };
@@ -2712,14 +2765,14 @@ export class RunOrchestrator extends EventEmitter {
   }
 
   private collectExhumeManifestInputs(treeDir: string): {
-    files: string[];
+    files: FileEntry[];
     packageJson?: string;
     pyprojectToml?: string;
     setupPy?: string;
     pipfile?: string;
     requirementsTxt?: string;
   } {
-    const files: string[] = [];
+    const files: FileEntry[] = [];
     const walk = (dir: string, prefix: string): void => {
       let entries: fs.Dirent[];
       try {
@@ -2741,7 +2794,25 @@ export class RunOrchestrator extends EventEmitter {
         if (entry.isDirectory()) {
           walk(full, rel);
         } else if (entry.isFile()) {
-          files.push(rel);
+          const base = entry.name;
+          const lower = base.toLowerCase();
+          const shouldRead =
+            base === "package.json" ||
+            base === "pyproject.toml" ||
+            base === "setup.py" ||
+            base === "setup.cfg" ||
+            base === "tox.ini" ||
+            base === "Pipfile" ||
+            (lower.startsWith("requirements") && lower.endsWith(".txt"));
+          let content: string | undefined;
+          if (shouldRead) {
+            try {
+              content = fs.readFileSync(full, "utf-8");
+            } catch {
+              content = undefined;
+            }
+          }
+          files.push(content !== undefined ? { path: rel, content } : { path: rel });
         }
       }
     };

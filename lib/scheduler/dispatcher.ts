@@ -12,6 +12,7 @@ import {
   getRunNetworkPolicy,
   registerRunNetworkPolicy,
 } from "../backend/network-policy";
+import { BOX_COMMAND_ENV } from "../backend/box-env";
 import { neutralizeUntrustedContent } from "../security/untrusted-content";
 import type { EventEnvelope, EventInput, EventStore } from "../events/event-store";
 import { getDefaultEventStore } from "../events/event-store";
@@ -1308,8 +1309,7 @@ export class TaskDispatcher {
             user: { uid: 1000 },
             argv: ["sleep", "infinity"],
             env: {
-              HOME: "/tmp",
-              npm_config_cache: "/tmp/.npm",
+              ...BOX_COMMAND_ENV,
             },
             workspace: {
               mode: "bind",
@@ -1874,8 +1874,7 @@ export class TaskDispatcher {
           user: { uid: 1000 },
           argv: ["sleep", "infinity"],
           env: {
-            HOME: "/tmp",
-            npm_config_cache: "/tmp/.npm",
+            ...BOX_COMMAND_ENV,
           },
           workspace: {
             mode: "bind",
@@ -1918,8 +1917,7 @@ export class TaskDispatcher {
         } catch {}
 
         const containerEnv = {
-          HOME: "/tmp",
-          npm_config_cache: "/tmp/.npm",
+          ...BOX_COMMAND_ENV,
         };
         const runAuditCmd = async (argv: string[], tag: string) => {
           const res = await auditbox.run({

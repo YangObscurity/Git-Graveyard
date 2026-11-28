@@ -352,14 +352,23 @@ describe("script-detector: Python manifest inspection (Requirements 11.7, 11.9, 
     assert.equal(res.test.record.reason, "no test files found");
   });
 
-  test("Requirement 11.10: test command set to pytest when test files exist", () => {
+  test("Requirement 11.10: defaults to unittest discover when test files exist without pytest declared", () => {
     const files = ["setup.py", "tests/test_feature.py"];
     const res = inspectPythonManifests(files);
     assert.equal(res.test.hasTests, true);
     assert.equal(res.test.noTestsFound, false);
     assert.equal(res.test.ruleId, undefined);
-    assert.deepEqual(res.test.testCommand, ["pytest"]);
-    assert.equal(res.test.testCommandLine, "pytest");
+    assert.deepEqual(res.test.testCommand, [
+      "python",
+      "-m",
+      "unittest",
+      "discover",
+      "-v",
+    ]);
+    assert.equal(
+      res.test.testCommandLine,
+      "python -m unittest discover -v"
+    );
   });
 });
 
