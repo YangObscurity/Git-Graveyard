@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useRef } from "react";
 import { StateGlyph } from "./ui/StateGlyph";
+import { glossary } from "@/lib/copy/glossary";
 
 export interface LayToRestModalProps {
   /** Skeleton being laid to rest, shown in the heading for context. */
@@ -110,6 +111,7 @@ export function LayToRestModal({
           <StateGlyph family="fail" variant="coffin" className="w-4 h-4" />
           <h3
             id="lay-to-rest-title"
+            title={glossary.Lay_to_rest}
             className="text-sm font-bold text-[var(--state-fail-fg)] uppercase tracking-wider"
           >
             Lay this Skeleton to rest?

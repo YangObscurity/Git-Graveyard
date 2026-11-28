@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import { CryptOrnament } from "./ui/CryptOrnament";
 import { StateGlyph } from "./ui/StateGlyph";
 import { StatusPill } from "./ui/StatusPill";
+import { GlossedTerm } from "@/components/GlossedTerm";
 
 export type ChannelFilter = "all" | "decisions" | "asks" | "approvals" | "messages";
 
@@ -57,7 +58,7 @@ export function LegionNecromancerChannel({
           />
           <div>
             <h2 className="t-h3 text-base sm:text-lg font-bold text-[var(--fg-bone)]">
-              Necromancer Channel
+              <GlossedTerm term="Necromancer" /> Channel
             </h2>
             <p className="text-xs text-[var(--fg-ash)] mt-0.5">
               Decisions, asks, approvals and Skeleton communication

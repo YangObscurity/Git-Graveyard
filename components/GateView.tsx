@@ -13,6 +13,7 @@ import { CryptOrnament } from "./ui/CryptOrnament";
 import { Mascot } from "./ui/Mascot";
 import { StateGlyph } from "./ui/StateGlyph";
 import { StatusPill } from "./ui/StatusPill";
+import { GlossedTerm } from "@/components/GlossedTerm";
 
 /**
  * Formats a GitHub rate-limit reset value (ISO timestamp or epoch seconds or
@@ -550,7 +551,7 @@ export function GateView() {
                 />
               </div>
               <p className="leading-relaxed text-[var(--fg-ash)]">
-                Grimoire rule engine scans manifests and ASTs for fatal
+                <GlossedTerm term="Grimoire" /> rule engine scans manifests and ASTs for fatal
                 obsolescence (Python 2 syntax, deprecated requests library,
                 Webpack 2 configurations) without executing repository code.
               </p>
@@ -567,7 +568,7 @@ export function GateView() {
                 />
               </div>
               <p className="leading-relaxed text-[var(--fg-parchment)]">
-                With an invite code, Skeletons run in isolated sandboxes to
+                With an invite code, <GlossedTerm term="Skeleton">Skeletons</GlossedTerm> run in isolated sandboxes to
                 update dependencies, apply syntax patches, and restore passing
                 build and test suites.
               </p>

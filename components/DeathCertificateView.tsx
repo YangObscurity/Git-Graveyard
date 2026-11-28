@@ -15,6 +15,7 @@ import { StateGlyph } from "./ui/StateGlyph";
 import { StatusPill } from "./ui/StatusPill";
 import { ReceiptViewer } from "./ReceiptViewer";
 import type { SignalChipData } from "./SignalChip";
+import { GlossedTerm } from "@/components/GlossedTerm";
 
 export function formatDeathCertificateTable(cert: DeathCertificate): string {
   const headers = ["Step", "Command", "Status", "Exit Code", "Reason / Notes"];
@@ -259,7 +260,7 @@ export function DeathCertificateView({
                 label="Baseline Record"
               />
               <h3 className="font-serif-ritual text-xl font-bold text-[var(--fg-bone)]">
-                Death Certificate
+                <GlossedTerm term="Death_Certificate">Death Certificate</GlossedTerm>
               </h3>
             </div>
             <p className="text-[var(--fg-ash)] text-xs mt-1">
