@@ -10,6 +10,7 @@ import { routes } from "@/lib/ui/run-routes";
 import { HealthBadge } from "./HealthBadge";
 import { RecentRuns } from "./RecentRuns";
 import { CryptOrnament } from "./ui/CryptOrnament";
+import { Mascot } from "./ui/Mascot";
 import { StatusPill } from "./ui/StatusPill";
 
 /**
@@ -285,9 +286,12 @@ export function GateView() {
             STAGE I · FORENSIC TRIAGE GATE
           </span>
         </div>
-        <h1 className="font-serif-ritual text-3xl md:text-5xl font-bold tracking-tight text-bone">
-          Git-Graveyard
-        </h1>
+        <div className="flex flex-wrap items-center justify-center gap-4">
+          <Mascot role="necromancer" size={64} />
+          <h1 className="font-serif-ritual text-3xl md:text-5xl font-bold tracking-tight text-bone">
+            Git-Graveyard
+          </h1>
+        </div>
         <p className="text-sm text-parchment max-w-xl mx-auto leading-relaxed">
           Resurrection engine for abandoned GitHub repositories.
         </p>
@@ -334,13 +338,12 @@ export function GateView() {
 
       {/* Product Overview Section */}
       <section className="grid grid-cols-1 md:grid-cols-2 gap-5 text-xs text-parchment">
-        <div className="crypt-panel p-5 space-y-2.5 overflow-hidden">
-          <CryptOrnament kind="corner-ticks" className="text-bone" />
+        <div className="crypt-panel p-6 space-y-3 overflow-hidden">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-bone uppercase tracking-wider">
               1. Instant Autopsy
             </h2>
-            <span className="text-[10px] uppercase tracking-wider px-2 py-0.5 rounded bg-recessed border border-white/10 text-ash">
+            <span className="text-[10px] uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-recessed border border-white/15 text-ash">
               Static
             </span>
           </div>
@@ -350,26 +353,32 @@ export function GateView() {
             without executing repository code.
           </p>
         </div>
-        <div className="crypt-panel p-5 space-y-2.5 overflow-hidden">
-          <CryptOrnament kind="corner-ticks" className="text-emerald-400" />
+        <div className="kiro-panel p-6 space-y-3 overflow-hidden">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-bone uppercase tracking-wider">
               2. Live Resurrection
             </h2>
-            <span className="text-[10px] uppercase tracking-wider px-2 py-0.5 rounded bg-emerald-950/40 border border-[var(--necromancy-emerald-border)] text-emerald-300">
+            <span className="text-[10px] uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-[#13141a]/80 border border-white/25 text-bone">
               Sandbox
             </span>
           </div>
-          <p className="leading-relaxed text-ash">
+          <p className="leading-relaxed text-parchment">
             With an invite code, Skeletons run in isolated sandboxes to update
             dependencies, apply syntax patches, and restore passing build and test
             suites.
           </p>
+          <div className="flex flex-wrap items-center gap-3 pt-1">
+            <Mascot role="planner" size={34} />
+            <Mascot role="bonesetter" size={34} />
+            <Mascot role="soul-stitcher" size={34} />
+            <Mascot role="warden" size={34} />
+            <Mascot role="scribe" size={34} />
+          </div>
         </div>
       </section>
 
       {/* Repository Inscription Altar (URL Form Section) */}
-      <section className="crypt-panel-engraved p-5 md:p-7 space-y-6">
+      <section className="crypt-panel-engraved p-6 md:p-8 space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-white/10">
           <div>
             <span className="text-[10px] uppercase tracking-[0.2em] text-emerald-400/90 font-semibold block mb-1">
@@ -498,7 +507,7 @@ export function GateView() {
               type="submit"
               disabled={submitting}
               data-testid="submit-start-run"
-              className="crypt-btn-primary px-5 py-2.5 rounded text-xs"
+              className="crypt-btn-primary px-5 py-2.5 rounded-xl text-xs"
             >
               {submitting ? "Submitting..." : "Start Live Run"}
             </button>
@@ -507,7 +516,7 @@ export function GateView() {
               type="button"
               onClick={handleAutopsy}
               data-testid="submit-diagnose-autopsy"
-              className="crypt-btn-ghost px-5 py-2.5 rounded text-xs"
+              className="crypt-btn-ghost px-5 py-2.5 rounded-xl text-xs"
             >
               Diagnose (Autopsy)
             </button>

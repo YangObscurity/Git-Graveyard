@@ -41,10 +41,14 @@
   --crimson-seal-dim: rgba(244, 63, 94, 0.14);
   --crimson-seal-border: rgba(244, 63, 94, 0.55);
 
-  /* Kiro marker: borders and icons only, never text colour */
+  /* Kiro accents & Kiroween purple tokens (never used as text colour on dark surfaces) */
   --spectral-violet: #a78bfa;
   --spectral-violet-dim: rgba(167, 139, 250, 0.08);
   --spectral-violet-border: rgba(167, 139, 250, 0.6);
+  --kiro-purple: #9046ff;
+  --kiro-purple-hover: #792ee6;
+  --kiro-purple-soft: rgba(144, 70, 255, 0.14);
+  --kiro-on-purple: #ffffff;
 
   /* Candle tokens */
   --candle-flame: #ffb347;
@@ -58,7 +62,7 @@
   --state-idle-fg: var(--fg-ash);
 
   /* Typography Stacks & Scale */
-  --font-ritual: var(--font-ritual-face, "Grenze Gotisch", "UnifrakturMaguntia", Georgia, serif);
+  --font-ritual: var(--font-mono-face, "Atkinson Hyperlegible Mono", ui-monospace, "Cascadia Code", "JetBrains Mono", Consolas, Menlo, monospace);
   --font-body: var(--font-body-face, "Atkinson Hyperlegible Next", "Atkinson Hyperlegible", "Segoe UI", system-ui, sans-serif);
   --font-mono-stack: var(--font-mono-face, "Atkinson Hyperlegible Mono", ui-monospace, "Cascadia Code", "JetBrains Mono", Consolas, Menlo, monospace);
   --font-display-stack: var(--font-ritual);
@@ -80,14 +84,14 @@
   --space-8: 32px;
   --space-12: 48px;
   --space-16: 64px;
-  --radius-tag: 3px;
-  --radius-sheet: 2px;
-  --radius-well: 4px;
-  --radius-slab: 6px;
-  --radius-control: 6px;
+  --radius-tag: 6px;
+  --radius-sheet: 6px;
+  --radius-well: 10px;
+  --radius-slab: 14px;
+  --radius-control: 10px;
 
   /* Elevation & Spectral Glows */
-  --shadow-slab: inset 0 1px 0 rgba(241, 236, 226, 0.05), 0 18px 40px -20px rgba(0, 0, 0, 0.9);
+  --shadow-slab: inset 0 1px 0 rgba(241, 236, 226, 0.06), 0 16px 36px -18px rgba(0, 0, 0, 0.78);
   --shadow-sheet: inset 0 1px 0 rgba(255, 214, 150, 0.07), 0 24px 48px -24px rgba(0, 0, 0, 0.95);
   --glow-emerald: 0 0 28px -6px rgba(16, 185, 129, 0.5);
   --glow-amber: 0 0 26px -6px rgba(245, 158, 11, 0.5);
@@ -119,8 +123,12 @@
   --color-state-risen: var(--state-risen-fg);
   --color-state-wait: var(--state-wait-fg);
   --color-state-fail: var(--state-fail-fg);
+  --color-kiro-purple: var(--kiro-purple);
+  --color-kiro-purple-hover: var(--kiro-purple-hover);
+  --color-kiro-purple-soft: var(--kiro-purple-soft);
+  --color-kiro-on-purple: var(--kiro-on-purple);
   --font-body: var(--font-body-face, "Atkinson Hyperlegible Next", "Atkinson Hyperlegible", "Segoe UI", system-ui, sans-serif);
-  --font-ritual: var(--font-ritual-face, "Grenze Gotisch", "UnifrakturMaguntia", Georgia, serif);
+  --font-ritual: var(--font-mono-face, "Atkinson Hyperlegible Mono", ui-monospace, "Cascadia Code", "JetBrains Mono", Consolas, Menlo, monospace);
   --font-mono: var(--font-mono-face, "Atkinson Hyperlegible Mono", ui-monospace, "Cascadia Code", "JetBrains Mono", Consolas, Menlo, monospace);
   --font-serif-ritual: var(--font-display-stack);
 }
@@ -145,13 +153,15 @@ pre,
   font-family: var(--font-mono-stack);
 }
 
-/* Gothic ritual face applies only to h1 and explicit ritual display classes */
+/* Monospace display face applies to h1 and explicit ritual display classes */
 :is(h2, h3, h4, h5, h6).font-serif-ritual {
   font-family: var(--font-body);
 }
 
+h1,
 h1.font-serif-ritual {
-  font-family: var(--font-ritual);
+  font-family: var(--font-mono-face, var(--font-ritual));
+  font-weight: 700;
 }
 
 * {
@@ -179,21 +189,22 @@ h1.font-serif-ritual {
 
 /* Typography helpers */
 .t-ritual {
-  font-family: var(--font-ritual);
-  font-weight: 600;
+  font-family: var(--font-mono-face, var(--font-ritual));
+  font-weight: 700;
   font-size: var(--text-h1);
   line-height: 1.1;
   color: var(--fg-bone);
-  letter-spacing: 0.005em;
+  letter-spacing: -0.02em;
   margin: 0;
 }
 
 .t-display {
-  font-family: var(--font-ritual);
-  font-weight: 600;
+  font-family: var(--font-mono-face, var(--font-ritual));
+  font-weight: 800;
   font-size: clamp(2.5rem, 5vw, var(--text-display));
   line-height: 1.02;
   color: var(--fg-bone);
+  letter-spacing: -0.02em;
   margin: 0;
 }
 
@@ -288,6 +299,20 @@ h1.font-serif-ritual {
     border: 1px solid var(--border-hairline);
     border-radius: var(--radius-slab);
     box-shadow: var(--shadow-slab);
+    position: relative;
+  }
+
+  .kiro-panel {
+    background:
+      linear-gradient(180deg, var(--kiro-purple-soft), rgba(144, 70, 255, 0.05)),
+      var(--bg-slab);
+    border: 1px solid rgba(144, 70, 255, 0.48);
+    border-radius: var(--radius-slab);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.06),
+      0 16px 36px -20px rgba(144, 70, 255, 0.32),
+      var(--shadow-slab);
+    color: var(--fg-bone);
     position: relative;
   }
 
@@ -393,13 +418,14 @@ h1.font-serif-ritual {
   }
 
   .crypt-btn-primary {
-    background: var(--necromancy-emerald-bright);
-    color: #04150e;
-    border: 1px solid #7ff0c4;
+    background: var(--kiro-purple);
+    color: var(--kiro-on-purple);
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    box-shadow: 0 8px 22px -10px rgba(144, 70, 255, 0.65);
   }
 
   .crypt-btn-primary::after {
-    background: #5fe3ad;
+    background: var(--kiro-purple-hover);
   }
 
   .crypt-btn-ghost {
@@ -619,7 +645,6 @@ h1.font-serif-ritual {
   .crypt-kiro svg {
     width: 14px;
     height: 14px;
-    color: var(--spectral-violet);
     flex: none;
   }
 
@@ -1124,6 +1149,37 @@ h1.font-serif-ritual {
 
   html:not([data-ui-reduced-motion="true"]) .crypt-shimmer {
     animation: cryptShimmer 2.2s linear infinite;
+  }
+
+  @keyframes cryptMascotBob {
+    0%,
+    100% {
+      transform: translateY(0);
+    }
+    50% {
+      transform: translateY(-2.5px);
+    }
+  }
+
+  @keyframes cryptMascotBlink {
+    0%,
+    92%,
+    100% {
+      transform: scaleY(1);
+    }
+    96% {
+      transform: scaleY(0.15);
+    }
+  }
+
+  html:not([data-ui-reduced-motion="true"]) .crypt-mascot-bob {
+    animation: cryptMascotBob calc(var(--dur-ritual) * 4) var(--ease-standard) infinite;
+  }
+
+  html:not([data-ui-reduced-motion="true"]) .crypt-mascot-eye {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: cryptMascotBlink calc(var(--dur-ritual) * 6) var(--ease-standard) infinite;
   }
 }
 
