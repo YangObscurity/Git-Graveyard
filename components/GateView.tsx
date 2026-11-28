@@ -287,7 +287,7 @@ export function GateView() {
           </span>
         </div>
         <div className="flex flex-wrap items-center justify-center gap-4">
-          <Mascot role="necromancer" size={64} />
+          <Mascot role="necromancer" size={104} />
           <h1 className="font-serif-ritual text-3xl md:text-5xl font-bold tracking-tight text-bone">
             Git-Graveyard
           </h1>
@@ -368,11 +368,11 @@ export function GateView() {
             suites.
           </p>
           <div className="flex flex-wrap items-center gap-3 pt-1">
-            <Mascot role="planner" size={34} />
-            <Mascot role="bonesetter" size={34} />
-            <Mascot role="soul-stitcher" size={34} />
-            <Mascot role="warden" size={34} />
-            <Mascot role="scribe" size={34} />
+            <Mascot role="planner" size={60} />
+            <Mascot role="bonesetter" size={60} />
+            <Mascot role="soul-stitcher" size={60} />
+            <Mascot role="warden" size={60} />
+            <Mascot role="scribe" size={60} />
           </div>
         </div>
       </section>

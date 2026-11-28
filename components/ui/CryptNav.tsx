@@ -184,7 +184,7 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
         {/* Left Cluster: Brand Sigil */}
         <Link
           href="/"
-          className="flex items-center gap-2.5 group focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white rounded-lg"
+          className="flex items-center gap-2.5 whitespace-nowrap group focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white rounded-lg"
         >
           <CryptOrnament
             kind="arch-sigil"
@@ -201,7 +201,7 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
         {/* Center Cluster: 5-Stage Ritual Stepper */}
         <nav
           aria-label="Ritual pipeline stages"
-          className="hidden lg:flex items-center gap-1 text-[11px] font-mono"
+          className="hidden lg:flex items-center gap-1 text-[11px] font-mono whitespace-nowrap"
         >
           {PIPELINE_STAGES.map((stage, idx) => {
             const isActive = activeStage === stage.key;
@@ -262,7 +262,7 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
         </nav>
 
         {/* Right Cluster: Utility Links */}
-        <div className="flex items-center gap-2 text-xs font-mono">
+        <div className="flex items-center gap-2 text-xs font-mono whitespace-nowrap">
           <Link
             href={routes.builtWithKiro()}
             data-nav-link="built-with-kiro"

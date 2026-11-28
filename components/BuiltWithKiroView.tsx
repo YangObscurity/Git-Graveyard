@@ -41,7 +41,7 @@ export function BuiltWithKiroView({ bundle }: BuiltWithKiroViewProps) {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-start gap-4">
             <div className="mt-0.5 p-2 rounded-2xl border border-[var(--kiro-purple)]/50 bg-[#13141a]/75">
-              <Mascot role="scribe" size={52} />
+              <Mascot role="scribe" size={80} />
             </div>
             <div>
               <div className="text-[10px] uppercase tracking-[0.2em] text-parchment font-semibold">
