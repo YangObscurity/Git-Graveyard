@@ -15,6 +15,7 @@ import type { AskData } from "@/components/LegionAskCard";
 import type { ReliquaryViewProps } from "@/components/ReliquaryView";
 import type { ReliquaryBeforeAfterTableProps } from "@/components/ReliquaryBeforeAfterTable";
 import type { ReliquaryArtifactDownloadsProps, ReliquaryArtifactItem } from "@/components/ReliquaryArtifactDownloads";
+import type { RunEvent } from "@/lib/ui/run-model";
 
 export type DebugPresetMode =
   | "loading"
@@ -48,6 +49,7 @@ export const SHOWCASE_SECTIONS = [
   { id: "pact", label: "4. Pact Workbench" },
   { id: "legion", label: "5. Legion Tactical" },
   { id: "reliquary", label: "6. Reliquary & Vault" },
+  { id: "replay-stage", label: "7. Replay stage" },
 ] as const;
 
 export type ShowcaseSectionId = (typeof SHOWCASE_SECTIONS)[number]["id"];
@@ -97,7 +99,143 @@ export interface UiShowcaseFixtureBundle {
   reliquaryView: ReliquaryViewProps;
   beforeAfterTable: ReliquaryBeforeAfterTableProps;
   artifactDownloads: ReliquaryArtifactDownloadsProps;
+  replayStageT40Like: RunEvent[];
+  replayStageMultiTask: RunEvent[];
 }
+
+function makeT40LikeReplayEvents(): RunEvent[] {
+  let seq = 0;
+  const ev = (
+    kind: string,
+    data: Record<string, unknown> = {},
+    extra: Partial<RunEvent> = {}
+  ): RunEvent => {
+    seq += 1;
+    return {
+      seq,
+      ts: FIXED_NOW_MS + seq * 2500,
+      kind,
+      actor: "necromancer",
+      data,
+      ...extra,
+    };
+  };
+
+  return [
+    ev("run.phase", { phase: "exhume" }),
+    ev("grimoire.summary", { summary: "Grimoire analysis completed on base tree" }, { actor: "grimoire" }),
+    ev("command.started", { argv: ["npm", "test"], step: "test" }, { actor: "exhumer" }),
+    ev("command.result", { argv: ["npm", "test"], step: "test", exitCode: 1, status: "failed", stderrTail: "ReferenceError: primordials is not defined" }, { actor: "exhumer" }),
+    ev("exhume.certificate", { healthy: false, sha256: SYNTHETIC_SHA_D }, { actor: "exhumer" }),
+    ev("run.phase", { phase: "plan" }),
+    ev("skeleton.raised", { role: "planner", modelId: "claude-opus-5.5" }, { skeletonId: "planner-t40-like", actor: "SkeletonSupervisor" }),
+    ev("pact.drafted", {
+      pactVersion: 1,
+      tasks: [
+        { id: "T1", title: "Force graceful-fs@4 under gulp 3", role: "soul-stitcher" },
+      ],
+      markdown: "- [ ] T1. Force graceful-fs@4 under gulp 3",
+    }, { actor: "planner" }),
+    ev("run.phase", { phase: "pact_review" }),
+    ev("pact.approved", { pactVersion: 1, approvedTaskIds: ["T1"] }, { actor: "owner" }),
+    ev("run.phase", { phase: "legion" }),
+    ev("task.state", { taskId: "T1", state: "ready" }, { actor: "scheduler", taskId: "T1" }),
+    ev("task.state", { taskId: "T1", state: "running" }, { actor: "scheduler", taskId: "T1" }),
+    ev("skeleton.raised", { role: "soul-stitcher", modelId: "claude-opus-5.5" }, { skeletonId: "skel-T1-t40", taskId: "T1", actor: "SkeletonSupervisor" }),
+    ev("approval.requested", { approvalId: "appr-t40-1", argv: ["cat", "package.json"], expiresAt: FIXED_NOW_MS + 600_000 }, { skeletonId: "skel-T1-t40", actor: "mcp_gateway" }),
+    ev("approval.resolved", { approvalId: "appr-t40-1", decision: "approved" }, { skeletonId: "skel-T1-t40", actor: "owner" }),
+    ev("command.started", { argv: ["npm", "test"], cwd: "/workspace/T1" }, { skeletonId: "skel-T1-t40", actor: "soul-stitcher" }),
+    ev("command.result", { argv: ["npm", "test"], exitCode: 0, status: "passed" }, { skeletonId: "skel-T1-t40", actor: "soul-stitcher" }),
+    ev("task.state", { taskId: "T1", state: "in_review" }, { actor: "scheduler", taskId: "T1" }),
+    ev("gate.result", { ok: true, taskId: "T1" }, { actor: "gate", taskId: "T1" }),
+    ev("verdict", { taskId: "T1", verdict: "approve", candidateSha256: SYNTHETIC_SHA_A }, { actor: "warden", taskId: "T1" }),
+    ev("task.state", { taskId: "T1", state: "merged" }, { actor: "scheduler", taskId: "T1" }),
+    ev("task.merged", { taskId: "T1", mergeResult: { ok: true, branch: "graveyard/debug-t40" } }, { actor: "dispatcher", taskId: "T1" }),
+    ev("run.phase", { phase: "final_check" }),
+    ev("final_check.result", { passed: true }, { actor: "necromancer" }),
+    ev("run.phase", { phase: "report" }),
+    ev("run.phase", { phase: "done" }),
+    ev("run.done", { outcome: "resurrected" }),
+  ];
+}
+
+function makeMultiTaskReplayEvents(): RunEvent[] {
+  let seq = 0;
+  const ev = (
+    kind: string,
+    data: Record<string, unknown> = {},
+    extra: Partial<RunEvent> = {}
+  ): RunEvent => {
+    seq += 1;
+    return {
+      seq,
+      ts: FIXED_NOW_MS + seq * 2200,
+      kind,
+      actor: "necromancer",
+      data,
+      ...extra,
+    };
+  };
+
+  return [
+    ev("run.phase", { phase: "exhume" }),
+    ev("run.phase", { phase: "plan" }),
+    ev("skeleton.raised", { role: "planner", modelId: "claude-opus-5.5" }, { skeletonId: "skel-planner-01", actor: "SkeletonSupervisor" }),
+    ev("skeleton.raised", { role: "exhumer", modelId: "claude-haiku-4" }, { skeletonId: "skel-exhumer-01", actor: "SkeletonSupervisor" }),
+    ev("skeleton.state", { state: "idle" }, { skeletonId: "skel-exhumer-01", actor: "exhumer" }),
+    ev("pact.drafted", {
+      pactVersion: 2,
+      tasks: [
+        { id: "T1", title: "Restore lockfile and pin Node 20", role: "bonesetter" },
+        { id: "T2", title: "Replace Buffer constructor in parser", role: "soul-stitcher" },
+        { id: "T3", title: "Migrate legacy gulp build script", role: "bonesetter" },
+      ],
+    }, { actor: "planner" }),
+    ev("pact.approved", { pactVersion: 2, approvedTaskIds: ["T1", "T2", "T3"] }, { actor: "owner" }),
+    ev("run.phase", { phase: "legion" }),
+
+    // T1: runs, passes gate & warden, merges
+    ev("task.state", { taskId: "T1", state: "running" }, { actor: "scheduler", taskId: "T1" }),
+    ev("skeleton.raised", { role: "bonesetter", modelId: "claude-opus-5.5" }, { skeletonId: "skel-T1-01", taskId: "T1", actor: "SkeletonSupervisor" }),
+    ev("message.sent", { from: "skel-T1-01", to: "necromancer", cc: "warden", text: "Lockfile regenerated with Node 20 overrides." }, { skeletonId: "skel-T1-01", actor: "bonesetter" }),
+    ev("gate.result", { ok: true, taskId: "T1" }, { actor: "gate", taskId: "T1" }),
+    ev("verdict", { taskId: "T1", verdict: "approve" }, { actor: "warden", taskId: "T1" }),
+    ev("task.merged", { taskId: "T1", mergeResult: { branch: "graveyard/debug-multi" } }, { actor: "dispatcher", taskId: "T1" }),
+
+    // T2: active with cc messages + pending approval
+    ev("task.state", { taskId: "T2", state: "running" }, { actor: "scheduler", taskId: "T2" }),
+    ev("skeleton.raised", { role: "soul-stitcher", modelId: "claude-sonnet-4.5" }, { skeletonId: "skel-T2-02", taskId: "T2", actor: "SkeletonSupervisor" }),
+    ev("message.sent", { from: "necromancer", to: "skel-T2-02", cc: ["warden", "skel-planner-01"], text: "Verify Buffer.from behavior across parser tests." }, { actor: "necromancer" }),
+    ev("message.sent", { from: "skel-T2-02", to: "warden", cc: "necromancer", text: "Prepared parser patch; requesting test command approval." }, { skeletonId: "skel-T2-02", actor: "soul-stitcher" }),
+    ev("approval.requested", {
+      approvalId: "appr-multi-01",
+      argv: ["npm", "test", "--", "--runInBand"],
+      cwd: "/workspace/T2",
+      expiresAt: FIXED_NOW_MS + 900_000,
+    }, { skeletonId: "skel-T2-02", actor: "mcp_gateway" }),
+
+    // T3: rejected by warden
+    ev("task.state", { taskId: "T3", state: "running" }, { actor: "scheduler", taskId: "T3" }),
+    ev("skeleton.raised", { role: "bonesetter" }, { skeletonId: "skel-T3-03", taskId: "T3", actor: "SkeletonSupervisor" }),
+    ev("verdict", { taskId: "T3", verdict: "reject", reasons: ["Removed test assertions"] }, { actor: "warden", taskId: "T3" }),
+    ev("task.state", { taskId: "T3", state: "rejected", reason: "Warden rejected candidate diff" }, { actor: "scheduler", taskId: "T3" }),
+
+    // Staff open ask & stalled skeleton
+    ev("ask.raised", {
+      askId: "ask-multi-01",
+      question: "Keep the legacy gulpfile task or replace it with an npm script?",
+    }, { skeletonId: "skel-planner-01", actor: "planner" }),
+    ev("skeleton.raised", { role: "scribe" }, { skeletonId: "skel-scribe-01", actor: "SkeletonSupervisor" }),
+    ev("skeleton.stalled", { role: "scribe", reason: "No tool output for 180s" }, { skeletonId: "skel-scribe-01", actor: "SkeletonSupervisor" }),
+
+    // Active working skeleton on T2 helper
+    ev("skeleton.raised", { role: "bonesetter", modelId: "claude-sonnet-4.5" }, { skeletonId: "skel-T2-helper", taskId: "T2", actor: "SkeletonSupervisor" }),
+    ev("skeleton.tool_call", { tool: "read_file", path: "src/parser.ts" }, { skeletonId: "skel-T2-helper", actor: "bonesetter" }),
+  ];
+}
+
+export const REPLAY_STAGE_T40_LIKE_EVENTS: RunEvent[] = makeT40LikeReplayEvents();
+export const REPLAY_STAGE_MULTI_TASK_EVENTS: RunEvent[] = makeMultiTaskReplayEvents();
 
 function makeBasePactTasks(withCycle: boolean): PactTask[] {
   return [
@@ -686,5 +824,7 @@ export function getUiFixturesForPreset(
         preset === "empty" || preset === "loading" ? [] : REALISTIC_ARTIFACTS,
       noTasksMerged: preset === "failed",
     },
+    replayStageT40Like: REPLAY_STAGE_T40_LIKE_EVENTS,
+    replayStageMultiTask: REPLAY_STAGE_MULTI_TASK_EVENTS,
   };
 }
