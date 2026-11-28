@@ -243,7 +243,7 @@ export function LegionSkeletonCard({
     stateIcon = isAuditing ? "[AUDIT]" : "[RUN]";
     stateTone = "emerald";
     cardAuraClass =
-      "border-[var(--necromancy-emerald-border)] border-t-[var(--necromancy-emerald)] shadow-[var(--shadow-slab),var(--glow-emerald)]";
+      "border-[var(--spectral-violet-border)] border-t-[var(--kiro-purple)] shadow-[var(--shadow-slab),0_0_24px_-8px_rgba(144,70,255,0.45)]";
   } else if (isAwaitingApproval || state === "queued") {
     stateIcon = isAwaitingApproval ? "[WAIT]" : "[QUEUE]";
     stateTone = "amber";
@@ -258,7 +258,7 @@ export function LegionSkeletonCard({
     stateIcon = "[DONE]";
     stateTone = "emerald";
     cardAuraClass =
-      "border-[var(--necromancy-emerald-border)] border-t-[var(--necromancy-emerald-bright)]";
+      "border-[var(--state-risen-border)] border-t-[var(--state-risen)]";
   } else if (isLaidToRest) {
     stateIcon = "[REST]";
     stateTone = "crimson";
@@ -605,7 +605,7 @@ export function LegionSkeletonCard({
           Current Tool Call
         </span>
         {skeleton.currentToolCall ? (
-          <div className="crypt-well rounded-xl border-[var(--necromancy-emerald-border)] p-3 text-xs text-[var(--state-wait-fg)] flex items-center justify-between gap-2">
+          <div className="crypt-well rounded-xl border-[var(--spectral-violet-border)] p-3 text-xs text-[var(--state-wait-fg)] flex items-center justify-between gap-2">
             <span className="font-mono font-semibold truncate">
               Tool: {skeleton.currentToolCall.tool}
             </span>

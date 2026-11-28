@@ -17,7 +17,7 @@ import type {
 import { PactBudgetSettings } from "./PactBudgetSettings";
 import { PactChannel, type PactChannelMessage } from "./PactChannel";
 import { PactDiff } from "./PactDiff";
-import { CryptOrnament } from "./ui/CryptOrnament";
+import { SealBadge } from "./ui/SealBadge";
 import { StatusPill } from "./ui/StatusPill";
 import { StateGlyph, type StateFamily, type StateGlyphVariant } from "./ui/StateGlyph";
 import { Mascot, type MascotRole } from "./ui/Mascot";
@@ -1021,10 +1021,7 @@ export function PactEditor({
         className="crypt-panel p-8 font-mono text-xs text-ash space-y-4 text-center"
       >
         <div className="crypt-well bg-neutral-950/70 px-4 py-3 inline-flex items-center gap-2.5 text-ash mx-auto">
-          <span
-            aria-hidden="true"
-            className="w-2 h-2 rounded-full bg-emerald-400 crypt-pulse-emerald"
-          />
+          <Mascot role="planner" size={24} state="working" />
           <p>Checking the crypt...</p>
         </div>
       </div>
@@ -1259,7 +1256,7 @@ export function PactEditor({
       {(phase === "legion" || phase === "final_check" || phase === "report") && (
         <div
           data-testid="pact-moved-on-notice"
-          className="crypt-panel p-4 border-l-2 border-l-emerald-400 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-parchment"
+          className="crypt-panel p-4 border-l-2 border-l-[var(--state-risen)] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-parchment"
         >
           <p>
             This Pact is approved and the Legion is carrying it out. It is shown
@@ -1380,7 +1377,7 @@ export function PactEditor({
           data-testid="pact-cycle-error"
           className="crypt-panel border-l-2 border-l-rose-500 bg-rose-950/30 border-rose-500/40 p-4 text-[var(--state-fail-fg)] flex items-start gap-3"
         >
-          <CryptOrnament kind="wax-seal" className="w-5 h-5 text-rose-400 mt-0.5" />
+          <StateGlyph family="fail" variant="seal-broken" className="w-5 h-5 mt-0.5" />
           <div className="space-y-1">
             <h4 className="font-bold uppercase tracking-wide text-xs text-[var(--state-fail-fg)]">
               Cycle Error
@@ -1581,7 +1578,7 @@ export function PactEditor({
             value={markdown}
             onChange={(e) => setMarkdown(e.target.value)}
             disabled={mutationsLocked || isSavingEdit}
-            className="crypt-well w-full p-3 font-mono text-xs text-bone focus:outline-none focus:border-emerald-400/60 disabled:opacity-50"
+            className="crypt-well w-full p-3 font-mono text-xs text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] disabled:opacity-50"
           />
           <div className="flex gap-2">
             <button
@@ -1677,7 +1674,7 @@ export function PactEditor({
             {newTaskOpen && (
               <div
                 data-testid="pact-new-task-form"
-                className="crypt-panel p-4 border-emerald-500/30 space-y-3"
+                className="crypt-panel p-4 border-[var(--spectral-violet-border)] space-y-3"
               >
                 <h4 className="font-bold text-bone text-xs uppercase tracking-wide">
                   Add New Task
@@ -1692,7 +1689,7 @@ export function PactEditor({
                       onChange={(e) =>
                         setNewTaskForm({ ...newTaskForm, id: e.target.value })
                       }
-                      className="crypt-well w-full px-2.5 py-1.5 text-bone focus:outline-none focus:border-emerald-400/60"
+                      className="crypt-well w-full px-2.5 py-1.5 text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                     />
                   </div>
                   <div>
@@ -1704,7 +1701,7 @@ export function PactEditor({
                       onChange={(e) =>
                         setNewTaskForm({ ...newTaskForm, title: e.target.value })
                       }
-                      className="crypt-well w-full px-2.5 py-1.5 text-bone focus:outline-none focus:border-emerald-400/60"
+                      className="crypt-well w-full px-2.5 py-1.5 text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                     />
                   </div>
                   <div>
@@ -1718,7 +1715,7 @@ export function PactEditor({
                           role: e.target.value as PactRole,
                         })
                       }
-                      className="crypt-well w-full px-2.5 py-1.5 text-bone focus:outline-none focus:border-emerald-400/60"
+                      className="crypt-well w-full px-2.5 py-1.5 text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                     >
                       <option value="bonesetter">bonesetter</option>
                       <option value="soul-stitcher">soul-stitcher</option>
@@ -1739,7 +1736,7 @@ export function PactEditor({
                         })
                       }
                       placeholder="T1, T2"
-                      className="crypt-well w-full px-2.5 py-1.5 text-bone focus:outline-none focus:border-emerald-400/60"
+                      className="crypt-well w-full px-2.5 py-1.5 text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                     />
                   </div>
                   <div>
@@ -1754,7 +1751,7 @@ export function PactEditor({
                         setNewTaskForm({ ...newTaskForm, files: e.target.value })
                       }
                       placeholder="package.json, src/index.js"
-                      className="crypt-well w-full px-2.5 py-1.5 text-bone focus:outline-none focus:border-emerald-400/60"
+                      className="crypt-well w-full px-2.5 py-1.5 text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                     />
                   </div>
                   <div>
@@ -1771,7 +1768,7 @@ export function PactEditor({
                           acceptanceCommand: e.target.value,
                         })
                       }
-                      className="crypt-well w-full px-2.5 py-1.5 text-bone focus:outline-none focus:border-emerald-400/60"
+                      className="crypt-well w-full px-2.5 py-1.5 text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                     />
                   </div>
                 </div>
@@ -1824,7 +1821,7 @@ export function PactEditor({
                           ? "border-l-2 border-l-amber-400/70"
                           : isDisabled
                           ? "border-l-2 border-l-neutral-700 opacity-55"
-                          : "border-l-2 border-l-emerald-500/50"
+                          : "border-l-2 border-l-[var(--kiro-purple)]/70"
                       }`}
                     >
                       <div className="flex items-start justify-between gap-3">
@@ -1838,7 +1835,7 @@ export function PactEditor({
                               disabled={lockInfo.locked || mutationsLocked}
                               onChange={() => handleToggleTask(task.id)}
                               aria-label={`Include task ${task.id}: ${task.title}`}
-                              className="rounded border-white/20 bg-recessed text-emerald-400"
+                              className="rounded border-white/20 bg-recessed accent-[var(--kiro-purple)]"
                             />
                             <span className="font-bold text-bone text-sm">
                               {task.id}: {task.title}
@@ -1955,7 +1952,7 @@ export function PactEditor({
                                 type="text"
                                 defaultValue={task.title}
                                 id={`edit-title-${task.id}`}
-                                className="crypt-well w-full px-2.5 py-1.5 text-bone focus:outline-none focus:border-emerald-400/60"
+                                className="crypt-well w-full px-2.5 py-1.5 text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                               />
                             </div>
                             <div>
@@ -1965,7 +1962,7 @@ export function PactEditor({
                               <select
                                 defaultValue={task.role}
                                 id={`edit-role-${task.id}`}
-                                className="crypt-well w-full px-2.5 py-1.5 text-bone focus:outline-none focus:border-emerald-400/60"
+                                className="crypt-well w-full px-2.5 py-1.5 text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                               >
                                 <option value="bonesetter">bonesetter</option>
                                 <option value="soul-stitcher">soul-stitcher</option>
@@ -1979,7 +1976,7 @@ export function PactEditor({
                                 type="text"
                                 defaultValue={deps.join(", ")}
                                 id={`edit-deps-${task.id}`}
-                                className="crypt-well w-full px-2.5 py-1.5 text-bone focus:outline-none focus:border-emerald-400/60"
+                                className="crypt-well w-full px-2.5 py-1.5 text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                               />
                             </div>
                             <div>
@@ -1990,7 +1987,7 @@ export function PactEditor({
                                 type="text"
                                 defaultValue={files.join(", ")}
                                 id={`edit-files-${task.id}`}
-                                className="crypt-well w-full px-2.5 py-1.5 text-bone focus:outline-none focus:border-emerald-400/60"
+                                className="crypt-well w-full px-2.5 py-1.5 text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                               />
                             </div>
                             <div className="sm:col-span-2">
@@ -2001,7 +1998,7 @@ export function PactEditor({
                                 type="text"
                                 defaultValue={task.acceptanceCommand}
                                 id={`edit-accept-${task.id}`}
-                                className="crypt-well w-full px-2.5 py-1.5 text-bone focus:outline-none focus:border-emerald-400/60"
+                                className="crypt-well w-full px-2.5 py-1.5 text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                               />
                             </div>
                           </div>
@@ -2174,7 +2171,7 @@ export function PactEditor({
               disabled={isApproving || isRevising || isSavingEdit || isReadOnlyPhase}
               className="crypt-btn-primary approve-btn w-full rounded uppercase tracking-wider"
             >
-              <CryptOrnament kind="wax-seal" className="w-5 h-5" />
+              <SealBadge variant="check" size={18} />
               <span>
                 {isApproving
                   ? "Approving..."
@@ -2223,7 +2220,7 @@ export function PactEditor({
           onChange={(e) => setRevisionFeedback(e.target.value)}
           placeholder="e.g. Please add an acceptance check for python 3 syntax in tests."
           disabled={mutationsLocked}
-          className="crypt-well w-full p-2.5 font-mono text-xs text-bone focus:outline-none focus:border-emerald-400/60 disabled:opacity-50"
+          className="crypt-well w-full p-2.5 font-mono text-xs text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] disabled:opacity-50"
         />
         <button
           type="button"

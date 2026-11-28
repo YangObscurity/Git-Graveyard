@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { CryptOrnament } from "@/components/ui/CryptOrnament";
+import { Mascot } from "@/components/ui/Mascot";
 import { StateGlyph } from "@/components/ui/StateGlyph";
 import { StatusPill } from "@/components/ui/StatusPill";
 import { KillSwitchModal, type KillSwitchModalLevel } from "@/components/KillSwitchModal";
@@ -397,11 +397,11 @@ export function AdminDashboard({
         className="crypt-panel-engraved rounded-2xl p-6 md:p-8 font-mono space-y-5 max-w-xl mx-auto"
       >
         <div className="flex items-center gap-3.5">
-          <div className="p-2.5 rounded-xl border border-[var(--necromancy-emerald-border)] bg-emerald-950/40 text-[var(--necromancy-emerald-bright)]">
-            <CryptOrnament kind="arch-sigil" className="w-6 h-6" />
+          <div className="p-1.5 rounded-2xl border border-[var(--spectral-violet-border)] bg-[var(--kiro-purple-soft)]">
+            <Mascot role="necromancer" size={36} />
           </div>
           <div>
-            <div className="text-xs uppercase tracking-[0.2em] text-[var(--state-risen-fg)] font-semibold">
+            <div className="text-xs uppercase tracking-[0.2em] text-[var(--fg-ash)] font-semibold">
               ADMIN
             </div>
             <h1 className="font-serif-ritual text-2xl md:text-3xl font-bold text-bone">Admin sign-in</h1>
@@ -479,11 +479,11 @@ export function AdminDashboard({
     >
       <header className="crypt-panel-engraved rounded-2xl p-6 md:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-start gap-4">
-          <div className="mt-0.5 p-2.5 rounded-xl border border-[var(--necromancy-emerald-border)] bg-emerald-950/40 text-[var(--necromancy-emerald-bright)]">
-            <CryptOrnament kind="arch-sigil" className="w-6 h-6" />
+          <div className="mt-0.5 p-1.5 rounded-2xl border border-[var(--spectral-violet-border)] bg-[var(--kiro-purple-soft)]">
+            <Mascot role="necromancer" size={36} />
           </div>
           <div>
-            <div className="text-xs uppercase tracking-[0.2em] text-[var(--state-risen-fg)] font-semibold">
+            <div className="text-xs uppercase tracking-[0.2em] text-[var(--fg-ash)] font-semibold">
               ADMIN
             </div>
             <h1 className="font-serif-ritual text-2xl md:text-3xl font-bold text-bone">Admin dashboard</h1>

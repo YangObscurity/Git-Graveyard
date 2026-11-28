@@ -82,7 +82,7 @@ export function TaskTable({ tasks, selectedTaskId, onSelectTask }: TaskTableProp
                 data-testid={`task-table-row-${t.taskId}`}
                 data-task-id={t.taskId}
                 aria-selected={selected}
-                className={selected ? "bg-[var(--necromancy-emerald-dim)]" : ""}
+                className={selected ? "bg-[var(--kiro-purple-soft)]" : ""}
               >
                 <td>
                   <button

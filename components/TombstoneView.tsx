@@ -15,7 +15,7 @@ import { formatGithubResetTime } from "./GateView";
 import { SignalRuleGroups } from "./SignalRuleGroups";
 import { ReceiptViewer } from "./ReceiptViewer";
 import { ExhumeView } from "./ExhumeView";
-import { CryptOrnament } from "./ui/CryptOrnament";
+import { Mascot } from "./ui/Mascot";
 import { StateGlyph } from "./ui/StateGlyph";
 import { StatusPill } from "./ui/StatusPill";
 import { GlossedTerm } from "@/components/GlossedTerm";
@@ -199,7 +199,7 @@ export function TombstoneView({
         className="crypt-headstone has-fog overflow-hidden font-mono space-y-4"
       >
         <div className="crypt-fog" aria-hidden="true" />
-        <CryptOrnament kind="candle" size="hero" flicker />
+        <Mascot role="exhumer" size={56} state="working" className="mx-auto" />
         <h1 className="t-display text-2xl sm:text-3xl md:text-4xl font-bold text-[var(--fg-bone)] break-words">
           {owner}/{repo}
         </h1>
@@ -345,14 +345,6 @@ export function TombstoneView({
       <header className="crypt-headstone has-fog overflow-hidden space-y-5">
         <div className="crypt-fog" aria-hidden="true" />
         <div className="flex flex-col items-center text-center space-y-3 pb-4 border-b border-[var(--border-hairline)]">
-          <CryptOrnament
-            kind="tomb-arch"
-            className={`w-28 h-9 ${
-              isAlive
-                ? "text-[var(--state-risen-fg)]"
-                : "text-[var(--state-fail-fg)]"
-            }`}
-          />
           {/* Requirement 1.8: Repository name from GitHub API full_name */}
           <h1
             data-testid="repo-full-name"

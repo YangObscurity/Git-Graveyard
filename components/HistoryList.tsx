@@ -278,7 +278,7 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
         data-ui-state="loading"
         className="crypt-panel rounded-2xl p-6 text-ash text-sm font-mono flex items-center gap-3"
       >
-        <span className="w-2 h-2 rounded-full bg-emerald-400 crypt-pulse-emerald" aria-hidden="true" />
+        <span className="w-2 h-2 rounded-full bg-[var(--kiro-purple)] crypt-pulse" aria-hidden="true" />
         <span>Loading recorded runs...</span>
       </div>
     );
@@ -339,7 +339,7 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
     >
       {/* Vault Filter & Search Bar */}
       <div className="crypt-panel rounded-2xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div className="crypt-well rounded-xl flex items-center gap-2 px-3.5 py-2 flex-1 max-w-md focus-within:border-[var(--necromancy-emerald-border)]">
+        <div className="crypt-well rounded-xl flex items-center gap-2 px-3.5 py-2 flex-1 max-w-md focus-within:border-[var(--kiro-purple)]">
           <span className="text-xs text-dust select-none">vault://</span>
           <input
             type="search"
@@ -362,7 +362,7 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
                 onClick={() => setOutcomeFilter(btn.key)}
                 className={`px-3 py-1.5 rounded-xl text-xs border transition-colors cursor-pointer ${
                   active
-                    ? "bg-emerald-950/60 border-[var(--necromancy-emerald-border)] text-[var(--state-risen-fg)] font-semibold"
+                    ? "bg-[var(--kiro-purple-soft)] border-[var(--kiro-purple)] text-[var(--fg-bone)] font-semibold"
                     : "bg-[var(--bg-recessed)] border-[var(--border-hairline)] text-ash hover:text-bone hover:border-[var(--border-engraved)]"
                 }`}
               >
@@ -410,7 +410,7 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
                 data-testid={`history-run-${run.runId}`}
                 data-ui-element="history-list-row"
                 data-ui-state={isRemoved ? "hidden" : "populated"}
-                className="crypt-panel rounded-2xl p-5 sm:p-6 hover:border-[var(--necromancy-emerald-border)] hover:bg-[var(--bg-slab-hover)] transition-all flex flex-col lg:flex-row lg:items-center justify-between gap-5"
+                className="crypt-panel rounded-2xl p-5 sm:p-6 hover:border-[var(--spectral-violet-border)] hover:bg-[var(--bg-slab-hover)] transition-all flex flex-col lg:flex-row lg:items-center justify-between gap-5"
               >
                 <div className="flex items-start gap-4 min-w-0">
                   <div className="crypt-well rounded-xl p-2.5 shrink-0 hidden sm:flex items-center justify-center">

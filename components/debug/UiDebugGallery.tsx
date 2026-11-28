@@ -11,7 +11,12 @@ import {
   type DebugViewportMode,
   type ShowcaseSectionId,
 } from "@/lib/debug/ui-fixtures";
-import { CryptOrnament } from "@/components/ui/CryptOrnament";
+import {
+  Mascot,
+  MASCOT_ROLES,
+  type MascotState,
+} from "@/components/ui/Mascot";
+import { SealBadge } from "@/components/ui/SealBadge";
 import { StatusPill } from "@/components/ui/StatusPill";
 import { HealthBadge } from "@/components/HealthBadge";
 import { SignalChip, type SignalChipData } from "@/components/SignalChip";
@@ -43,8 +48,8 @@ export interface UiDebugGalleryProps {
 
 const VIEWPORT_CONTAINER_CLASS: Record<DebugViewportMode, string> = {
   full: "w-full max-w-none",
-  tablet: "w-full max-w-[768px] mx-auto border border-emerald-500/25 rounded-lg p-3 bg-abyss/60",
-  mobile: "w-full max-w-[375px] mx-auto border border-amber-500/30 rounded-lg p-2.5 bg-abyss/60",
+  tablet: "w-full max-w-[768px] mx-auto border border-[var(--kiro-purple)]/40 rounded-xl p-3 bg-abyss/60",
+  mobile: "w-full max-w-[375px] mx-auto border border-amber-500/30 rounded-xl p-2.5 bg-abyss/60",
 };
 
 const VIEWPORT_LABEL: Record<DebugViewportMode, string> = {
@@ -65,7 +70,7 @@ function mapElementSlugToSection(slug?: string): ShowcaseSectionId | "all" {
   if (!slug) return "all";
   const s = slug.toLowerCase();
   if (s === "all") return "all";
-  if (s.includes("token") || s.includes("ornament")) return "tokens";
+  if (s.includes("token") || s.includes("mascot") || s.includes("seal")) return "tokens";
   if (s.includes("health") || s.includes("status") || s.includes("signal") || s.includes("command") || s === "badges") {
     return "badges";
   }
@@ -180,20 +185,20 @@ export function UiDebugGallery({
       <header className="crypt-panel-engraved p-5 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-start gap-3">
-            <div className="p-2 rounded border border-[var(--necromancy-emerald-border)] bg-emerald-950/40 text-emerald-400">
-              <CryptOrnament kind="arch-sigil" className="w-6 h-6" />
+            <div className="p-1.5 rounded-2xl border border-[var(--spectral-violet-border)] bg-[var(--kiro-purple-soft)]">
+              <Mascot role="necromancer" size={36} />
             </div>
             <div>
-              <div className="text-[10px] uppercase tracking-[0.2em] text-emerald-400 font-semibold">
+              <div className="text-[10px] uppercase tracking-[0.2em] text-ash font-semibold">
                 SYNTHETIC ZERO-NETWORK SHOWCASE LAB
               </div>
               <h1 className="font-serif-ritual text-2xl md:text-3xl font-bold text-bone">
-                Cryptic Gothic Terminal · UI &amp; State Matrix
+                UI Lab · tokens and component states
               </h1>
               <p className="text-xs text-ash mt-1">
-                Inspect design tokens, ornaments, and component states offline with deterministic fixtures.
+                Kiroween purple brand surfaces, semantic state tokens, rounded skeleton mascots, and SealBadge inspected offline with deterministic fixtures.
                 {focusedElementSlug ? (
-                  <span className="ml-2 text-emerald-300">
+                  <span className="ml-2 text-bone">
                     Deep-link target: <code>{focusedElementSlug}</code>
                   </span>
                 ) : null}
@@ -290,7 +295,7 @@ export function UiDebugGallery({
                     onClick={() => handleSelectPreset(mode)}
                     className={`px-2.5 py-1 rounded text-xs border transition-colors cursor-pointer ${
                       isActive
-                        ? "bg-emerald-950/60 border-[var(--necromancy-emerald-border)] text-emerald-300 font-semibold"
+                        ? "bg-[var(--kiro-purple-soft)] border-[var(--kiro-purple)] text-bone font-semibold"
                         : "bg-neutral-900/80 border-white/10 text-ash hover:text-bone hover:border-white/25"
                     }`}
                   >
@@ -345,7 +350,7 @@ export function UiDebugGallery({
                 }}
                 className={`px-2 py-1 rounded text-[11px] border cursor-pointer ${
                   activeSection === "all"
-                    ? "bg-emerald-950/60 border-[var(--necromancy-emerald-border)] text-emerald-300 font-semibold"
+                    ? "bg-[var(--kiro-purple-soft)] border-[var(--kiro-purple)] text-bone font-semibold"
                     : "bg-neutral-900/80 border-white/10 text-ash hover:text-bone"
                 }`}
               >
@@ -361,7 +366,7 @@ export function UiDebugGallery({
                   }}
                   className={`px-2 py-1 rounded text-[11px] border cursor-pointer ${
                     activeSection === sec.id
-                      ? "bg-emerald-950/60 border-[var(--necromancy-emerald-border)] text-emerald-300 font-semibold"
+                      ? "bg-[var(--kiro-purple-soft)] border-[var(--kiro-purple)] text-bone font-semibold"
                       : "bg-neutral-900/80 border-white/10 text-ash hover:text-bone"
                   }`}
                 >
@@ -411,7 +416,7 @@ export function UiDebugGallery({
       {/* Responsive Preview Frame */}
       <div className={VIEWPORT_CONTAINER_CLASS[viewport]}>
         <div className="space-y-8">
-          {/* SECTION 1: Tokens & Ornaments */}
+          {/* SECTION 1: Tokens, Mascots & Seals */}
           {showSection("tokens") && (
             <section
               data-testid="ui-debug-section-tokens"
@@ -419,10 +424,10 @@ export function UiDebugGallery({
             >
               <div className="border-b border-white/10 pb-3">
                 <h2 className="text-sm font-bold text-bone uppercase tracking-wider">
-                  1. Tokens, Surfaces &amp; Ornaments
+                  1. Tokens, Surfaces, Mascots &amp; Seals
                 </h2>
                 <p className="text-xs text-ash mt-0.5">
-                  Obsidian basalt swatches, inline SVG gothic sigils, and ritual button classes.
+                  Kiroween purple brand surfaces, semantic state colours, rounded skeleton mascots across four states, SealBadge, and button styles.
                 </p>
               </div>
 
@@ -436,33 +441,61 @@ export function UiDebugGallery({
                     <div className="text-[11px] font-semibold text-bone truncate">
                       {swatch.name}
                     </div>
-                    <div className="text-[10px] text-dust flex justify-between">
+                    <div className="text-[10px] text-dust flex justify-between gap-2">
                       <span>{swatch.hex}</span>
-                      <span>{swatch.role}</span>
+                      <span className="truncate">{swatch.role}</span>
                     </div>
                   </div>
                 ))}
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-                {(
-                  [
-                    "arch-sigil",
-                    "tomb-arch",
-                    "wax-seal",
-                    "skeleton-skull",
-                    "divider",
-                    "corner-ticks",
-                  ] as const
-                ).map((kind) => (
-                  <div
-                    key={kind}
-                    className="crypt-well relative p-4 flex flex-col items-center justify-center gap-2 min-h-24 text-emerald-400"
-                  >
-                    <CryptOrnament kind={kind} />
-                    <span className="text-[10px] text-ash uppercase">{kind}</span>
-                  </div>
-                ))}
+              <div className="space-y-2.5">
+                <div className="text-[11px] uppercase tracking-wider text-dust">
+                  Mascot States &amp; SealBadge
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                  {(["idle", "working", "done", "failed"] as const satisfies readonly MascotState[]).map(
+                    (state) => (
+                      <div
+                        key={state}
+                        className="crypt-well p-4 flex flex-col items-center justify-center gap-2 min-h-24"
+                      >
+                        <Mascot role="necromancer" size={44} state={state} />
+                        <span className="text-[10px] text-ash uppercase">{state}</span>
+                      </div>
+                    )
+                  )}
+                  {(["check", "shield"] as const).map((variant) => (
+                    <div
+                      key={variant}
+                      className="crypt-well p-4 flex flex-col items-center justify-center gap-2 min-h-24"
+                    >
+                      <SealBadge variant={variant} size={40} />
+                      <span className="text-[10px] text-ash uppercase">
+                        SealBadge ({variant})
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                <div className="text-[11px] uppercase tracking-wider text-dust">
+                  Skeleton Mascot Roles
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
+                  {MASCOT_ROLES.map((role) => (
+                    <div
+                      key={role}
+                      className="crypt-well p-3 flex flex-col items-center justify-center gap-2"
+                    >
+                      <Mascot role={role} size={40} state="idle" />
+                      <span className="text-[10px] text-ash uppercase truncate max-w-full">
+                        {role}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-3 pt-1">

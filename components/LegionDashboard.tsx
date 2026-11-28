@@ -31,7 +31,7 @@ import { LegionNecromancerChannel } from "./LegionNecromancerChannel";
 import { LegionRunControls } from "./LegionRunControls";
 import { TaskGraph, type TaskNode } from "./TaskGraph";
 import { TaskTable } from "./TaskTable";
-import { CryptOrnament } from "./ui/CryptOrnament";
+import { SealBadge } from "./ui/SealBadge";
 import { StateGlyph } from "./ui/StateGlyph";
 import { StatusPill } from "./ui/StatusPill";
 
@@ -358,11 +358,6 @@ export function LegionDashboard({
         className="crypt-panel-engraved rounded-2xl p-6 sm:p-8 border-l-4 border-l-[var(--crimson-seal)] space-y-5"
       >
         <div className="flex items-start gap-4">
-          <CryptOrnament
-            kind="wax-seal"
-            sealed={false}
-            className="w-9 h-9 text-[var(--crimson-seal)] shrink-0 mt-0.5"
-          />
           <div className="space-y-2">
             <StatusPill
               tone="crimson"
@@ -394,7 +389,7 @@ export function LegionDashboard({
   const doneAccent =
     outcome.tone === "emerald"
       ? {
-          border: "border-[var(--necromancy-emerald-border)]",
+          border: "border-[var(--state-risen-border)]",
           seal: "text-[var(--state-risen-fg)]",
         }
       : outcome.tone === "amber"
@@ -600,10 +595,10 @@ export function LegionDashboard({
         >
           <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
             <div className="flex items-start gap-3.5">
-              <CryptOrnament
-                kind="wax-seal"
-                sealed={outcome.tone === "emerald"}
-                className={`w-8 h-8 ${doneAccent.seal} mt-0.5 shrink-0`}
+              <SealBadge
+                variant={outcome.tone === "emerald" ? "check" : "shield"}
+                size={32}
+                className="mt-0.5 shrink-0"
               />
               <div>
                 <h2 className="t-h2 text-lg sm:text-xl font-bold text-[var(--fg-bone)]">

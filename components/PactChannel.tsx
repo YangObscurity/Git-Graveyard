@@ -25,9 +25,9 @@ function isUserPromptMessage(msg: PactChannelMessage): boolean {
 function getKindBadgeClass(kind: PactChannelMessage["kind"]): string {
   switch (kind) {
     case "decision":
-      return "bg-emerald-950/50 border-emerald-500/35 text-[var(--state-risen-fg)]";
+      return "bg-[var(--kiro-purple-soft)] border-[var(--spectral-violet-border)] text-[var(--fg-bone)]";
     case "approval":
-      return "bg-emerald-950/60 border-emerald-400/40 text-emerald-200";
+      return "bg-[var(--state-risen-bg)] border-[var(--state-risen-border)] text-[var(--state-risen-fg)]";
     case "ask":
       return "bg-amber-950/50 border-amber-500/35 text-[var(--state-wait-fg)]";
     default:
@@ -95,7 +95,7 @@ export function PactChannel({
                 onClick={() => setFilter(tab)}
                 className={`px-2.5 py-1 rounded text-xs capitalize border transition-colors ${
                   filter === tab
-                    ? "bg-emerald-950/50 text-[var(--state-risen-fg)] border-emerald-500/45 font-semibold"
+                    ? "bg-[var(--kiro-purple-soft)] text-[var(--fg-bone)] border-[var(--kiro-purple)] font-semibold"
                     : "crypt-btn-ghost text-ash hover:text-bone"
                 }`}
               >
@@ -128,7 +128,7 @@ export function PactChannel({
                 className={`p-3 rounded-md border space-y-1.5 ${
                   isPrompt
                     ? "bg-neutral-800/70 border-white/10 border-r-2 border-r-amber-400/70 text-parchment"
-                    : "bg-emerald-950/15 border-emerald-500/20 border-l-2 border-l-emerald-500/60 text-parchment"
+                    : "bg-[var(--bg-slab)] border-[var(--border-hairline)] border-l-2 border-l-[var(--kiro-purple)] text-parchment"
                 }`}
               >
                 <div className="flex items-center justify-between text-xs text-dust">
