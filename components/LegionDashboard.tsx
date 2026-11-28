@@ -10,11 +10,13 @@ import {
   type ApprovalDecision,
 } from "@/lib/ui/api";
 import {
+  activeRunningCommand,
   elapsedSeconds as runElapsedSeconds,
   mergedTaskCount,
   openAsks,
   pendingApprovals as selectPendingApprovals,
   reconnectBannerText,
+  skeletonElapsedSeconds,
 } from "@/lib/ui/run-model";
 import { announceRunPhase } from "@/lib/ui/run-phase-bus";
 import { rememberInviteCode } from "@/lib/ui/invite-session";
@@ -265,7 +267,9 @@ export function LegionDashboard({
     };
   }
 
-  const elapsedSeconds = runElapsedSeconds(view, now);
+  const isReplayOrStatic = initialEvents !== undefined || isDone;
+  const referenceTimeMs = isReplayOrStatic ? (view.lastEventTs ?? now) : now;
+  const elapsedSeconds = runElapsedSeconds(view, referenceTimeMs);
 
   // Skeleton cards, Exhumer first (Requirement 37.3)
   const isStarting = phase === "exhume" || phase === "plan";
@@ -274,10 +278,11 @@ export function LegionDashboard({
       const lastTs = skel.lastEvent?.ts;
       const silentSeconds =
         skel.state === "running" && typeof lastTs === "number" && !isDone
-          ? Math.max(0, Math.floor((now - lastTs) / 1000))
+          ? Math.max(0, Math.floor((referenceTimeMs - lastTs) / 1000))
           : 0;
       return {
         ...skel,
+        elapsedSeconds: skeletonElapsedSeconds(skel, referenceTimeMs),
         silentSeconds,
         isSilent: silentSeconds >= SILENT_AFTER_SECONDS,
       };
@@ -297,6 +302,8 @@ export function LegionDashboard({
       state: "starting",
       taskIds: [],
       attempt: 1,
+      sessionId: null,
+      modelId: null,
       currentToolCall: null,
       toolCallsCount: 0,
       logs: [],
@@ -376,6 +383,7 @@ export function LegionDashboard({
       : { border: "border-white/15", seal: "text-ash" };
 
   const tasksTotal = view.tasks.length > 0 ? view.tasks.length : undefined;
+  const runningCommand = activeRunningCommand(view);
 
   // The graph and table render this exact list, so they always agree.
   const taskNodes: TaskNode[] = view.tasks.map((t) => ({
@@ -401,6 +409,15 @@ export function LegionDashboard({
         phase={phase}
         isReconnecting={reconnecting}
         latestToolCall={view.latestToolCall}
+        activeCommand={
+          runningCommand
+            ? {
+                command: runningCommand.command,
+                skeletonId: runningCommand.skeletonId,
+                step: runningCommand.step,
+              }
+            : null
+        }
         pendingActionsCount={needsUserCount}
         pendingActionDescription={youActionDescription}
         elapsedSeconds={elapsedSeconds}
@@ -412,6 +429,10 @@ export function LegionDashboard({
         wallClockCapMinutes={capNumber(view.caps, "maxMinutes")}
         creditsUsed={null}
         creditsCap={capNumber(view.caps, "maxCredits")}
+        budgetPercent={view.latestBudgetPercent?.percent ?? null}
+        budgetPercents={
+          Object.keys(view.budgetPercents).length > 0 ? view.budgetPercents : null
+        }
       />
 
       {/* Run Controls (Requirement 37.15) */}
@@ -487,7 +508,7 @@ export function LegionDashboard({
 
       {/* Run Recovering Banner (Requirement 37.6) */}
       {view.recovering && !isDone && (
-        <div className="crypt-panel border-violet-500/40 bg-violet-950/20 p-3 text-xs text-violet-200">
+        <div className="crypt-panel border-violet-500/40 bg-violet-950/20 p-3 text-xs text-bone">
           The Necromancer is recovering after a restart. Recovering state is indicated on affected cards.
         </div>
       )}
@@ -617,6 +638,7 @@ export function LegionDashboard({
                   key={appr.approvalId}
                   approval={appr}
                   onDecision={handleApprovalDecision}
+                  referenceTimeMs={referenceTimeMs}
                 />
               ))}
             </div>

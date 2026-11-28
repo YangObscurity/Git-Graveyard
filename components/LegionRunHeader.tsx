@@ -1,6 +1,16 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useState } from "react";
+import {
+  activeRunningCommand,
+  elapsedSeconds as runElapsedSeconds,
+  mergedTaskCount,
+  needsUserCount,
+  openAsks,
+  pendingApprovals,
+  type RunView,
+} from "@/lib/ui/run-model";
+import { useRunStream } from "@/lib/ui/use-run-stream";
 import { StatusPill } from "./ui/StatusPill";
 
 export interface LegionRunHeaderProps {
@@ -16,6 +26,11 @@ export interface LegionRunHeaderProps {
     skeletonId?: string;
     args?: unknown;
   } | null;
+  activeCommand?: {
+    command: string;
+    skeletonId?: string;
+    step?: string;
+  } | null;
   pendingActionsCount?: number;
   pendingActionDescription?: string | null;
   elapsedSeconds?: number;
@@ -27,6 +42,12 @@ export interface LegionRunHeaderProps {
   wallClockCapMinutes?: number | null;
   creditsUsed?: number | null;
   creditsCap?: number | null;
+  /** Recorded budget percent from `budget.update.percent` (M24). */
+  budgetPercent?: number | null;
+  /** Recorded budget percentages keyed by dimension from `budget.update` events. */
+  budgetPercents?: Record<string, number> | null;
+  /** When true, follow `/api/runs/[runId]/events` directly (used on Pact and Reliquary pages). */
+  followRun?: boolean;
 }
 
 const PHASES: readonly string[] = [
@@ -69,7 +90,41 @@ function getPhaseTone(
   return "neutral";
 }
 
-export function LegionRunHeader({
+function capNumber(
+  caps: Record<string, unknown> | null,
+  key: string
+): number | null {
+  const value = caps?.[key];
+  return typeof value === "number" && value > 0 ? value : null;
+}
+
+function resolveDimensionPercent(
+  percents: Record<string, number> | null | undefined,
+  keys: readonly string[]
+): number | null {
+  if (!percents) return null;
+  for (const key of keys) {
+    const val = percents[key];
+    if (typeof val === "number" && Number.isFinite(val)) {
+      return Math.max(0, Math.min(100, val));
+    }
+  }
+  return null;
+}
+
+function describePendingAction(view: RunView): string | null {
+  const pending = pendingApprovals(view);
+  if (pending.length > 0) {
+    return `Approval required: ${pending[0].command}`;
+  }
+  const asks = openAsks(view);
+  if (asks.length > 0) {
+    return `Question waiting: ${asks[0].question}`;
+  }
+  return null;
+}
+
+function LegionRunHeaderView({
   runId,
   phase,
   repoTarget,
@@ -78,6 +133,7 @@ export function LegionRunHeader({
   tasksMerged,
   tasksTotal,
   latestToolCall,
+  activeCommand,
   pendingActionsCount = 0,
   pendingActionDescription,
   elapsedSeconds = 0,
@@ -87,6 +143,8 @@ export function LegionRunHeader({
   wallClockCapMinutes = null,
   creditsUsed = null,
   creditsCap = null,
+  budgetPercent = null,
+  budgetPercents = null,
 }: LegionRunHeaderProps) {
   const phaseLower = (phase || "queued").toLowerCase();
   const currentPhaseIndex = PHASES.indexOf(phaseLower);
@@ -100,10 +158,13 @@ export function LegionRunHeader({
       ? "reconnecting"
       : "connected";
 
-  // Format "Now" sentence from latest skeleton.tool_call (Requirement 37.1)
+  // Format "Now" sentence from unfinished command.started or latest skeleton.tool_call (Requirement 37.1)
   let nowSentence = "Now: Waiting for next tool call";
   if (phaseLower === "done") {
     nowSentence = "Now: Nothing is running";
+  } else if (activeCommand) {
+    const skelPrefix = activeCommand.skeletonId ? `${activeCommand.skeletonId}: ` : "";
+    nowSentence = `Now: ${skelPrefix}running ${activeCommand.command}`;
   } else if (latestToolCall) {
     const skelPrefix = latestToolCall.skeletonId ? `${latestToolCall.skeletonId}: ` : "";
     nowSentence = `Now: ${skelPrefix}running ${latestToolCall.tool}`;
@@ -119,15 +180,25 @@ export function LegionRunHeader({
       ? `${creditsUsed}${creditsCap ? ` / ${creditsCap}` : ""} credits`
       : "not reported";
 
-  const toolCallRatio =
-    toolCallsCap && toolCallsCap > 0 ? Math.min(1, toolCallsUsed / toolCallsCap) : 0;
-  const wallClockRatio =
-    wallClockCapMinutes && wallClockCapMinutes > 0
-      ? Math.min(1, wallClockMinutes / wallClockCapMinutes)
-      : 0;
-  const creditsRatio =
-    creditsUsed !== null && creditsCap && creditsCap > 0
-      ? Math.min(1, creditsUsed / creditsCap)
+  // Budget meter percentages come strictly from recorded `budget.update.percent` events (M24).
+  const toolCallsPercent = resolveDimensionPercent(budgetPercents, [
+    "toolCallsPerRun",
+    "toolCalls",
+    "tool_calls",
+  ]);
+  const wallClockPercent = resolveDimensionPercent(budgetPercents, [
+    "runWallClockMs",
+    "wallClock",
+    "wall_clock",
+    "wallClockMinutes",
+  ]);
+  const creditsPercent = resolveDimensionPercent(budgetPercents, [
+    "creditsPerRun",
+    "credits",
+  ]);
+  const overallBudgetPercent =
+    typeof budgetPercent === "number" && Number.isFinite(budgetPercent)
+      ? Math.max(0, Math.min(100, budgetPercent))
       : null;
 
   const hasTaskProgress = typeof tasksTotal === "number" && tasksTotal > 0;
@@ -145,7 +216,7 @@ export function LegionRunHeader({
       {/* Top Banner: Run ID, Repo Target, Phase Pill, SSE Live Indicator & Leave Notice */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between border-b border-white/[0.08] pb-3 gap-3">
         <div className="flex flex-wrap items-center gap-2.5">
-          <span className="text-[11px] uppercase tracking-wider bg-recessed text-ash px-2 py-0.5 rounded border border-[var(--border-engraved)]">
+          <span className="text-xs uppercase tracking-wider bg-recessed text-ash px-2 py-0.5 rounded border border-[var(--border-engraved)]">
             Run
           </span>
           <span className="text-sm font-bold text-bone tracking-tight">{runId}</span>
@@ -162,7 +233,7 @@ export function LegionRunHeader({
           />
           {/* SSE Live Stream Indicator */}
           <span
-            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[10px] uppercase tracking-wider ${
+            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-xs uppercase tracking-wider ${
               headerUiState === "reconnecting"
                 ? "border-[var(--arcane-amber-border)] bg-amber-950/40 text-amber-300"
                 : headerUiState === "offline"
@@ -194,7 +265,7 @@ export function LegionRunHeader({
 
         <div className="flex flex-wrap items-center gap-4 justify-between lg:justify-end">
           {/* Segmented Progress Bar */}
-          <div className="flex items-center gap-2 text-[11px]">
+          <div className="flex items-center gap-2 text-xs">
             <span className="text-dust uppercase tracking-wider">
               {hasTaskProgress
                 ? `Tasks ${tasksMerged ?? 0}/${tasksTotal}`
@@ -245,7 +316,7 @@ export function LegionRunHeader({
             return (
               <li
                 key={p}
-                className={`py-1.5 px-1 rounded border uppercase text-[11px] truncate transition-colors ${stageClass}`}
+                className={`py-1.5 px-1 rounded border uppercase text-xs truncate transition-colors ${stageClass}`}
                 title={`Phase: ${p}`}
               >
                 {p.replace("_", " ")}
@@ -281,10 +352,10 @@ export function LegionRunHeader({
         </div>
       </div>
 
-      {/* Clocks & Dual Budget Burn Meters (Requirement 37.1) */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
+      {/* Clocks & Budget Burn Meters (Requirement 37.1, M24) */}
+      <div className="grid grid-cols-2 md:grid-cols-5 gap-3 text-xs">
         <div className="crypt-well p-2.5">
-          <span className="text-dust text-[11px] uppercase tracking-wider block">
+          <span className="text-dust text-xs uppercase tracking-wider block">
             Run Clock
           </span>
           <span className="text-bone text-sm font-bold tabular-nums mt-0.5 block">
@@ -292,9 +363,34 @@ export function LegionRunHeader({
           </span>
         </div>
 
+        <div className="crypt-well p-2.5 space-y-1.5" data-testid="legion-budget-meter">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-dust text-xs uppercase tracking-wider">
+              Budget Meter
+            </span>
+            <span className="text-bone tabular-nums font-medium">
+              {overallBudgetPercent !== null
+                ? `${Math.round(overallBudgetPercent)}%`
+                : "Not reported"}
+            </span>
+          </div>
+          {overallBudgetPercent !== null ? (
+            <div className="h-1.5 w-full rounded-full bg-neutral-900 overflow-hidden border border-white/[0.06]">
+              <div
+                className={`h-full rounded-full transition-all duration-300 ${getBurnBarColor(
+                  overallBudgetPercent / 100
+                )}`}
+                style={{ width: `${Math.round(overallBudgetPercent)}%` }}
+              />
+            </div>
+          ) : (
+            <div className="h-1.5 w-full rounded-full bg-neutral-900/60 border border-white/[0.04]" />
+          )}
+        </div>
+
         <div className="crypt-well p-2.5 space-y-1.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-dust text-[11px] uppercase tracking-wider">
+            <span className="text-dust text-xs uppercase tracking-wider">
               Tool Calls Meter
             </span>
             <span className="text-bone tabular-nums font-medium">
@@ -302,19 +398,26 @@ export function LegionRunHeader({
               {toolCallsCap ? ` / ${toolCallsCap}` : " (cap not reported)"}
             </span>
           </div>
-          <div className="h-1.5 w-full rounded-full bg-neutral-900 overflow-hidden border border-white/[0.06]">
-            <div
-              className={`h-full rounded-full transition-all duration-300 ${getBurnBarColor(
-                toolCallRatio
-              )}`}
-              style={{ width: `${Math.round(toolCallRatio * 100)}%` }}
-            />
-          </div>
+          {toolCallsPercent !== null ? (
+            <div className="h-1.5 w-full rounded-full bg-neutral-900 overflow-hidden border border-white/[0.06]">
+              <div
+                className={`h-full rounded-full transition-all duration-300 ${getBurnBarColor(
+                  toolCallsPercent / 100
+                )}`}
+                style={{ width: `${Math.round(toolCallsPercent)}%` }}
+              />
+            </div>
+          ) : (
+            <div className="flex items-center justify-between gap-2">
+              <div className="h-1.5 flex-1 rounded-full bg-neutral-900/60 border border-white/[0.04]" />
+              <span className="text-xs text-dust shrink-0">Not reported</span>
+            </div>
+          )}
         </div>
 
         <div className="crypt-well p-2.5 space-y-1.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-dust text-[11px] uppercase tracking-wider">
+            <span className="text-dust text-xs uppercase tracking-wider">
               Wall Clock Meter
             </span>
             <span className="text-bone tabular-nums font-medium">
@@ -322,46 +425,136 @@ export function LegionRunHeader({
               {wallClockCapMinutes ? ` / ${wallClockCapMinutes}m` : " (cap not reported)"}
             </span>
           </div>
-          <div className="h-1.5 w-full rounded-full bg-neutral-900 overflow-hidden border border-white/[0.06]">
-            <div
-              className={`h-full rounded-full transition-all duration-300 ${getBurnBarColor(
-                wallClockRatio
-              )}`}
-              style={{ width: `${Math.round(wallClockRatio * 100)}%` }}
-            />
-          </div>
+          {wallClockPercent !== null ? (
+            <div className="h-1.5 w-full rounded-full bg-neutral-900 overflow-hidden border border-white/[0.06]">
+              <div
+                className={`h-full rounded-full transition-all duration-300 ${getBurnBarColor(
+                  wallClockPercent / 100
+                )}`}
+                style={{ width: `${Math.round(wallClockPercent)}%` }}
+              />
+            </div>
+          ) : (
+            <div className="flex items-center justify-between gap-2">
+              <div className="h-1.5 flex-1 rounded-full bg-neutral-900/60 border border-white/[0.04]" />
+              <span className="text-xs text-dust shrink-0">Not reported</span>
+            </div>
+          )}
         </div>
 
         <div className="crypt-well p-2.5 space-y-1.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-dust text-[11px] uppercase tracking-wider">
+            <span className="text-dust text-xs uppercase tracking-wider">
               Credits Meter
             </span>
             <span className="text-bone tabular-nums font-medium">{creditsText}</span>
           </div>
-          {creditsRatio !== null ? (
+          {creditsPercent !== null ? (
             <div className="h-1.5 w-full rounded-full bg-neutral-900 overflow-hidden border border-white/[0.06]">
               <div
                 className={`h-full rounded-full transition-all duration-300 ${getBurnBarColor(
-                  creditsRatio
+                  creditsPercent / 100
                 )}`}
-                style={{ width: `${Math.round(creditsRatio * 100)}%` }}
+                style={{ width: `${Math.round(creditsPercent)}%` }}
               />
             </div>
           ) : (
-            <div className="h-1.5 w-full rounded-full bg-neutral-900/60 border border-white/[0.04]" />
+            <div className="flex items-center justify-between gap-2">
+              <div className="h-1.5 flex-1 rounded-full bg-neutral-900/60 border border-white/[0.04]" />
+              <span className="text-xs text-dust shrink-0">Not reported</span>
+            </div>
           )}
         </div>
       </div>
 
       {hasUnreportedValue && (
-        <p className="text-[11px] text-dust" data-testid="legion-not-reported-note">
+        <p className="text-xs text-dust" data-testid="legion-not-reported-note">
           A value shows as not reported when the run did not record it.
           {creditsNotReported ? " Credits are not reported by the CLI." : ""}
         </p>
       )}
     </header>
   );
+}
+
+function LiveLegionRunHeader(props: LegionRunHeaderProps) {
+  const { view, reconnecting } = useRunStream(props.runId, { live: true });
+  const [now, setNow] = useState<number>(() => Date.now());
+
+  const effectivePhase =
+    view.phase !== "unknown" ? view.phase : props.phase || "queued";
+  const isDone = effectivePhase.toLowerCase() === "done";
+
+  useEffect(() => {
+    if (isDone) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [isDone]);
+
+  const elapsed =
+    view.startedAt !== null
+      ? runElapsedSeconds(view, now)
+      : props.elapsedSeconds ?? 0;
+  const runningCmd = activeRunningCommand(view);
+  const tasksTotal =
+    props.tasksTotal ?? (view.tasks.length > 0 ? view.tasks.length : undefined);
+
+  return (
+    <LegionRunHeaderView
+      {...props}
+      phase={effectivePhase}
+      isReconnecting={props.isReconnecting || reconnecting}
+      latestToolCall={props.latestToolCall ?? view.latestToolCall}
+      activeCommand={
+        props.activeCommand ??
+        (runningCmd
+          ? {
+              command: runningCmd.command,
+              skeletonId: runningCmd.skeletonId,
+              step: runningCmd.step,
+            }
+          : null)
+      }
+      pendingActionsCount={
+        view.lastSeq > 0 ? needsUserCount(view) : props.pendingActionsCount
+      }
+      pendingActionDescription={
+        props.pendingActionDescription ?? describePendingAction(view)
+      }
+      elapsedSeconds={elapsed}
+      tasksTotal={tasksTotal}
+      tasksMerged={
+        props.tasksMerged ?? (tasksTotal ? mergedTaskCount(view) : undefined)
+      }
+      toolCallsUsed={view.lastSeq > 0 ? view.toolCalls : props.toolCallsUsed}
+      toolCallsCap={
+        props.toolCallsCap ?? capNumber(view.caps, "maxToolCalls")
+      }
+      wallClockMinutes={Math.floor(elapsed / 60)}
+      wallClockCapMinutes={
+        props.wallClockCapMinutes ?? capNumber(view.caps, "maxMinutes")
+      }
+      creditsCap={props.creditsCap ?? capNumber(view.caps, "maxCredits")}
+      budgetPercent={
+        props.budgetPercent !== undefined
+          ? props.budgetPercent
+          : view.latestBudgetPercent?.percent ?? null
+      }
+      budgetPercents={
+        props.budgetPercents ??
+        (Object.keys(view.budgetPercents).length > 0
+          ? view.budgetPercents
+          : null)
+      }
+    />
+  );
+}
+
+export function LegionRunHeader(props: LegionRunHeaderProps) {
+  if (props.followRun) {
+    return <LiveLegionRunHeader {...props} />;
+  }
+  return <LegionRunHeaderView {...props} />;
 }
 
 export default LegionRunHeader;
