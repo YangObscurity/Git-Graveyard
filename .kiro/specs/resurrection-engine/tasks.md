@@ -809,7 +809,7 @@ Implementation plan for the resurrection engine (design Revision 4). It follows 
     - Block the production-mode switch until a signed pre-promotion audit record exists (Requirement 44.14); when probe P15 shows that _kiro/account/getUsage is not advertised, direct the Owner to the Kiro portal for the credit balance.
     - _Requirements: 28.3, 33.4, 33.10, 39.7, 39.8, 39.9, 39.10, 39.11, 39.12, 39.13, 44.14, 45.11_
 
-- [ ] 25. [Teammate — Pure Code, A11y & Offline Playwright axe-core E2E] Honest metrics registry, accessibility and English copy
+- [x] 25. [Teammate — Pure Code, A11y & Offline Playwright axe-core E2E] Honest metrics registry, accessibility and English copy
   - [x] 25.1 Implement Metric Registry and honest value formatters
     - Write lib/metrics/registry.ts and lib/metrics/formatters.ts mapping all displayed numerals and metrics to R4-13 Metric_Registry rows M1 to M31, computing values strictly from authoritative recorded sources
     - Render missing sources as not available with reason, credits as not reported without CLI reporting, test counts as Counts not available without runner reports, and npm deprecation warning counts as not available while Spike S3 has not recorded the format
@@ -821,23 +821,23 @@ Implementation plan for the resurrection engine (design Revision 4). It follows 
     - **Validates: Requirements 30.10, 30.11, 40.1, 40.2**
     - Implement property-based test with fast-check in test/props/metric-provenance.test.ts generating arbitrary runs, missing fields, and command results to assert that every displayed number maps to an R4-13 source or renders not available or not reported, with zero estimated numerals
     - _Requirements: 30.10, 30.11, 40.1, 40.2_
-  - [ ] 25.3 Implement English copy rules, forbidden claims linter, and gothic glossing
+  - [x] 25.3 Implement English copy rules, forbidden claims linter, and gothic glossing
     - Write components/GlossedTerm.tsx using lib/copy/glossary.ts from 3.3 to show plain-English glosses upon first appearance of gothic terms (Necromancer, Skeleton, Grimoire, Pact, Death_Certificate, Legion, Reliquary, Lay_to_rest)
     - Enforce English-only text across all user-facing UI components, restricting the gothic voice strictly to headings and empty states, and ensuring error messages provide plain words stating what action to take next
     - Enforce exact Kiro role description Skeleton sessions run on Kiro CLI. and Gate footer statement Git-Graveyard is an independent project., and implement lib/copy/claims-linter.ts asserting absence of forbidden claims (X% faster, hours saved, production ready, safe, understood, or Kiro product)
     - _Requirements: 40.9, 47.1, 47.2, 47.3, 47.4, 47.5, 47.6_
-  - [ ] 25.4 Implement UI accessibility landmarks, keyboard navigation, and focus management
+  - [x] 25.4 Implement UI accessibility landmarks, keyboard navigation, and focus management
     - Add header, main, and complementary landmarks to app layout with skip link to the Needs you action slot in components/a11y/SkipLink.tsx
     - Ensure Tab key navigation reaches every action, implement roving-tabindex keyboard list for task graph nodes in lib/a11y/roving-tabindex.ts, and provide a settings control in lib/a11y/shortcuts.ts allowing users to disable every keyboard shortcut
     - Preserve keyboard focus on active elements across live SSE events, and write components/a11y/FocusTrap.tsx trapping focus in modal dialogs and returning focus to the opener element upon dismissal
     - _Requirements: 46.2, 46.3, 46.4, 46.5, 46.14_
-  - [ ] 25.5 Implement live announcements, reduced motion, contrast, and element semantics
+  - [x] 25.5 Implement live announcements, reduced motion, contrast, and element semantics
     - Write components/a11y/AriaAnnouncer.tsx providing polite live region for non-fatal state changes and assertive region exclusively for fatal run errors or kill actions, keeping counters and timers outside live regions
     - Configure Skeleton card log tails with role="log", aria-live="off" by default, an announcement toggle control, and data-rule and data-file attributes on console log DOM nodes
     - Write styles/accessibility.css disabling fog drift, candle flicker, graph glow, and scroll animations under prefers-reduced-motion, with Replay stepping through graph changes without animation
     - Enforce WCAG AA contrast with body text contrast of at least 4.5:1 on #0a0a0c using accent purple only for borders and icons, convey states with icon and text in addition to color, show advance warnings for expiring timed controls, assign accessible names to Skeleton cards, and provide semantic pre element fallback for diffs
     - _Requirements: 46.6, 46.7, 46.8, 46.9, 46.10, 46.11, 46.12, 46.13, 46.15, 46.16, 46.17_
-  - [ ] 25.6 Implement automated accessibility test suite with axe-core
+  - [x] 25.6 Implement automated accessibility test suite with axe-core
     - Write Playwright test suite in test/e2e/accessibility.spec.ts scanning Gate, Tombstone, Pact, Legion, Reliquary, History, Replay, Built with Kiro, and Admin pages
     - Execute automated axe-core accessibility audit using npm run test:e2e asserting zero violations of impact serious or critical across all states
     - _Requirements: 46.1_
@@ -865,7 +865,7 @@ Implementation plan for the resurrection engine (design Revision 4). It follows 
     - Format verification commands and Kiro CLI invocation steps for resuming development locally
     - _Requirements: 38.9, 48.11, 48.12_
 
-- [ ] 27. [Teammate — Offline Verification (test:props, test:golden, test:e2e)] Checkpoint - Full judge journey verified across all v1 screens, honest metrics, and Kiro evidence. Run npm run test:props, npm run test:golden, and npm run test:e2e, ask the user if questions arise.
+- [x] 27. [Teammate — Offline Verification (test:props, test:golden, test:e2e)] Checkpoint - Full judge journey verified across all v1 screens, honest metrics, and Kiro evidence. Run npm run test:props, npm run test:golden, and npm run test:e2e, ask the user if questions arise.
 
 - [ ] 28. [Owner — Docker Cloud Sandbox & Host Daemon; Teammate — Pure Sync Validator Logic (28.2)] DockerCloudSandboxBackend (topology P-B) and always-on host configuration
   - [x] 28.1 Implement DockerCloudSandboxBackend core under Topology P-B
@@ -893,7 +893,7 @@ Implementation plan for the resurrection engine (design Revision 4). It follows 
     - _Requirements: 43.14, 43.15, 43.18, 43.20, 43.21, 43.22_
 
 - [ ] 29. [Teammate — Audit Schema & Gate Validator Code (29.1); Owner — Live G1/G3 Audit, XR-01..03 Sandbox Checks & Credential Rotation (29.2–29.4)] Promotion gate tooling and audits
-  - [ ] 29.1 Implement Promotion Gate audit validation engine and schema
+  - [x] 29.1 Implement Promotion Gate audit validation engine and schema
     - Write lib/audit/promotion-gate.ts and lib/audit/audit-schema.ts covering every audit block of wp-c C11 (CR, PI, IS, NE, PO, AD, LG, SN, PR, RP, RL, SC, KI) plus items XR-01, XR-02, and XR-03
     - Require every audit item to conclude as Pass or Accepted risk with Owner signature, requiring a written rationale recorded in the audit evidence if an item of severity B is accepted as a risk
     - Enforce that no production credential is created and no production URL is published before the pre-promotion audit passes
