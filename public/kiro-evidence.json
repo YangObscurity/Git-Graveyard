@@ -1,6 +1,6 @@
 {
   "schemaVersion": "v1",
-  "generatedFromSha": "f069496",
+  "generatedFromSha": "60ab2fd",
   "specs": [
     {
       "path": ".kiro/specs/resurrection-engine/.config.kiro",
@@ -461,10 +461,16 @@
   ],
   "commitLinks": [
     {
+      "sha": "60ab2fd5dba31fbe1a07b6ac29e7bef6dfad15af",
+      "shortSha": "60ab2fd",
+      "subject": "fix(wave-6): audit tooling never reports a pass that was not checked",
+      "refs": "HEAD -> wave/6"
+    },
+    {
       "sha": "f069496303330cb84ead4314ba0e9f3d3275dd91",
       "shortSha": "f069496",
       "subject": "docs(wave-6): mark tasks 25, 25.3-25.6, 27 and 29.1 complete",
-      "refs": "HEAD -> wave/6"
+      "refs": ""
     },
     {
       "sha": "0f1112962e048617c2858dfb253b775bb7ce1c8b",
@@ -602,12 +608,6 @@
       "sha": "e9fc66e3053570c1a46c177f115114684c9db852",
       "shortSha": "e9fc66e",
       "subject": "fix(wave-3): restart pipeline on reraise, propagate queue evictions, and preserve killed outcome on hard kill",
-      "refs": ""
-    },
-    {
-      "sha": "b5b1e1d26be088ab3fa9c9738bedfe0db52c53a3",
-      "shortSha": "b5b1e1d",
-      "subject": "fix(wave-3): harden redaction fail-closed rules, approval prefix scoping, dispatcher interrupts, queue sync, and kill-switch persistence",
       "refs": ""
     }
   ]
