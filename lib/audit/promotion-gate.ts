@@ -1,4 +1,4 @@
-// WP-29 Task 29.1: Deterministic promotion gate.
+// Task 29.1: Deterministic promotion gate.
 //
 // Reads a signed pre-promotion (`G1`) audit record, verifies its HMAC exactly the way
 // the Admin route does (canonical JSON + timing-safe compare + prototype-pollution
@@ -158,6 +158,9 @@ export interface PromotionGateSnapshot {
  * Evaluates the stored record into a gate snapshot. A missing, unverifiable, malformed
  * or failing record yields `g1Passed: false`, which denies every production action.
  */
+/** Record statuses that may unlock production. */
+const PASSING_RECORD_STATUSES: ReadonlySet<string> = new Set(["signed", "passed"]);
+
 export function evaluatePromotionGate(input: PromotionGateInput): PromotionGateSnapshot {
   const record = input.record ?? null;
   if (!record) {
@@ -187,7 +190,10 @@ export function evaluatePromotionGate(input: PromotionGateInput): PromotionGateS
   const doc: unknown = record.items;
   const validation = validateAuditDocument(doc);
   const phase = isAuditDocument(doc) ? doc.phase : validation.phase;
-  const g1Passed = validation.ok && phase === "G1";
+  // A record whose status says it failed never unlocks production, even with a valid document.
+  const statusPasses =
+    typeof record.status === "string" && PASSING_RECORD_STATUSES.has(record.status.trim().toLowerCase());
+  const g1Passed = validation.ok && phase === "G1" && statusPasses;
 
   return {
     present: true,

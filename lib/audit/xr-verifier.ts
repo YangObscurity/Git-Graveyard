@@ -1,4 +1,4 @@
-// WP-29 Task 29.3: Extension item verifiers XR-01, XR-02 and XR-03.
+// Task 29.3: Extension item verifiers XR-01, XR-02 and XR-03.
 //
 // Each verifier is a pure, data-in function returning a structured result so it can be
 // driven by the offline runner, the CLI and the test-suite alike:
@@ -61,6 +61,10 @@ export function verifyXR01(input: XR01Input): XRVerdict {
         `Sandbox '${sandbox.sandboxId}' of run '${sandbox.runId}' was not destroyed.`
       );
     }
+  }
+
+  if (sandboxes.length === 0) {
+    failures.push("No sandbox teardown was observed, so XR-01 cannot be verified.");
   }
 
   for (const worktree of residualWorktrees) {

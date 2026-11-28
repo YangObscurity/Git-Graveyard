@@ -1,4 +1,4 @@
-// WP-29 Task 29.2: Audit evidence recorder.
+// Task 29.2: Audit evidence recorder.
 //
 // Writes audit evidence under `<baseDir>/01_evidence/audit-<date>/` with strictly one
 // file per item ID. Item IDs are sanitized against path traversal, the resolved target

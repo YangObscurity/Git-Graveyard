@@ -1,4 +1,4 @@
-// WP-29 Task 29.1: Promotion Gate audit schema, item catalog and validator engine.
+// Task 29.1: Promotion Gate audit schema, item catalog and validator engine.
 //
 // Models every C11 audit block (CR, PI, IS, NE, PO, AD, LG, SN, PR, RP, RL, SC, KI)
 // plus the three extension items (XR-01, XR-02, XR-03) with explicit item IDs and

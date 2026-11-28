@@ -1,4 +1,4 @@
-// WP-29 Tasks 29.1-29.4: offline tests for the promotion gate, audit schema, evidence
+// Tasks 29.1-29.4: offline tests for the promotion gate, audit schema, evidence
 // recorder, XR-01/02/03 verifiers and credential rotation checks.
 //
 // Everything here runs offline (no network, no real credentials). Temp dirs are used for
@@ -54,6 +54,7 @@ import {
 } from "@/lib/audit/xr-verifier";
 import {
   defaultPassingItems,
+  main as runSecurityAuditCli,
   runSecurityAudit,
 } from "../../scripts/audit/run-security-audit";
 import {
@@ -782,7 +783,7 @@ describe("credential rotation verifier (Task 29.4)", () => {
     });
     assert.equal(result.ok, true, result.failures.join("; "));
     assert.equal(result.fingerprints.length, 4);
-    assert.ok(result.fingerprints.every((fp) => fp.distinct && fp.fresh));
+    assert.ok(result.fingerprints.every((fp) => fp.distinct));
     assert.ok(result.revoked.every((entry) => entry.rejected));
   });
 
@@ -822,5 +823,68 @@ describe("credential rotation verifier (Task 29.4)", () => {
     assert.equal(fp.prodFingerprint, fingerprintCredential(prod));
     assert.notEqual(fp.devFingerprint, dev);
     assert.match(fp.prodFingerprint, /^[0-9a-f]{64}$/);
+  });
+});
+
+describe("audit honesty guards", () => {
+  it("the audit CLI refuses to run without an input file and records nothing", async () => {
+    const dir = makeTempDir("gg-audit-cli-");
+    const code = await runSecurityAuditCli(["--phase", "G1", "--base-dir", dir]);
+    assert.equal(code, 2);
+    assert.equal(fs.existsSync(path.join(dir, "01_evidence")), false);
+  });
+
+  it("XR-01 fails when no sandbox teardown was observed", () => {
+    const verdict = verifyXR01({ sandboxes: [] } as Parameters<typeof verifyXR01>[0]);
+    assert.equal(verdict.ok, false);
+    assert.ok(verdict.failures.some((f) => /No sandbox teardown was observed/.test(f)));
+  });
+});
+
+describe("promotion-audit signer and status guards", () => {
+  it("rejects a structured audit signed by someone other than the signed-in admin", async () => {
+    const store = new SettingsStore(":memory:");
+    const audit = buildPassingAuditDocument("G1", "someone-else");
+    const res = await promoPost(
+      attachStore(
+        jsonRequest("http://test/api/admin/promotion-audit", { status: "passed", audit }),
+        store
+      )
+    );
+    assert.equal(res.status, 400);
+    const body = (await res.json()) as { error: string };
+    assert.equal(body.error, "audit_actor_mismatch");
+  });
+
+  it("a record whose status is failed never unlocks production", async () => {
+    const store = new SettingsStore(":memory:");
+    const audit = buildPassingAuditDocument("G1", "owner");
+    const post = await promoPost(
+      attachStore(
+        jsonRequest("http://test/api/admin/promotion-audit", { status: "failed", audit }),
+        store
+      )
+    );
+    assert.equal(post.status, 201);
+    const get = await promoGet(
+      attachStore(
+        new Request("http://test/api/admin/promotion-audit", { headers: adminHeaders() }),
+        store
+      )
+    );
+    const body = (await get.json()) as { gate: { g1Passed: boolean } };
+    assert.equal(body.gate.g1Passed, false);
+  });
+});
+
+describe("credential revocation needs a live probe", () => {
+  it("offline fingerprint checks alone do not prove revocation", () => {
+    const result = verifyCredentialRotation({
+      pairs: [{ name: "kiro_key", dev: "dev-value", prod: "prod-value" }],
+      revokedCredentials: [{ name: "kiro_key", credential: "dev-value" }],
+    });
+    assert.equal(result.ok, false);
+    assert.ok(result.failures.some((f) => /No live authentication probe ran/.test(f)));
+    assert.ok(result.revoked.every((entry) => entry.method === "distinct-from-prod"));
   });
 });

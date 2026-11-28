@@ -1,5 +1,5 @@
 #!/usr/bin/env tsx
-// WP-29 Task 29.2: Security access audit runner (CLI + library).
+// Task 29.2: Security access audit runner (CLI + library).
 //
 // Supports `--phase G1` (pre-promotion items) and `--phase G3` (post-promotion items
 // marked `post`, plus the RP repository-privacy verification hook that reports whether a
@@ -146,7 +146,7 @@ export function runSecurityAudit(options: RunSecurityAuditOptions): RunSecurityA
   };
 }
 
-/** Builds default `Pass` items for every item required by a phase (CLI convenience). */
+/** Builds `Pass` items for every item required by a phase. Test fixtures only; the CLI never uses it. */
 export function defaultPassingItems(
   phase: AuditPhase,
   actor: string
@@ -253,13 +253,16 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
     return 2;
   }
 
-  let items: AuditItemRunInput[];
-  if (args.inputPath) {
-    const raw = fs.readFileSync(path.resolve(args.inputPath), "utf8");
-    items = JSON.parse(raw) as AuditItemRunInput[];
-  } else {
-    items = defaultPassingItems(args.phase, args.actor);
+  // Every item must be concluded by the Owner from real evidence, so the runner never
+  // invents results: without an input file there is nothing to record.
+  if (!args.inputPath) {
+    process.stderr.write(
+      "Missing --input <items.json>: each audit item needs a recorded conclusion and evidence.\n" + USAGE
+    );
+    return 2;
   }
+  const raw = fs.readFileSync(path.resolve(args.inputPath), "utf8");
+  const items = JSON.parse(raw) as AuditItemRunInput[];
 
   const result = runSecurityAudit({
     phase: args.phase,

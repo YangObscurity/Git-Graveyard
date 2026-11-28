@@ -236,6 +236,22 @@ export async function POST(request: Request): Promise<Response> {
         { status: 400 }
       );
     }
+    // The structured audit must be signed by the admin who submits it.
+    if ((body.audit as { actor?: unknown }).actor !== actor) {
+      return Response.json(
+        {
+          ok: false,
+          error: "audit_actor_mismatch",
+          errors: [
+            {
+              code: "INVALID_DOCUMENT",
+              message: "The audit document must be signed by the signed-in admin.",
+            },
+          ],
+        },
+        { status: 400 }
+      );
+    }
     items = sanitizeValue(body.audit);
   } else {
     // Strip prototype-pollution keys before the items are signed AND stored, so neither the

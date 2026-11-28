@@ -1,5 +1,5 @@
 #!/usr/bin/env tsx
-// WP-29 Task 29.3: XR-01 / XR-02 / XR-03 verifier CLI (plus library re-exports).
+// Task 29.3: XR-01 / XR-02 / XR-03 verifier CLI (plus library re-exports).
 //
 // Reads a JSON input describing the observed sandbox teardown, kill-switch levels and
 // push/write refusal attempts, runs the three verifiers and prints a structured result.
