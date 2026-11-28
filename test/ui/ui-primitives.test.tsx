@@ -6,7 +6,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { StatusPill, type StatusPillProps } from "@/components/ui/StatusPill";
 import { StateGlyph, type StateFamily } from "@/components/ui/StateGlyph";
 import { RitualRibbon } from "@/components/ui/RitualRibbon";
-import { CryptOrnament } from "@/components/ui/CryptOrnament";
+import { SealBadge } from "@/components/ui/SealBadge";
+import { RecentRuns, formatRecentRunDate } from "@/components/RecentRuns";
 
 function render(el: React.ReactElement): string {
   return renderToStaticMarkup(el);
@@ -121,30 +122,48 @@ describe("RitualRibbon", () => {
   });
 });
 
-describe("CryptOrnament", () => {
-  it("renders every existing kind and the new candle kind as aria-hidden", () => {
-    const kinds = [
-      "arch-sigil",
-      "tomb-arch",
-      "wax-seal",
-      "skeleton-skull",
-      "divider",
-      "corner-ticks",
-      "candle",
-    ] as const;
-
-    for (const kind of kinds) {
-      const html = render(<CryptOrnament kind={kind} />);
-      assert.ok(
-        html.includes('aria-hidden="true"'),
-        `Expected aria-hidden="true" for ornament kind ${kind}`
-      );
+describe("SealBadge", () => {
+  it("renders rounded check and shield variants as aria-hidden when untitled and accessible when titled", () => {
+    for (const variant of ["check", "shield"] as const) {
+      const html = render(<SealBadge variant={variant} size={32} />);
+      assert.ok(html.includes("<svg"));
+      assert.ok(html.includes('aria-hidden="true"'));
+      assert.ok(html.includes(`data-seal-badge="${variant}"`));
+      assert.ok(html.includes("var(--kiro-purple-soft)"));
     }
 
-    const unlitCandle = render(<CryptOrnament kind="candle" lit={false} />);
-    assert.ok(unlitCandle.includes('data-lit="false"'));
+    const titled = render(<SealBadge variant="shield" title="Seal verified" />);
+    assert.ok(!titled.includes('aria-hidden="true"'));
+    assert.ok(titled.includes('role="img"'));
+    assert.ok(titled.includes('aria-label="Seal verified"'));
+  });
+});
 
-    const openSeal = render(<CryptOrnament kind="wax-seal" sealed={false} />);
-    assert.ok(openSeal.includes('data-sealed="false"'));
+describe("RecentRuns", () => {
+  it("formats ISO dates deterministically in UTC and preserves dateTime attribute", () => {
+    const formatted = formatRecentRunDate({
+      date: "2026-11-17T16:45:20.614Z",
+    });
+    assert.equal(formatted.label, "Nov 17, 2026 · 16:45 UTC");
+    assert.equal(formatted.iso, "2026-11-17T16:45:20.614Z");
+
+    const html = render(
+      <RecentRuns
+        initialRuns={[
+          {
+            runId: "run-recent-1",
+            repository: "acme-crypt/very-long-abandoned-repository-name",
+            date: "2026-11-17T16:45:20.614Z",
+            outcome: "resurrected",
+          },
+        ]}
+      />
+    );
+    assert.ok(html.includes('data-testid="recent-runs-list"'));
+    assert.ok(html.includes('title="acme-crypt/very-long-abandoned-repository-name"'));
+    assert.ok(html.includes('dateTime="2026-11-17T16:45:20.614Z"'));
+    assert.ok(html.includes("Nov 17, 2026 · 16:45 UTC"));
+    assert.ok(html.includes('data-mascot-role="scribe"'));
+    assert.ok(html.includes("Recorded run"));
   });
 });

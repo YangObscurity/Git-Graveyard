@@ -227,7 +227,7 @@ export function ReliquaryDiffViewer({
             onClick={() => setSelectedFile("all")}
             className={`px-2.5 py-1 rounded-lg border transition-colors cursor-pointer ${
               selectedFile === "all"
-                ? "bg-emerald-950/50 border-[var(--necromancy-emerald-border)] text-[var(--state-risen-fg)] font-semibold"
+                ? "bg-[var(--kiro-purple-soft)] border-[var(--kiro-purple)] text-[var(--fg-bone)] font-semibold"
                 : "bg-[var(--bg-recessed)] border-[var(--border-hairline)] text-ash hover:text-bone"
             }`}
           >
@@ -243,7 +243,7 @@ export function ReliquaryDiffViewer({
                 onClick={() => setSelectedFile(file)}
                 className={`px-2.5 py-1 rounded-lg border transition-colors cursor-pointer ${
                   active
-                    ? "bg-emerald-950/50 border-[var(--necromancy-emerald-border)] text-[var(--state-risen-fg)] font-semibold"
+                    ? "bg-[var(--kiro-purple-soft)] border-[var(--kiro-purple)] text-[var(--fg-bone)] font-semibold"
                     : "bg-[var(--bg-recessed)] border-[var(--border-hairline)] text-ash hover:text-bone"
                 }`}
               >

@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { CryptOrnament } from "@/components/ui/CryptOrnament";
+import { Mascot } from "@/components/ui/Mascot";
 import { StatusPill, type StatusPillProps } from "@/components/ui/StatusPill";
 import {
   fetchBackendDiagnostics,
@@ -140,7 +140,7 @@ export function UiDebugLiveHud() {
           {/* Drawer Header */}
           <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2">
             <div className="flex items-center gap-2 min-w-0">
-              <CryptOrnament kind="arch-sigil" className="w-4 h-4 text-emerald-400" />
+              <Mascot role="necromancer" size={20} />
               <span className="font-semibold text-bone truncate">Live State HUD</span>
             </div>
             <div className="flex items-center gap-1.5">
@@ -170,7 +170,7 @@ export function UiDebugLiveHud() {
               <span>Client Route</span>
               <span>DOM Elements: {domCount}</span>
             </div>
-            <div className="text-[11px] text-emerald-300 break-all">
+            <div className="text-[11px] text-parchment break-all">
               {clientState.pathname}
               {clientState.search}
             </div>
@@ -307,7 +307,7 @@ export function UiDebugLiveHud() {
         type="button"
         data-testid="ui-debug-hud-toggle"
         onClick={() => setExpanded((prev) => !prev)}
-        className="crypt-panel-engraved px-3 py-1.5 flex items-center gap-2 hover:border-emerald-400/45 transition-colors cursor-pointer shadow-xl"
+        className="crypt-panel-engraved px-3 py-1.5 flex items-center gap-2 hover:border-[var(--kiro-purple)] transition-colors cursor-pointer shadow-xl"
       >
         <span
           aria-hidden="true"
@@ -315,7 +315,7 @@ export function UiDebugLiveHud() {
             diagLocked
               ? "bg-amber-400"
               : health?.ok
-              ? "bg-emerald-400 crypt-pulse-emerald"
+              ? "bg-[var(--state-risen)] crypt-pulse"
               : healthError
               ? "bg-rose-400"
               : "bg-neutral-400"
@@ -325,7 +325,7 @@ export function UiDebugLiveHud() {
         <span className="text-[10px] text-ash">
           streams:{clientState.activeRuns.length} · dom:{domCount}
         </span>
-        <span className="text-[10px] text-emerald-300">
+        <span className="text-[10px] text-ash">
           {expanded ? "▼" : "▲"}
         </span>
       </button>

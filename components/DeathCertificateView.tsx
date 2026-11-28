@@ -9,8 +9,8 @@ import type {
 } from "@/lib/exhume/death-certificate";
 import { postControl } from "@/lib/ui/api";
 import { routes } from "@/lib/ui/run-routes";
-import { CryptOrnament } from "./ui/CryptOrnament";
 import { Mascot } from "./ui/Mascot";
+import { SealBadge } from "./ui/SealBadge";
 import { StateGlyph } from "./ui/StateGlyph";
 import { StatusPill } from "./ui/StatusPill";
 import { ReceiptViewer } from "./ReceiptViewer";
@@ -276,15 +276,7 @@ export function DeathCertificateView({
         {/* Seal Stamp & SHA-256 Fingerprint */}
         <div className="flex items-center gap-3.5 shrink-0">
           <span className="crypt-stamp is-pressing" aria-hidden="true">
-            <CryptOrnament
-              kind="wax-seal"
-              sealed={!isHealthy}
-              className={`w-12 h-12 ${
-                isHealthy
-                  ? "text-[var(--necromancy-emerald-bright)]"
-                  : "text-[var(--crimson-seal)]"
-              }`}
-            />
+            <SealBadge variant={isHealthy ? "check" : "shield"} size={44} />
           </span>
           <div className="crypt-well px-3 py-2 text-left sm:text-right">
             <span className="text-xs text-[var(--fg-ash)] block">

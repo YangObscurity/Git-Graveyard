@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import { CryptOrnament } from "./ui/CryptOrnament";
+import { Mascot } from "./ui/Mascot";
 import { StateGlyph } from "./ui/StateGlyph";
 import { StatusPill } from "./ui/StatusPill";
 import { GlossedTerm } from "@/components/GlossedTerm";
@@ -52,10 +52,7 @@ export function LegionNecromancerChannel({
     >
       <div className="flex flex-col gap-3 border-b border-[var(--border-hairline)] pb-3.5">
         <div className="flex items-start gap-2.5">
-          <CryptOrnament
-            kind="arch-sigil"
-            className="w-5 h-5 text-[var(--state-risen-fg)] mt-0.5 shrink-0"
-          />
+          <Mascot role="necromancer" size={32} className="mt-0.5 shrink-0" />
           <div>
             <h2 className="t-h3 text-base sm:text-lg font-bold text-[var(--fg-bone)]">
               <GlossedTerm term="Necromancer" /> Channel
@@ -79,7 +76,7 @@ export function LegionNecromancerChannel({
                 onClick={() => setActiveFilter(filter)}
                 className={`px-3 py-1.5 text-xs rounded-lg border transition-colors ${
                   isSelected
-                    ? "bg-[var(--necromancy-emerald-dim)] text-[var(--state-risen-fg)] border-[var(--necromancy-emerald-border)] font-semibold"
+                    ? "bg-[var(--kiro-purple-soft)] text-[var(--fg-bone)] border-[var(--kiro-purple)] font-semibold"
                     : "bg-[var(--bg-recessed)] text-[var(--fg-ash)] border-[var(--border-hairline)] hover:text-[var(--fg-bone)] hover:border-[var(--border-engraved)]"
                 }`}
               >
@@ -124,7 +121,7 @@ export function LegionNecromancerChannel({
                 : entry.type === "ask"
                 ? "border-l-4 border-l-[var(--arcane-amber)]"
                 : entry.type === "approval"
-                ? "border-l-4 border-l-[var(--necromancy-emerald)]"
+                ? "border-l-4 border-l-[var(--state-risen)]"
                 : "border-l-4 border-l-[var(--border-engraved)]";
 
             return (

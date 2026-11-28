@@ -14,7 +14,7 @@ export interface PactDiffProps {
 
 function classifyDiffLine(line: string): string {
   if (line.startsWith("+") && !line.startsWith("+++")) {
-    return "bg-emerald-950/35 text-[var(--state-risen-fg)] border-l-2 border-l-emerald-400/70";
+    return "bg-[var(--state-risen-bg)] text-[var(--state-risen-fg)] border-l-2 border-l-[var(--state-risen)]";
   }
   if (line.startsWith("-") && !line.startsWith("---")) {
     return "bg-rose-950/35 text-[var(--state-fail-fg)] border-l-2 border-l-rose-400/70";
@@ -85,7 +85,7 @@ export function PactDiff({
             {addedTaskIds.length > 0 && (
               <div
                 data-testid="pact-diff-added"
-                className="px-2.5 py-1 rounded bg-emerald-950/50 border border-emerald-500/40 text-[var(--state-risen-fg)]"
+                className="px-2.5 py-1 rounded bg-[var(--state-risen-bg)] border border-[var(--state-risen-border)] text-[var(--state-risen-fg)]"
               >
                 Added: {addedTaskIds.join(", ")}
               </div>

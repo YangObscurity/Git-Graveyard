@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { CryptOrnament } from "@/components/ui/CryptOrnament";
+import { Mascot } from "@/components/ui/Mascot";
 
 export default function NotFound() {
   return (
@@ -10,7 +10,7 @@ export default function NotFound() {
         data-ui-state="ready"
         className="max-w-2xl mx-auto crypt-panel-engraved p-10 text-center space-y-4"
       >
-        <CryptOrnament kind="tomb-arch" className="w-28 h-9 text-ash mx-auto" />
+        <Mascot role="exhumer" size={56} className="mx-auto" />
         <h1 className="font-serif-ritual text-2xl md:text-3xl font-bold text-bone">
           Nothing is buried here
         </h1>

@@ -100,7 +100,7 @@ function layout(tasks: TaskNode[]): { positioned: Positioned[]; width: number; h
 function verdictToneClass(verdict?: string | null): string {
   const v = (verdict ?? "").toLowerCase();
   if (v === "approve" || v === "approved" || v === "pass")
-    return "border-[var(--necromancy-emerald-border)] bg-[var(--necromancy-emerald-dim)] text-[var(--state-risen-fg)]";
+    return "border-[var(--state-risen-border)] bg-[var(--state-risen-bg)] text-[var(--state-risen-fg)]";
   if (v === "reject" || v === "rejected" || v === "fail" || v === "failed")
     return "border-[var(--crimson-seal-border)] bg-[var(--crimson-seal-dim)] text-[var(--state-fail-fg)]";
   return "border-[var(--arcane-amber-border)] bg-[var(--arcane-amber-dim)] text-[var(--state-wait-fg)]";
@@ -120,11 +120,11 @@ function normalizeGraphNodeState(state: string): string {
 function stateToneClass(state: string): string {
   const normalized = normalizeGraphNodeState(state);
   if (normalized === "merged")
-    return "border-[var(--necromancy-emerald-border)] border-t-[var(--necromancy-emerald)]";
+    return "border-[var(--state-risen-border)] border-t-[var(--state-risen)]";
   if (normalized === "failed" || normalized === "rejected")
     return "border-[var(--crimson-seal-border)] border-t-[var(--crimson-seal)]";
   if (normalized === "running")
-    return "border-[var(--necromancy-emerald-border)] border-t-[var(--necromancy-emerald-bright)]";
+    return "border-[var(--spectral-violet-border)] border-t-[var(--kiro-purple)]";
   if (normalized === "in_review")
     return "border-[var(--arcane-amber-border)] border-t-[var(--arcane-amber)]";
   return "border-[var(--border-engraved)] border-dashed";
