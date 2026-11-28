@@ -1,14 +1,14 @@
 "use client";
 
-import React, { useMemo } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import type {
   CryptMap as CryptMapModel,
-  CryptPlot,
   CryptPulse,
 } from "@/lib/ui/crypt-map-model";
+import { layoutCryptPlots, type Rect } from "@/lib/ui/replay-layout";
 import { Altar } from "./Altar";
 import { CryptPlotCard } from "./CryptPlotCard";
-import { CryptEdgeLayer, type Point2D } from "./CryptEdgeLayer";
+import { CryptEdgeLayer } from "./CryptEdgeLayer";
 import { CryptLegend } from "./CryptLegend";
 
 export interface CryptMapProps {
@@ -23,124 +23,8 @@ export interface CryptMapProps {
   altarBumpKey?: number;
 }
 
-const CANVAS_WIDTH = 820;
-const CANVAS_HEIGHT = 540;
-
-interface PlacedPlot {
-  plot: CryptPlot;
-  x: number;
-  y: number;
-  large: boolean;
-  compact: boolean;
-}
-
-function computePlotLayout(plots: readonly CryptPlot[]): {
-  altarPos: Point2D;
-  needsYouPos: Point2D;
-  wardenPos: Point2D;
-  placedPlots: PlacedPlot[];
-} {
-  const taskPlots = plots.filter((p) => p.kind === "task");
-  const staffPlot = plots.find((p) => p.kind === "staff") ?? null;
-
-  const needsYouPos: Point2D = { x: CANVAS_WIDTH - 96, y: 46 };
-  const wardenPos: Point2D = { x: 96, y: 46 };
-  const placedPlots: PlacedPlot[] = [];
-
-  if (taskPlots.length === 0) {
-    const altarPos: Point2D = { x: CANVAS_WIDTH / 2, y: 210 };
-    if (staffPlot) {
-      placedPlots.push({
-        plot: staffPlot,
-        x: CANVAS_WIDTH / 2,
-        y: 385,
-        large: false,
-        compact: false,
-      });
-    }
-    return { altarPos, needsYouPos, wardenPos, placedPlots };
-  }
-
-  if (taskPlots.length === 1) {
-    const altarPos: Point2D = { x: CANVAS_WIDTH / 2, y: 122 };
-    placedPlots.push({
-      plot: taskPlots[0],
-      x: CANVAS_WIDTH / 2,
-      y: 328,
-      large: true,
-      compact: false,
-    });
-    if (staffPlot) {
-      placedPlots.push({
-        plot: staffPlot,
-        x: 122,
-        y: 446,
-        large: false,
-        compact: false,
-      });
-    }
-    return { altarPos, needsYouPos, wardenPos, placedPlots };
-  }
-
-  const altarPos: Point2D = { x: CANVAS_WIDTH / 2, y: CANVAS_HEIGHT / 2 };
-
-  if (taskPlots.length <= 8) {
-    const rx = 278;
-    const ry = 176;
-    taskPlots.forEach((plot, i) => {
-      const angle = -Math.PI / 2 + (i * 2 * Math.PI) / taskPlots.length;
-      placedPlots.push({
-        plot,
-        x: altarPos.x + Math.cos(angle) * rx,
-        y: altarPos.y + Math.sin(angle) * ry,
-        large: false,
-        compact: taskPlots.length > 5,
-      });
-    });
-  } else {
-    const innerCount = Math.min(6, Math.ceil(taskPlots.length / 2));
-    const outerCount = taskPlots.length - innerCount;
-    const innerRx = 200;
-    const innerRy = 128;
-    const outerRx = 328;
-    const outerRy = 210;
-
-    taskPlots.forEach((plot, i) => {
-      if (i < innerCount) {
-        const angle = -Math.PI / 2 + (i * 2 * Math.PI) / innerCount;
-        placedPlots.push({
-          plot,
-          x: altarPos.x + Math.cos(angle) * innerRx,
-          y: altarPos.y + Math.sin(angle) * innerRy,
-          large: false,
-          compact: true,
-        });
-      } else {
-        const idx = i - innerCount;
-        const angle = -Math.PI / 2 + ((idx + 0.5) * 2 * Math.PI) / outerCount;
-        placedPlots.push({
-          plot,
-          x: altarPos.x + Math.cos(angle) * outerRx,
-          y: altarPos.y + Math.sin(angle) * outerRy,
-          large: false,
-          compact: true,
-        });
-      }
-    });
-  }
-
-  if (staffPlot) {
-    placedPlots.push({
-      plot: staffPlot,
-      x: 110,
-      y: CANVAS_HEIGHT - 68,
-      large: false,
-      compact: true,
-    });
-  }
-
-  return { altarPos, needsYouPos, wardenPos, placedPlots };
-}
+const DEFAULT_CRYPT_WIDTH = 720;
+const MIN_CRYPT_HEIGHT = 420;
 
 export function CryptMap({
   map,
@@ -153,35 +37,59 @@ export function CryptMap({
   recentlyMergedPlotIds,
   altarBumpKey = 0,
 }: CryptMapProps) {
-  const layout = useMemo(() => computePlotLayout(map.plots), [map.plots]);
+  const wellRef = useRef<HTMLDivElement | null>(null);
+  const [measuredWidth, setMeasuredWidth] = useState<number>(DEFAULT_CRYPT_WIDTH);
 
-  const positions = useMemo(() => {
-    const pos = new Map<string, Point2D>();
-    pos.set("altar", layout.altarPos);
-    pos.set("necromancer", layout.altarPos);
-    pos.set("owner", layout.needsYouPos);
-    pos.set("warden", layout.wardenPos);
-
-    for (const placed of layout.placedPlots) {
-      const point = { x: placed.x, y: placed.y };
-      pos.set(placed.plot.id, point);
-      if (placed.plot.taskId) {
-        pos.set(placed.plot.taskId, point);
+  useEffect(() => {
+    const el = wellRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const update = () => {
+      const w = Math.floor(el.clientWidth);
+      if (w > 0) {
+        setMeasuredWidth(Math.max(540, w));
       }
-      for (const resident of placed.plot.residents) {
-        pos.set(resident.id, point);
-        if (resident.skeletonId) {
-          pos.set(resident.skeletonId, point);
-        }
-      }
-    }
-    return pos;
-  }, [layout]);
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const waitingCount = useMemo(
     () => map.edges.filter((e) => e.kind === "waiting").length,
     [map.edges]
   );
+
+  const layout = useMemo(
+    () =>
+      layoutCryptPlots(map.plots, {
+        width: measuredWidth,
+        minHeight: MIN_CRYPT_HEIGHT,
+        waitingCount,
+      }),
+    [map.plots, measuredWidth, waitingCount]
+  );
+
+  const rects = useMemo(() => {
+    const mapRects = new Map<string, Rect>();
+    mapRects.set("altar", layout.altarRect);
+    mapRects.set("necromancer", layout.altarRect);
+    mapRects.set("owner", layout.needsYouRect);
+
+    for (const placed of layout.plots) {
+      mapRects.set(placed.plot.id, placed.rect);
+      if (placed.plot.taskId) {
+        mapRects.set(placed.plot.taskId, placed.rect);
+      }
+      for (const resident of placed.plot.residents) {
+        mapRects.set(resident.id, placed.rect);
+        if (resident.skeletonId) {
+          mapRects.set(resident.skeletonId, placed.rect);
+        }
+      }
+    }
+    return mapRects;
+  }, [layout]);
 
   const necromancerHighlighted = hoveredSkeletonId === "necromancer";
 
@@ -189,7 +97,7 @@ export function CryptMap({
     <section
       data-testid="crypt-map"
       aria-label="Crypt task and resident map"
-      className="crypt-panel p-4 flex flex-col gap-3"
+      className="crypt-panel p-4 flex flex-col gap-3 h-full"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
@@ -205,16 +113,22 @@ export function CryptMap({
         </span>
       </div>
 
-      <div className="crypt-well relative w-full overflow-x-auto">
+      <div
+        ref={wellRef}
+        className="crypt-well relative w-full flex-1 flex items-center justify-center overflow-x-auto"
+      >
         <div
-          className="relative w-full min-w-[640px]"
-          style={{ aspectRatio: `${CANVAS_WIDTH} / ${CANVAS_HEIGHT}` }}
+          data-testid="crypt-map-canvas"
+          data-canvas-width={layout.width}
+          data-canvas-height={layout.height}
+          className="relative shrink-0"
+          style={{ width: `${layout.width}px`, height: `${layout.height}px` }}
         >
           <CryptEdgeLayer
-            width={CANVAS_WIDTH}
-            height={CANVAS_HEIGHT}
+            width={layout.width}
+            height={layout.height}
             edges={map.edges}
-            positions={positions}
+            rects={rects}
             pulse={pulse}
             pulseKey={pulseKey}
             reducedMotion={reducedMotion}
@@ -230,11 +144,12 @@ export function CryptMap({
             onFocus={() => onHoverSkeleton?.("owner")}
             onBlur={() => onHoverSkeleton?.(null)}
             style={{
-              left: `${(layout.needsYouPos.x / CANVAS_WIDTH) * 100}%`,
-              top: `${(layout.needsYouPos.y / CANVAS_HEIGHT) * 100}%`,
-              transform: "translate(-50%, -50%)",
+              left: `${layout.needsYouRect.x}px`,
+              top: `${layout.needsYouRect.y}px`,
+              width: `${layout.needsYouRect.width}px`,
+              height: `${layout.needsYouRect.height}px`,
             }}
-            className={`absolute z-10 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold border cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] ${
+            className={`absolute z-10 inline-flex items-center justify-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold border whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] ${
               waitingCount > 0
                 ? "border-[var(--arcane-amber-border)] bg-[var(--arcane-amber-dim)] text-[var(--state-wait-fg)]"
                 : "border-white/15 bg-[var(--bg-slab)] text-ash"
@@ -248,12 +163,14 @@ export function CryptMap({
 
           {/* Centre Altar */}
           <div
+            data-testid="crypt-altar-slot"
             style={{
-              left: `${(layout.altarPos.x / CANVAS_WIDTH) * 100}%`,
-              top: `${(layout.altarPos.y / CANVAS_HEIGHT) * 100}%`,
-              transform: "translate(-50%, -50%)",
+              left: `${layout.altarRect.x}px`,
+              top: `${layout.altarRect.y}px`,
+              width: `${layout.altarRect.width}px`,
+              height: `${layout.altarRect.height}px`,
             }}
-            className="absolute z-10"
+            className="absolute z-10 flex items-center justify-center"
           >
             <Altar
               key={`altar-${altarBumpKey}`}
@@ -262,18 +179,21 @@ export function CryptMap({
               bump={altarBumpKey > 0}
               reducedMotion={reducedMotion}
               highlighted={necromancerHighlighted}
+              className="w-full h-full"
               onHover={onHoverSkeleton}
             />
           </div>
 
           {/* Task & Staff plots */}
-          {layout.placedPlots.map((placed) => (
+          {layout.plots.map((placed) => (
             <div
               key={placed.plot.id}
+              data-testid={`crypt-plot-slot-${placed.plot.id}`}
               style={{
-                left: `${(placed.x / CANVAS_WIDTH) * 100}%`,
-                top: `${(placed.y / CANVAS_HEIGHT) * 100}%`,
-                transform: "translate(-50%, -50%)",
+                left: `${placed.rect.x}px`,
+                top: `${placed.rect.y}px`,
+                width: `${placed.rect.width}px`,
+                height: `${placed.rect.height}px`,
               }}
               className="absolute z-10"
             >
@@ -281,6 +201,8 @@ export function CryptMap({
                 plot={placed.plot}
                 large={placed.large}
                 compact={placed.compact}
+                width={placed.rect.width}
+                height={placed.rect.height}
                 hoveredSkeletonId={hoveredSkeletonId}
                 brieflyWorkingId={brieflyWorkingId}
                 mergeDraw={recentlyMergedPlotIds?.has(placed.plot.id) ?? false}

@@ -10,6 +10,7 @@ export interface AltarProps {
   bump?: boolean;
   reducedMotion?: boolean;
   highlighted?: boolean;
+  className?: string;
   onHover?: (skeletonId: string | null) => void;
 }
 
@@ -35,6 +36,7 @@ export function Altar({
   bump = false,
   reducedMotion = false,
   highlighted = false,
+  className = "",
   onHover,
 }: AltarProps) {
   const phaseLabel = formatPhaseLabel(altar.phase);
@@ -52,7 +54,7 @@ export function Altar({
       aria-label={`Altar: ${phaseLabel}, ${altar.mergedTasks} of ${altar.totalTasks} merged`}
       className={`crypt-altar-core px-5 py-3 flex flex-col items-center justify-center text-center gap-1 min-w-[164px] select-none focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] focus-visible:outline-offset-2 ${
         highlighted ? "ring-2 ring-[var(--candle-flame)]" : ""
-      } ${bumpClass}`.trim()}
+      } ${bumpClass} ${className}`.trim()}
     >
       <div className="flex items-center gap-2">
         <Mascot
