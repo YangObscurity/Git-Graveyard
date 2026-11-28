@@ -36,8 +36,8 @@ export default async function BuiltWithKiroPage() {
   );
 
   return (
-    <main className="min-h-[calc(100vh-3.5rem)] bg-transparent text-bone p-4 md:p-8 font-mono">
-      <div className="max-w-5xl mx-auto space-y-6">
+    <main className="crypt-page min-h-[calc(100vh-4rem)] bg-transparent text-bone p-4 sm:p-6 md:p-8">
+      <div className="max-w-6xl mx-auto space-y-8">
         <BuiltWithKiroView bundle={bundle} />
       </div>
     </main>

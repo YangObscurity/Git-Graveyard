@@ -100,6 +100,8 @@ export function parseDiffIntoHunks(rawDiff: string): DiffHunk[] {
   return hunks;
 }
 
+const LOCKFILE_RE = /(?:^|\/)(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml|Cargo\.lock|poetry\.lock|Gemfile\.lock)$/;
+
 export function ReliquaryDiffViewer({
   diff,
   hunks: initialHunks,
@@ -146,7 +148,7 @@ export function ReliquaryDiffViewer({
   if (noTasksMerged || (!diff && (!initialHunks || initialHunks.length === 0))) {
     return (
       <div
-        className="crypt-panel p-8 text-center font-mono space-y-2"
+        className="crypt-panel rounded-2xl p-8 text-center font-mono space-y-2"
         data-testid="reliquary-no-diff"
         data-ui-element="reliquary-diff"
         data-ui-state="empty"
@@ -186,18 +188,18 @@ export function ReliquaryDiffViewer({
 
   return (
     <div
-      className="crypt-panel overflow-hidden font-mono"
+      className="crypt-panel rounded-2xl overflow-hidden font-mono"
       data-testid="reliquary-diff-viewer"
       data-ui-element="reliquary-diff"
       data-ui-state="ready"
     >
-      <div className="flex flex-wrap justify-between items-center gap-3 bg-recessed/90 px-4 py-2.5 border-b border-white/10">
+      <div className="flex flex-wrap justify-between items-center gap-3 bg-[var(--bg-recessed)] px-5 py-3 border-b border-[var(--border-hairline)]">
         <div className="flex items-center gap-2.5 text-xs text-ash">
           <span>Hunks tagged by task ID and Grimoire rule:</span>
           <StatusPill
             tone="violet"
             label={`${effectiveHunks.length} hunks`}
-            className="text-[10px] px-2 py-0.5 normal-case tracking-normal"
+            className="text-xs px-2.5 py-0.5 normal-case tracking-normal"
           />
         </div>
         <div className="flex items-center space-x-2.5 text-xs">
@@ -208,7 +210,7 @@ export function ReliquaryDiffViewer({
             <button
               type="button"
               onClick={() => setUsePlainPre(!usePlainPre)}
-              className="crypt-btn-ghost text-xs px-2.5 py-1 rounded"
+              className="crypt-btn-ghost crypt-btn-sm rounded-xl"
               data-testid="toggle-diff-view"
             >
               Switch to {usePlainPre ? "Monaco" : "Plain pre"}
@@ -218,15 +220,15 @@ export function ReliquaryDiffViewer({
       </div>
 
       {fileList.length > 0 && (!monacoLoaded || monacoError || usePlainPre) && (
-        <div className="flex flex-wrap items-center gap-1.5 px-4 py-2 bg-crypt/60 border-b border-white/[0.06] text-[11px]">
+        <div className="flex flex-wrap items-center gap-2 px-5 py-2.5 bg-[var(--bg-crypt)] border-b border-[var(--border-hairline)] text-xs">
           <span className="text-dust uppercase tracking-wider mr-1">Files:</span>
           <button
             type="button"
             onClick={() => setSelectedFile("all")}
-            className={`px-2 py-0.5 rounded border transition-colors cursor-pointer ${
+            className={`px-2.5 py-1 rounded-lg border transition-colors cursor-pointer ${
               selectedFile === "all"
-                ? "bg-emerald-950/50 border-emerald-500/40 text-emerald-300"
-                : "bg-recessed border-white/10 text-ash hover:text-bone"
+                ? "bg-emerald-950/50 border-[var(--necromancy-emerald-border)] text-[var(--state-risen-fg)] font-semibold"
+                : "bg-[var(--bg-recessed)] border-[var(--border-hairline)] text-ash hover:text-bone"
             }`}
           >
             All ({effectiveHunks.length})
@@ -239,10 +241,10 @@ export function ReliquaryDiffViewer({
                 key={file}
                 type="button"
                 onClick={() => setSelectedFile(file)}
-                className={`px-2 py-0.5 rounded border transition-colors cursor-pointer ${
+                className={`px-2.5 py-1 rounded-lg border transition-colors cursor-pointer ${
                   active
-                    ? "bg-emerald-950/50 border-emerald-500/40 text-emerald-300"
-                    : "bg-recessed border-white/10 text-ash hover:text-bone"
+                    ? "bg-emerald-950/50 border-[var(--necromancy-emerald-border)] text-[var(--state-risen-fg)] font-semibold"
+                    : "bg-[var(--bg-recessed)] border-[var(--border-hairline)] text-ash hover:text-bone"
                 }`}
               >
                 {file} ({count})
@@ -264,7 +266,7 @@ export function ReliquaryDiffViewer({
                 tabIndex={0}
                 aria-label="Unified code diff fallback"
                 data-testid="pre-diff-loading-fallback"
-                className="crypt-well m-3 p-4 max-h-[500px] overflow-auto text-xs font-mono leading-relaxed whitespace-pre text-parchment"
+                className="crypt-well rounded-xl m-4 p-4 max-h-[500px] overflow-auto text-xs font-mono leading-relaxed whitespace-pre text-parchment"
               >
                 {fullRawText}
               </pre>
@@ -281,52 +283,40 @@ export function ReliquaryDiffViewer({
         </div>
       ) : (
         <div
-          className="crypt-well m-3 p-4 max-h-[600px] overflow-auto space-y-5"
+          className="crypt-well rounded-xl m-4 p-4 max-h-[600px] overflow-auto space-y-4"
           data-testid="pre-diff-container"
         >
           {visibleHunks.map((hunk, idx) => {
             const taskId = hunk.taskId ?? `task-${idx + 1}`;
             const ruleId = hunk.ruleId ?? "M2";
             const tagLabel = `[Task: ${taskId} | Rule: ${ruleId}]`;
+            const fileName = hunk.file || "all.patch";
+            const collapseLockfile =
+              selectedFile === "all" &&
+              fileList.length > 1 &&
+              LOCKFILE_RE.test(fileName);
 
-            return (
-              <div
-                key={hunk.id ?? idx}
-                className="space-y-1.5 border border-white/[0.08] rounded-md bg-crypt/80 p-3"
-                data-testid={`diff-hunk-${idx}`}
-              >
-                <div className="flex flex-wrap items-center justify-between text-xs pb-2 border-b border-white/[0.07] text-ash gap-2">
-                  <div className="font-semibold text-parchment">
-                    File: <span className="text-bone">{hunk.file || "all.patch"}</span>
-                  </div>
-                  <div
-                    className="px-2 py-0.5 rounded bg-amber-950/45 border border-[var(--arcane-amber-border)] text-amber-300 font-semibold text-[11px]"
-                    data-testid={`hunk-tag-${idx}`}
-                  >
-                    <span aria-hidden="true">[#] </span>
-                    {tagLabel}
-                  </div>
-                </div>
-
+            const hunkBody = (
+              <>
                 {hunk.header && (
-                  <div className="text-xs text-parchment font-semibold pt-1 border-l-2 border-violet-500/50 pl-2">
+                  <div className="text-xs text-parchment font-semibold pt-1 border-l-2 border-[var(--spectral-violet)] pl-2.5">
                     {hunk.header}
                   </div>
                 )}
 
                 <pre
                   tabIndex={0}
-                  aria-label={`Code diff for ${hunk.file || "all.patch"}`}
-                  className="text-xs font-mono leading-relaxed whitespace-pre overflow-x-auto pt-1"
+                  aria-label={`Code diff for ${fileName}`}
+                  className="crypt-diff text-xs font-mono leading-relaxed whitespace-pre overflow-x-auto pt-1"
                 >
                   {(hunk.lines ?? (hunk.rawText ? hunk.rawText.split("\n") : [])).map((line, lIdx) => {
-                    let lineClass = "text-parchment px-1.5";
+                    let lineClass = "crypt-diff__line";
                     if (line.startsWith("+") && !line.startsWith("+++")) {
-                      lineClass = "text-emerald-300 bg-emerald-950/35 border-l-2 border-emerald-500/50 px-1.5";
+                      lineClass = "crypt-diff__line crypt-diff__line--add";
                     } else if (line.startsWith("-") && !line.startsWith("---")) {
-                      lineClass = "text-rose-300 bg-rose-950/35 border-l-2 border-rose-500/50 px-1.5";
+                      lineClass = "crypt-diff__line crypt-diff__line--del";
                     } else if (line.startsWith("@@")) {
-                      lineClass = "text-bone bg-violet-950/25 border-l-2 border-violet-500/50 px-1.5";
+                      lineClass = "crypt-diff__line crypt-diff__line--hunk";
                     }
                     return (
                       <div key={lIdx} className={lineClass}>
@@ -335,6 +325,58 @@ export function ReliquaryDiffViewer({
                     );
                   })}
                 </pre>
+              </>
+            );
+
+            if (collapseLockfile) {
+              return (
+                <details
+                  key={hunk.id ?? idx}
+                  className="border border-[var(--border-hairline)] rounded-xl bg-[var(--bg-crypt)] p-3.5"
+                  data-testid={`diff-hunk-${idx}`}
+                >
+                  <summary className="cursor-pointer flex flex-wrap items-center justify-between text-xs text-ash gap-2">
+                    <span className="font-semibold text-parchment">
+                      Generated lockfile: <span className="text-bone">{fileName}</span>{" "}
+                      <span className="text-dust font-normal">
+                        ({(hunk.lines ?? []).length} lines, click to expand)
+                      </span>
+                    </span>
+                    <span
+                      className="px-2.5 py-0.5 rounded-md bg-amber-950/45 border border-[var(--arcane-amber-border)] text-[var(--state-wait-fg)] font-semibold text-xs"
+                      data-testid={`hunk-tag-${idx}`}
+                    >
+                      <span aria-hidden="true">[#] </span>
+                      {tagLabel}
+                    </span>
+                  </summary>
+                  <div className="mt-3 pt-2 border-t border-[var(--border-hairline)] space-y-2">
+                    {hunkBody}
+                  </div>
+                </details>
+              );
+            }
+
+            return (
+              <div
+                key={hunk.id ?? idx}
+                className="space-y-2 border border-[var(--border-hairline)] rounded-xl bg-[var(--bg-crypt)] p-4"
+                data-testid={`diff-hunk-${idx}`}
+              >
+                <div className="flex flex-wrap items-center justify-between text-xs pb-2 border-b border-[var(--border-hairline)] text-ash gap-2">
+                  <div className="font-semibold text-parchment">
+                    File: <span className="text-bone">{fileName}</span>
+                  </div>
+                  <div
+                    className="px-2.5 py-0.5 rounded-md bg-amber-950/45 border border-[var(--arcane-amber-border)] text-[var(--state-wait-fg)] font-semibold text-xs"
+                    data-testid={`hunk-tag-${idx}`}
+                  >
+                    <span aria-hidden="true">[#] </span>
+                    {tagLabel}
+                  </div>
+                </div>
+
+                {hunkBody}
               </div>
             );
           })}
