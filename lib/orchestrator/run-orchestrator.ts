@@ -408,6 +408,7 @@ export class RunOrchestrator extends EventEmitter {
   private readonly activeRuns: Map<string, RunExecutionHandle> = new Map();
   private readonly runDeferreds: Map<string, Deferred<PactApprovalInput>> =
     new Map();
+  private readonly runStartTimes: Map<string, number> = new Map();
   /**
    * Every runId this orchestrator has admitted or started. It is the ownership
    * marker for the shared `globalThis.__admissionQueue`: only entries for these
@@ -969,10 +970,15 @@ export class RunOrchestrator extends EventEmitter {
     const buildersBaseDir = path.join(runDir, "builders", "base");
     const wardenDir = path.join(runDir, "warden", "audit");
 
+    const runStartedAt =
+      typeof run?.startedAt === "number" && run.startedAt > 0
+        ? run.startedAt
+        : Date.now();
+    this.runStartTimes.set(runId, runStartedAt);
     this.host.runStore.updateRun(runId, {
       phase: "queued",
       queuePosition: null,
-      startedAt: run?.startedAt ?? Date.now(),
+      startedAt: runStartedAt,
     });
 
     // Per-run budget governor: caps are read from the run record. It is registered on the gateway so
@@ -1012,7 +1018,10 @@ export class RunOrchestrator extends EventEmitter {
       }
 
       lm.transitionTo("exhume");
-      this.host.runStore.updateRun(runId, { phase: "exhume" });
+      this.host.runStore.updateRun(runId, {
+        phase: "exhume",
+        startedAt: runStartedAt,
+      });
 
       if (!this.options.exhumeRunner) {
         fs.mkdirSync(runDir, { recursive: true });
@@ -1557,7 +1566,7 @@ export class RunOrchestrator extends EventEmitter {
       this.host.runStore.updateRun(runId, { phase: "report" });
 
       const taskSummary = scheduler.getSummary();
-      const allTasks = scheduler.getTasks();
+      const mappedTasks = this.mapSchedulerTasksForReport(scheduler);
 
       const evaluatedOutcome = evaluateReportOutcome({
         outcome: lm.outcome ?? undefined,
@@ -1565,17 +1574,10 @@ export class RunOrchestrator extends EventEmitter {
         buildPassed: finalCheckRes.buildPassed,
         testsPassed: finalCheckRes.testsPassed,
         hasTests: finalCheckRes.hasTests,
-        tasks: allTasks.map((t: any) => ({
-          id: t.id,
-          state: t.state,
-          merged: t.state === "merged",
-          failed: t.state === "failed",
-          abandoned: t.state === "abandoned",
-          skipped: t.state === "skipped",
-        })),
+        tasks: mappedTasks,
         mergedTasksCount: taskSummary.merged,
         failedTasksCount: taskSummary.failed,
-        totalTasksCount: allTasks.length,
+        totalTasksCount: mappedTasks.length,
       });
       lm.setOutcome(evaluatedOutcome);
 
@@ -1616,11 +1618,7 @@ export class RunOrchestrator extends EventEmitter {
           hasTests: finalCheckRes.hasTests,
         },
         deathCertificate: handle.deathCertificate,
-        tasks: allTasks.map((t: any) => ({
-          id: t.id,
-          state: t.state,
-          merged: t.state === "merged",
-        })),
+        tasks: mappedTasks,
       });
 
       const collector = new ArtifactCollector({
@@ -1760,7 +1758,7 @@ export class RunOrchestrator extends EventEmitter {
         outcome: evaluatedOutcome,
         manifest,
         artifactsStored: true,
-        startedAt: currentRun?.startedAt ?? undefined,
+        ...this.resolveFinalizeTiming(runId),
       });
       handle.finalizeResult = finalizeResult;
 
@@ -1772,6 +1770,7 @@ export class RunOrchestrator extends EventEmitter {
 
       return finalizeResult;
     } finally {
+      this.runStartTimes.delete(runId);
       // The run is over: drop its gateway registrations so a later run cannot inherit them.
       try {
         (this.host.gateway as any)?.clearRunGracefulStop?.(runId);
@@ -1892,6 +1891,7 @@ export class RunOrchestrator extends EventEmitter {
 
     const repoMeta = this.resolveRepoReportMeta(runId, handle, baseSha);
     const integrationHead = await this.resolveIntegrationHead(runId, gitDir);
+    const schedulerTasks = this.mapSchedulerTasksForReport(handle.scheduler);
 
     const reportArtifacts = buildReportStepArtifacts({
       runId,
@@ -1906,6 +1906,7 @@ export class RunOrchestrator extends EventEmitter {
       testsPassed: outcome === "healthy_already" ? true : false,
       hasTests: outcome === "healthy_already" ? true : false,
       deathCertificate: handle.deathCertificate,
+      ...(schedulerTasks.length > 0 ? { tasks: schedulerTasks } : {}),
     });
 
     const collector = new ArtifactCollector({
@@ -1951,6 +1952,7 @@ export class RunOrchestrator extends EventEmitter {
       manifest,
       artifactsStored: true,
       reason,
+      ...this.resolveFinalizeTiming(runId),
     });
     handle.finalizeResult = finalizeResult;
 
@@ -1990,6 +1992,7 @@ export class RunOrchestrator extends EventEmitter {
       outcome,
       reason,
       artifactsStored: true,
+      ...this.resolveFinalizeTiming(runId),
     });
 
     this.host.runStore.updateRun(runId, {
@@ -1999,6 +2002,61 @@ export class RunOrchestrator extends EventEmitter {
     });
 
     return result;
+  }
+
+  private mapSchedulerTasksForReport(scheduler?: Scheduler): Array<{
+    id: string;
+    state: string;
+    merged: boolean;
+    failed: boolean;
+    abandoned: boolean;
+    skipped: boolean;
+  }> {
+    if (!scheduler || typeof scheduler.getTasks !== "function") {
+      return [];
+    }
+    return scheduler.getTasks().map((t) => ({
+      id: t.id,
+      state: t.state,
+      merged: t.state === "merged",
+      failed: t.state === "failed",
+      abandoned: t.state === "abandoned",
+      skipped: t.state === "skipped",
+    }));
+  }
+
+  private resolveFinalizeTiming(runId: string): {
+    startedAt?: number;
+    durationMs?: number;
+  } {
+    const runRecord = this.host.runStore?.getRun?.(runId);
+    let startedAt =
+      typeof runRecord?.startedAt === "number" && runRecord.startedAt > 0
+        ? runRecord.startedAt
+        : this.runStartTimes.get(runId);
+
+    if (
+      typeof startedAt !== "number" &&
+      typeof this.host.eventStore?.getEvents === "function"
+    ) {
+      try {
+        const events = this.host.eventStore.getEvents(runId);
+        if (events.length > 0 && typeof events[0].ts === "number") {
+          startedAt = events[0].ts;
+        }
+      } catch {
+        // Ignore event store lookup errors when computing duration fallback.
+      }
+    }
+
+    if (typeof startedAt !== "number") {
+      return {};
+    }
+    const elapsed = Date.now() - startedAt;
+    if (elapsed > 0) {
+      return { startedAt };
+    }
+    return { startedAt, durationMs: 1 };
   }
 
   private resolveRepoReportMeta(
