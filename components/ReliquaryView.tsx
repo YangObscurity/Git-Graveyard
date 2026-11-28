@@ -6,8 +6,9 @@ import type { RunOutcome } from "@/lib/lifecycle/lifecycle-manager";
 import type { TaskState, EventEnvelope } from "@/lib/events/types";
 import { GATE_FOOTER } from "@/lib/copy/glossary";
 import { announceRunPhase } from "@/lib/ui/run-phase-bus";
-import { repoFromUrl, routes } from "@/lib/ui/run-routes";
+import { describeOutcome, repoFromUrl, routes } from "@/lib/ui/run-routes";
 import { CryptOrnament } from "@/components/ui/CryptOrnament";
+import { StateGlyph } from "@/components/ui/StateGlyph";
 import { StatusPill } from "@/components/ui/StatusPill";
 import {
   ReliquaryBeforeAfterTable,
@@ -75,39 +76,27 @@ export function formatOutcomeBannerText(
   if (o === "resurrected") {
     if (buildPassed === false || testsPassed === false) {
       if (buildPassed === true && testsPassed === false) {
-        return "Resurrected (build only)";
+        return describeOutcome("resurrected_build_only").label;
       }
-      return "Partially Resurrected";
+      return describeOutcome("partial").label;
     }
-    return "Resurrected";
+    return describeOutcome("resurrected").label;
   }
 
-  if (o === "resurrected_build_only") {
-    return "Resurrected (build only)";
-  }
-  if (o === "partial") {
-    return "Partially Resurrected";
-  }
-  if (o === "not_resurrected") {
-    return "Not Resurrected";
-  }
-  if (o === "healthy_already") {
-    return "Healthy Already";
-  }
-  if (o === "cancelled") {
-    return "Cancelled";
-  }
-  if (o === "killed") {
-    return "Killed";
-  }
-  if (o === "budget_stopped") {
-    return "Budget Exceeded";
-  }
-  if (o === "error") {
-    return "Error";
+  if (!o) {
+    return "Run Complete";
   }
 
-  return outcome ? String(outcome) : "Run Complete";
+  const described = describeOutcome(o);
+  if (
+    described.tone === "neutral" &&
+    o !== "cancelled" &&
+    described.label === o &&
+    outcome
+  ) {
+    return String(outcome);
+  }
+  return described.label;
 }
 
 /**
@@ -620,6 +609,8 @@ export function ReliquaryView({
         }
         if (parsed.owner) setOwner(parsed.owner);
         if (parsed.repo) setRepo(parsed.repo);
+        if (parsed.buildPassed !== undefined) setEventBuildPassed(parsed.buildPassed);
+        if (parsed.testsPassed !== undefined) setEventTestsPassed(parsed.testsPassed);
         if (parsed.tasks) setTasks(Object.values(parsed.tasks));
         if (parsed.artifacts) setArtifacts(parsed.artifacts);
         if (parsed.reportCheck) setReportCheckInfo(parsed.reportCheck);
@@ -782,7 +773,7 @@ export function ReliquaryView({
   if (loading) {
     return (
       <div
-        className="crypt-panel p-12 text-center font-mono space-y-3"
+        className="crypt-panel rounded-2xl p-12 text-center font-mono space-y-3"
         data-testid="reliquary-loading"
         data-ui-element="reliquary-view"
         data-ui-state="loading"
@@ -799,12 +790,12 @@ export function ReliquaryView({
   if (hidden) {
     return (
       <div
-        className="crypt-panel p-12 text-center font-mono space-y-3"
+        className="crypt-panel rounded-2xl p-12 text-center font-mono space-y-3"
         data-testid="reliquary-hidden"
         data-ui-element="reliquary-view"
         data-ui-state="error"
       >
-        <CryptOrnament kind="wax-seal" className="w-8 h-8 text-dust mx-auto" />
+        <CryptOrnament kind="wax-seal" sealed={false} className="w-10 h-10 text-ash mx-auto" />
         <h2 className="text-lg font-semibold text-bone">
           Removed by the owner
         </h2>
@@ -819,23 +810,23 @@ export function ReliquaryView({
   if (errorMessage) {
     return (
       <div
-        className="crypt-panel border-[var(--crimson-seal-border)] p-12 text-center font-mono space-y-4"
+        className="crypt-panel rounded-2xl border-[var(--crimson-seal-border)] p-12 text-center font-mono space-y-4"
         data-testid="reliquary-error"
         data-ui-element="reliquary-view"
         data-ui-state="error"
       >
-        <CryptOrnament kind="wax-seal" className="w-8 h-8 text-rose-400 mx-auto" />
-        <h2 className="text-lg font-semibold text-rose-400">
+        <CryptOrnament kind="wax-seal" sealed={false} className="w-10 h-10 text-[var(--crimson-seal-bright)] mx-auto" />
+        <h2 className="text-lg font-semibold text-[var(--state-fail-fg)]">
           {errorMessage}
         </h2>
         <p className="text-xs text-ash">
           Unable to display run artifacts. Plain words: verify the run ID and try again.
         </p>
         <div className="flex flex-wrap justify-center gap-3 pt-1">
-          <Link href={routes.history()} className="crypt-btn-ghost px-4 py-2 rounded text-xs">
+          <Link href={routes.history()} className="crypt-btn-ghost px-4 py-2 rounded-xl text-xs">
             Open History
           </Link>
-          <Link href={routes.gate()} className="crypt-btn-ghost px-4 py-2 rounded text-xs">
+          <Link href={routes.gate()} className="crypt-btn-ghost px-4 py-2 rounded-xl text-xs">
             Return to Gate
           </Link>
         </div>
@@ -848,33 +839,40 @@ export function ReliquaryView({
   const mergedTasks = effectiveTasks.filter((t) => t.state === "merged");
   const noTasksMerged = effectiveTasks.length > 0 && mergedTasks.length === 0;
 
-  // Derive pass/fail status for outcome banner calculation
+  // Derive pass/fail status for outcome banner calculation without assuming missing checks passed
   const buildRow = beforeAfterRows?.find((r) => r.key === "build");
   const testsRow = beforeAfterRows?.find((r) => r.key === "tests_repo");
 
   const buildStatus = buildRow?.after?.status?.toLowerCase();
-  const buildPassed =
+  const buildPassed: boolean | undefined =
     buildStatus && buildStatus !== "not run"
       ? buildStatus.includes("pass")
-      : eventBuildPassed ?? true;
+      : eventBuildPassed;
   const testsStatus = testsRow?.after?.status?.toLowerCase();
-  const testsPassed =
+  const testsPassed: boolean | undefined =
     testsStatus && testsStatus !== "not run"
       ? testsStatus.includes("pass")
-      : eventTestsPassed ?? true;
+      : eventTestsPassed;
 
   const outcomeBannerText = formatOutcomeBannerText(outcome, buildPassed, testsPassed);
 
   // Requirement 38.3: When outcome is partial, list what works and what does not from before/after table
-  const isPartial =
-    (outcome || "").toLowerCase() === "partial" ||
-    outcomeBannerText.toLowerCase().includes("partial");
-
   const normalizedOutcome = (outcome || "").toLowerCase();
+  const outcomeDesc = describeOutcome(normalizedOutcome);
+  const isPartial =
+    normalizedOutcome === "partial" ||
+    outcomeBannerText === describeOutcome("partial").label;
+
   const isResurrectedTone =
-    outcomeBannerText === "Resurrected" || normalizedOutcome === "healthy_already";
+    outcomeBannerText === describeOutcome("resurrected").label ||
+    normalizedOutcome === "healthy_already";
   const isAmberTone =
-    isPartial || normalizedOutcome === "resurrected_build_only";
+    isPartial ||
+    normalizedOutcome === "resurrected_build_only" ||
+    outcomeDesc.tone === "amber";
+  const hasVerifiedSeal = buildPassed === true && testsPassed === true;
+  const hasUnreportedVerification =
+    buildPassed === undefined || testsPassed === undefined;
 
   const reliquaryUiState:
     | "loading"
@@ -921,23 +919,22 @@ export function ReliquaryView({
       data-ui-state={reliquaryUiState}
     >
       {/* 1. Header & Outcome Banner */}
-      <section className="space-y-4" data-testid="reliquary-header-section">
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-4">
-          <div className="space-y-1">
-            <div className="text-[11px] text-emerald-400/90 uppercase tracking-[0.18em]">
-              Stage V · Git-Graveyard Reliquary
-            </div>
-            <h1 className="text-xl md:text-2xl font-bold text-bone font-mono tracking-tight">
+      <section className="space-y-5" data-testid="reliquary-header-section">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border-hairline)] pb-4">
+          <div className="space-y-1.5">
+            <h1 className="font-serif-ritual text-2xl md:text-3xl font-bold text-bone tracking-tight">
               Run: {runId}
             </h1>
             {hasRepoMetadata && owner && repo ? (
-              <div className="text-xs text-ash">
-                Target: <span className="text-parchment">{owner}/{repo}</span>
+              <div className="text-xs text-ash flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span>
+                  Target: <span className="text-parchment font-semibold">{owner}/{repo}</span>
+                </span>
                 {baseSha !== "0000000" && (
-                  <span className="ml-2 text-dust">base {baseSha.slice(0, 7)}</span>
+                  <span className="text-dust">base {baseSha.slice(0, 7)}</span>
                 )}
                 {headSha !== "0000000" && (
-                  <span className="ml-1 text-dust">→ head {headSha.slice(0, 7)}</span>
+                  <span className="text-dust">→ head {headSha.slice(0, 7)}</span>
                 )}
               </div>
             ) : null}
@@ -955,42 +952,79 @@ export function ReliquaryView({
         {/* Outcome Banner (Requirements 38.1 & 38.2) - wait until loaded or explicit initialOutcome */}
         {outcome && (
           <div
-            className={`crypt-panel-engraved p-6 ${
+            className={`crypt-panel-engraved rounded-2xl p-6 sm:p-8 ${
               isResurrectedTone
-                ? "border-[var(--necromancy-emerald-border)] shadow-[var(--glow-emerald)] bg-[radial-gradient(ellipse_at_top_left,rgba(16,185,129,0.16),transparent_65%)] text-emerald-300"
+                ? "border-[var(--necromancy-emerald-border)] shadow-[var(--glow-emerald)] bg-[radial-gradient(80%_120%_at_0%_50%,rgba(16,185,129,0.14),transparent_65%)]"
                 : isAmberTone
-                ? "border-[var(--arcane-amber-border)] shadow-[var(--glow-amber)] bg-[radial-gradient(ellipse_at_top_left,rgba(245,158,11,0.14),transparent_65%)] text-amber-300"
-                : "border-[var(--crimson-seal-border)] shadow-[var(--glow-crimson)] bg-[radial-gradient(ellipse_at_top_left,rgba(244,63,94,0.14),transparent_65%)] text-rose-300"
+                ? "border-[var(--arcane-amber-border)] shadow-[var(--glow-amber)] bg-[radial-gradient(80%_120%_at_0%_50%,rgba(245,158,11,0.12),transparent_65%)]"
+                : "border-[var(--crimson-seal-border)] shadow-[var(--glow-crimson)] bg-[radial-gradient(80%_120%_at_0%_50%,rgba(244,63,94,0.14),transparent_65%)]"
             }`}
             data-testid="reliquary-outcome-banner"
           >
-            <div className="flex items-start justify-between flex-wrap gap-4">
-              <div className="flex items-center gap-4">
-                <div className="crypt-well p-2.5 shrink-0">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+              <div className="flex items-center gap-5">
+                <div
+                  className={`crypt-well rounded-2xl p-3.5 shrink-0 border ${
+                    isResurrectedTone
+                      ? "border-[var(--necromancy-emerald-border)] bg-emerald-950/35"
+                      : isAmberTone
+                      ? "border-[var(--arcane-amber-border)] bg-amber-950/30"
+                      : "border-[var(--crimson-seal-border)] bg-rose-950/35"
+                  }`}
+                >
                   <CryptOrnament
                     kind="wax-seal"
-                    className={`w-8 h-8 ${
+                    sealed={isResurrectedTone || isAmberTone}
+                    className={`w-14 h-14 sm:w-16 sm:h-16 ${
                       isResurrectedTone
-                        ? "text-emerald-400"
+                        ? "text-[var(--necromancy-emerald-bright)]"
                         : isAmberTone
-                        ? "text-amber-400"
-                        : "text-rose-400"
+                        ? "text-[var(--arcane-amber-bright)]"
+                        : "text-[var(--crimson-seal-bright)]"
                     }`}
                   />
                 </div>
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2">
-                    <span className="text-[11px] uppercase tracking-wider text-ash">
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <span className="text-xs uppercase tracking-wider text-ash font-semibold">
                       Outcome
                     </span>
-                    <StatusPill
-                      tone={isResurrectedTone ? "emerald" : isAmberTone ? "amber" : "crimson"}
-                      label={isResurrectedTone ? "Seal Verified" : isAmberTone ? "Partial Seal" : "Forensic Seal"}
-                      className="text-[10px] px-2 py-0.5"
-                    />
+                    {isResurrectedTone ? (
+                      hasVerifiedSeal ? (
+                        <StatusPill
+                          tone="emerald"
+                          label="Seal Verified"
+                          icon={<StateGlyph family="risen" variant="seal" />}
+                        />
+                      ) : hasUnreportedVerification ? (
+                        <StatusPill
+                          tone="neutral"
+                          label="Not reported"
+                          icon={<StateGlyph family="idle" variant="dash" />}
+                        />
+                      ) : (
+                        <StatusPill
+                          tone="amber"
+                          label="Partial Seal"
+                          icon={<StateGlyph family="wait" variant="hourglass" />}
+                        />
+                      )
+                    ) : isAmberTone ? (
+                      <StatusPill
+                        tone="amber"
+                        label="Partial Seal"
+                        icon={<StateGlyph family="wait" variant="hourglass" />}
+                      />
+                    ) : (
+                      <StatusPill
+                        tone="crimson"
+                        label="Forensic Seal"
+                        icon={<StateGlyph family="fail" variant="seal-broken" />}
+                      />
+                    )}
                   </div>
                   <h2
-                    className="font-serif-ritual text-2xl md:text-3xl font-bold tracking-tight text-bone"
+                    className="font-serif-ritual text-3xl sm:text-4xl md:text-5xl font-bold tracking-tight text-bone"
                     data-testid="outcome-text"
                   >
                     {outcomeBannerText}
@@ -998,34 +1032,35 @@ export function ReliquaryView({
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="crypt-well px-2.5 py-1 text-xs text-emerald-300 font-mono">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className="crypt-well rounded-xl px-3 py-1.5 text-xs text-[var(--state-risen-fg)] font-mono">
                   graveyard/{runId}
                 </span>
                 <Link
                   href={`/replay/${encodeURIComponent(runId)}`}
-                  className="crypt-btn-primary px-3 py-1.5 text-xs rounded"
+                  className="crypt-btn-primary px-4 py-2 text-xs rounded-xl inline-flex items-center gap-1.5"
                 >
-                  ▶ Replay Run
+                  <StateGlyph family="risen" variant="play" className="text-white" />
+                  <span>Replay Run</span>
                 </Link>
                 <Link
                   href="/history"
-                  className="crypt-btn-ghost px-3 py-1.5 text-xs rounded"
+                  className="crypt-btn-ghost px-4 py-2 text-xs rounded-xl"
                 >
-                  History Vault
+                  History
                 </Link>
               </div>
             </div>
 
             {/* Requirement 38.3: What works and what does not for partial outcome */}
             {isPartial && (
-              <div className="mt-5 pt-4 border-t border-amber-500/30 space-y-3" data-testid="partial-breakdown">
-                <div className="text-xs font-semibold uppercase tracking-wider text-amber-200">
+              <div className="mt-6 pt-5 border-t border-[var(--arcane-amber-border)] space-y-3" data-testid="partial-breakdown">
+                <div className="text-xs font-semibold uppercase tracking-wider text-[var(--state-wait-fg)]">
                   Partial Resurrection Breakdown
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs font-mono">
-                  <div className="crypt-well space-y-1.5 p-3.5">
-                    <div className="font-semibold text-emerald-400">What works:</div>
+                  <div className="crypt-well rounded-xl space-y-1.5 p-4">
+                    <div className="font-semibold text-[var(--state-risen-fg)]">What works:</div>
                     <ul
                       className="list-disc list-inside space-y-1 text-parchment"
                       data-testid="partial-works-list"
@@ -1036,8 +1071,8 @@ export function ReliquaryView({
                       ))}
                     </ul>
                   </div>
-                  <div className="crypt-well space-y-1.5 p-3.5">
-                    <div className="font-semibold text-rose-400">What does not:</div>
+                  <div className="crypt-well rounded-xl space-y-1.5 p-4">
+                    <div className="font-semibold text-[var(--state-fail-fg)]">What does not:</div>
                     <ul
                       className="list-disc list-inside space-y-1 text-parchment"
                       data-testid="partial-does-not-work-list"
@@ -1058,23 +1093,26 @@ export function ReliquaryView({
         {!outcome && (
           <div
             data-testid="reliquary-in-progress"
-            className="crypt-panel p-5 border-l-2 border-l-amber-400 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs"
+            className="crypt-notice crypt-notice--wait rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs"
           >
-            <div className="space-y-1">
-              <h2 className="text-sm font-bold text-bone">
-                {packing ? "The run is finishing" : "This run has no outcome yet"}
-              </h2>
-              <p className="text-ash">
-                {packing
-                  ? "The final check and report are being written. The outcome appears here when the run ends."
-                  : `The outcome, diff and downloads appear here when the run ends.${
-                      runPhase ? ` Current phase: ${runPhase}.` : ""
-                    }`}
-              </p>
+            <div className="flex items-start gap-3">
+              <StateGlyph family="wait" variant="hourglass" />
+              <div className="space-y-1">
+                <h2 className="text-sm font-bold text-bone">
+                  {packing ? "The run is finishing" : "This run has no outcome yet"}
+                </h2>
+                <p className="text-ash">
+                  {packing
+                    ? "The final check and report are being written. The outcome appears here when the run ends."
+                    : `The outcome, diff and downloads appear here when the run ends.${
+                        runPhase ? ` Current phase: ${runPhase}.` : ""
+                      }`}
+                </p>
+              </div>
             </div>
             <Link
               href={routes.run(runId)}
-              className="crypt-btn-primary px-4 py-2 rounded text-xs shrink-0"
+              className="crypt-btn-primary px-4 py-2 rounded-xl text-xs shrink-0"
             >
               Go to the run
             </Link>
@@ -1084,17 +1122,20 @@ export function ReliquaryView({
         {/* Push status notice (Requirement 38.14) */}
         {pushInfo?.enabled && (
           <div
-            className="crypt-panel border-l-2 border-l-emerald-400/70 p-4 text-xs font-mono space-y-1.5 text-parchment"
+            className="crypt-notice crypt-notice--risen rounded-2xl p-4 text-xs font-mono text-parchment"
             data-testid="reliquary-push-notice"
           >
-            <div className="font-semibold text-bone">
-              Fork Push Target: {pushInfo.targetFork || "Owner Fork"}
-            </div>
-            <div>
-              Branch: <span className="crypt-well px-1.5 py-0.5 text-emerald-300">graveyard/{runId}</span>
-            </div>
-            <div className="text-ash">
-              The source repository is not touched.
+            <StateGlyph family="risen" variant="check" />
+            <div className="space-y-1.5">
+              <div className="font-semibold text-bone">
+                Fork Push Target: {pushInfo.targetFork || "Owner Fork"}
+              </div>
+              <div>
+                Branch: <span className="crypt-well px-2 py-0.5 rounded text-[var(--state-risen-fg)]">graveyard/{runId}</span>
+              </div>
+              <div className="text-ash">
+                The source repository is not touched.
+              </div>
             </div>
           </div>
         )}
@@ -1102,16 +1143,17 @@ export function ReliquaryView({
         {/* Model reading verification status (Requirement 38.15) */}
         {reportCheckInfo?.failed && (
           <div
-            className="crypt-panel border-l-2 border-l-rose-500 border-[var(--crimson-seal-border)] p-3.5 text-xs font-mono text-rose-300"
+            className="crypt-notice crypt-notice--fail rounded-2xl p-4 text-xs font-mono text-[var(--state-fail-fg)]"
             data-testid="reliquary-report-check-failed"
           >
-            The model reading failed verification.
+            <StateGlyph family="fail" variant="cross" />
+            <span>The model reading failed verification.</span>
           </div>
         )}
       </section>
 
       {/* 2. Before and After Table (Requirements 38.4 & 38.5) */}
-      <section className="space-y-3" data-testid="section-verification">
+      <section className="space-y-3 crypt-reveal" data-testid="section-verification">
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-xs font-semibold text-bone uppercase tracking-[0.16em]">
             01 · Verification (Before &amp; After)
@@ -1123,21 +1165,24 @@ export function ReliquaryView({
       <CryptOrnament kind="divider" />
 
       {/* 3. Diff Browser (Requirement 38.6 & 38.11) */}
-      <section className="space-y-3" data-testid="section-diff">
+      <section className="space-y-3 crypt-reveal" data-testid="section-diff">
         <h3 className="text-xs font-semibold text-bone uppercase tracking-[0.16em]">
           02 · Diff Browser
         </h3>
         {noTasksMerged && (
           <div
             data-testid="reliquary-no-tasks-merged"
-            className="crypt-panel border-l-2 border-l-amber-400/80 p-3.5 text-xs font-mono text-amber-200 space-y-1"
+            className="crypt-notice crypt-notice--wait rounded-2xl p-4 text-xs font-mono text-[var(--state-wait-fg)]"
           >
-            <div className="font-semibold text-bone">
-              No task merged during this run. There is no diff.
-            </div>
-            <div className="text-ash">
-              Only the Death Certificate and the run report are offered. The diff
-              download and the diff viewer are not available.
+            <StateGlyph family="wait" variant="hourglass" />
+            <div className="space-y-1">
+              <div className="font-semibold text-bone">
+                No task merged during this run. There is no diff.
+              </div>
+              <div className="text-ash">
+                Only the Death Certificate and the run report are offered. The diff
+                download and the diff viewer are not available.
+              </div>
             </div>
           </div>
         )}
@@ -1151,7 +1196,7 @@ export function ReliquaryView({
       <CryptOrnament kind="divider" />
 
       {/* 4. Task Ledger (Requirement 38.7) */}
-      <section className="space-y-3" data-testid="section-task-ledger">
+      <section className="space-y-3 crypt-reveal" data-testid="section-task-ledger">
         <h3 className="text-xs font-semibold text-bone uppercase tracking-[0.16em]">
           03 · Task Ledger
         </h3>
@@ -1161,7 +1206,7 @@ export function ReliquaryView({
       <CryptOrnament kind="divider" />
 
       {/* 5. Artifact Downloads (Requirements 38.8, 38.10, 38.11, 38.12) */}
-      <section className="space-y-3" data-testid="section-downloads">
+      <section className="space-y-3 crypt-reveal" data-testid="section-downloads">
         <h3 className="text-xs font-semibold text-bone uppercase tracking-[0.16em]">
           04 · Artifact Downloads
         </h3>
@@ -1177,17 +1222,19 @@ export function ReliquaryView({
           real repository metadata is available; placeholder fallbacks would
           produce broken clone/checkout commands. */}
       {hasRepoMetadata && owner && repo ? (
-        <OpenInKiroHandoff
-          owner={owner}
-          repo={repo}
-          baseSha={baseSha !== "0000000" ? baseSha : "BASE_SHA"}
-          runId={runId}
-          certificate={effectiveHandoffCertificate}
-        />
+        <div className="crypt-reveal">
+          <OpenInKiroHandoff
+            owner={owner}
+            repo={repo}
+            baseSha={baseSha !== "0000000" ? baseSha : "BASE_SHA"}
+            runId={runId}
+            certificate={effectiveHandoffCertificate}
+          />
+        </div>
       ) : (
         <p
           data-testid="open-in-kiro-unavailable"
-          className="crypt-panel p-5 font-mono text-xs text-ash"
+          className="kiro-panel rounded-2xl p-5 font-mono text-xs text-ash"
         >
           Open in Kiro handoff instructions are unavailable until the run records
           its repository.

@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { CryptOrnament } from "@/components/ui/CryptOrnament";
+import { StateGlyph } from "@/components/ui/StateGlyph";
 import { StatusPill } from "@/components/ui/StatusPill";
 import { KillSwitchModal, type KillSwitchModalLevel } from "@/components/KillSwitchModal";
 import { routes } from "@/lib/ui/run-routes";
@@ -393,45 +394,47 @@ export function AdminDashboard({
         data-testid="admin-signin"
         data-ui-element="admin-dashboard"
         data-ui-state="unauthenticated"
-        className="crypt-panel-engraved p-6 md:p-8 font-mono space-y-4 max-w-xl mx-auto"
+        className="crypt-panel-engraved rounded-2xl p-6 md:p-8 font-mono space-y-5 max-w-xl mx-auto"
       >
-        <div className="flex items-center gap-3">
-          <div className="p-2 rounded border border-[var(--necromancy-emerald-border)] bg-emerald-950/40 text-emerald-400">
+        <div className="flex items-center gap-3.5">
+          <div className="p-2.5 rounded-xl border border-[var(--necromancy-emerald-border)] bg-emerald-950/40 text-[var(--necromancy-emerald-bright)]">
             <CryptOrnament kind="arch-sigil" className="w-6 h-6" />
           </div>
           <div>
-            <div className="text-[10px] uppercase tracking-[0.2em] text-emerald-400/90 font-semibold">
+            <div className="text-xs uppercase tracking-[0.2em] text-[var(--state-risen-fg)] font-semibold">
               ADMIN
             </div>
-            <h1 className="text-xl font-bold text-bone">Admin sign-in</h1>
+            <h1 className="font-serif-ritual text-2xl md:text-3xl font-bold text-bone">Admin sign-in</h1>
           </div>
         </div>
         <p className="text-sm text-ash">
           Sign in to manage this Git-Graveyard deployment.
         </p>
-        <label htmlFor="admin-token" className="text-xs text-ash block">
-          Admin token
-        </label>
-        <input
-          id="admin-token"
-          data-testid="admin-token-input"
-          type="password"
-          value={token}
-          onChange={(event) => setToken(event.target.value)}
-          className="w-full crypt-well px-3 py-2 text-sm text-bone placeholder:text-dust focus:outline-none"
-          placeholder="Enter the admin token"
-        />
+        <div className="crypt-field">
+          <label htmlFor="admin-token" className="text-xs text-ash block font-semibold">
+            Admin token
+          </label>
+          <input
+            id="admin-token"
+            data-testid="admin-token-input"
+            type="password"
+            value={token}
+            onChange={(event) => setToken(event.target.value)}
+            className="crypt-input rounded-xl text-sm"
+            placeholder="Enter the admin token"
+          />
+        </div>
         <button
           type="button"
           data-testid="admin-signin-button"
           onClick={handleSignIn}
           disabled={signInPending}
-          className="crypt-btn-primary px-4 py-2 rounded text-sm disabled:opacity-50 disabled:cursor-not-allowed"
+          className="crypt-btn-primary px-5 py-2.5 rounded-xl text-sm disabled:opacity-50 disabled:cursor-not-allowed"
         >
           Sign in
         </button>
         {shownSignInError ? (
-          <p data-testid="admin-signin-error" className="text-xs text-red-300">
+          <p data-testid="admin-signin-error" className="text-xs text-[var(--state-fail-fg)]">
             {shownSignInError}
           </p>
         ) : null}
@@ -474,16 +477,16 @@ export function AdminDashboard({
       data-ui-state="authenticated"
       className="space-y-6 font-mono"
     >
-      <header className="crypt-panel-engraved p-5 md:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-start gap-3.5">
-          <div className="mt-0.5 p-2 rounded border border-[var(--necromancy-emerald-border)] bg-emerald-950/40 text-emerald-400">
+      <header className="crypt-panel-engraved rounded-2xl p-6 md:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-start gap-4">
+          <div className="mt-0.5 p-2.5 rounded-xl border border-[var(--necromancy-emerald-border)] bg-emerald-950/40 text-[var(--necromancy-emerald-bright)]">
             <CryptOrnament kind="arch-sigil" className="w-6 h-6" />
           </div>
           <div>
-            <div className="text-[10px] uppercase tracking-[0.2em] text-emerald-400/90 font-semibold">
+            <div className="text-xs uppercase tracking-[0.2em] text-[var(--state-risen-fg)] font-semibold">
               ADMIN
             </div>
-            <h1 className="text-xl md:text-2xl font-bold text-bone">Admin dashboard</h1>
+            <h1 className="font-serif-ritual text-2xl md:text-3xl font-bold text-bone">Admin dashboard</h1>
             <p className="text-xs text-ash mt-1">
               Signed in as {session.actor?.id ?? "owner"}
               {session.actor?.role ? ` (${session.actor.role})` : ""}.
@@ -496,16 +499,28 @@ export function AdminDashboard({
       {/* Requirement 44.14: production mode stays locked without a signed pre-promotion audit */}
       <section
         data-testid="admin-production-mode"
-        className="crypt-panel p-4 space-y-2 border-l-2 border-l-amber-400/70"
+        className="crypt-panel rounded-2xl p-5 space-y-3 border-l-2 border-l-[var(--arcane-amber)]"
       >
-        <h2 className="text-sm font-semibold text-bone">Necromancer production mode</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-base font-semibold text-bone">Necromancer production mode</h2>
+          <StatusPill
+            tone={auditVerified ? "emerald" : "neutral"}
+            label={auditVerified ? "Audit verified" : "Locked"}
+            icon={
+              <StateGlyph
+                family={auditVerified ? "risen" : "idle"}
+                variant={auditVerified ? "seal" : "lock"}
+              />
+            }
+          />
+        </div>
         {auditVerified ? (
-          <p data-testid="admin-production-unlocked" className="text-xs text-emerald-300">
+          <p data-testid="admin-production-unlocked" className="text-xs text-[var(--state-risen-fg)]">
             A signed pre-promotion audit record exists. The Necromancer can be switched
             to production mode.
           </p>
         ) : (
-          <p data-testid="admin-production-lock" className="text-xs text-amber-200">
+          <p data-testid="admin-production-lock" className="text-xs text-[var(--state-wait-fg)]">
             {PRODUCTION_LOCK_MESSAGE}
           </p>
         )}
@@ -516,7 +531,7 @@ export function AdminDashboard({
           type="button"
           data-testid="admin-production-toggle"
           disabled
-          className="crypt-btn-ghost px-3 py-1.5 rounded text-xs disabled:opacity-50 disabled:cursor-not-allowed"
+          className="crypt-btn-ghost crypt-btn-sm rounded-xl disabled:opacity-50 disabled:cursor-not-allowed"
         >
           Switch Necromancer to production mode
         </button>
@@ -526,21 +541,22 @@ export function AdminDashboard({
       {probeP15 && !probeP15.getUsageAdvertised ? (
         <section
           data-testid="admin-p15-credit-note"
-          className="crypt-panel p-4 text-xs text-amber-200 border-l-2 border-l-amber-400/70"
+          className="crypt-notice crypt-notice--wait rounded-2xl p-4 text-xs text-[var(--state-wait-fg)]"
         >
-          {P15_CREDIT_NOTE}
+          <StateGlyph family="wait" variant="hourglass" />
+          <span>{P15_CREDIT_NOTE}</span>
         </section>
       ) : null}
 
       {/* Invite codes */}
-      <section data-testid="admin-invite-codes" className="crypt-panel p-4 space-y-3">
-        <h2 className="text-sm font-semibold text-bone">Invite codes</h2>
+      <section data-testid="admin-invite-codes" className="crypt-panel rounded-2xl p-5 space-y-3">
+        <h2 className="text-base font-semibold text-bone">Invite codes</h2>
         {loading && inviteCodes === undefined ? (
           <p data-testid="admin-invite-loading" className="text-xs text-ash">
             Loading invite codes...
           </p>
         ) : sectionErrors.inviteCodes ? (
-          <p data-testid="admin-invite-error" className="text-xs text-red-300">
+          <p data-testid="admin-invite-error" className="text-xs text-[var(--state-fail-fg)]">
             {sectionErrors.inviteCodes}
           </p>
         ) : codes.length === 0 ? (
@@ -553,7 +569,7 @@ export function AdminDashboard({
               <li
                 key={code.codeHash}
                 data-testid="admin-invite-code-item"
-                className="crypt-well px-3 py-1.5 flex flex-wrap items-center justify-between gap-2"
+                className="crypt-well rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2"
               >
                 <span className="text-dust">
                   {code.label ?? "invite code"} | {code.codeHash.slice(0, 8)}
@@ -567,14 +583,14 @@ export function AdminDashboard({
         )}
       </section>
       {/* Finished runs: publish, redact and hide */}
-      <section data-testid="admin-runs" className="crypt-panel p-4 space-y-3">
-        <h2 className="text-sm font-semibold text-bone">Finished runs</h2>
+      <section data-testid="admin-runs" className="crypt-panel rounded-2xl p-5 space-y-4">
+        <h2 className="text-base font-semibold text-bone">Finished runs</h2>
         {loading && runs === undefined ? (
           <p data-testid="admin-runs-loading" className="text-xs text-ash">
             Loading runs...
           </p>
         ) : sectionErrors.runs ? (
-          <p data-testid="admin-runs-error" className="text-xs text-red-300">
+          <p data-testid="admin-runs-error" className="text-xs text-[var(--state-fail-fg)]">
             {sectionErrors.runs}
           </p>
         ) : finishedRuns.length === 0 ? (
@@ -589,21 +605,24 @@ export function AdminDashboard({
                 <li
                   key={run.runId}
                   data-testid={`admin-run-${run.runId}`}
-                  className="crypt-well p-3 space-y-2"
+                  className="crypt-well rounded-xl p-4 space-y-3"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-bone">
+                    <span className="text-sm font-semibold text-bone">
                       {run.repository ?? run.runId}
                     </span>
-                    <span className="text-[11px] text-dust">
-                      {run.isRemoved
-                        ? "Removed by the owner"
-                        : run.isPublished
-                        ? "Published"
-                        : "Not published"}
-                    </span>
+                    <StatusPill
+                      tone={run.isRemoved ? "crimson" : run.isPublished ? "emerald" : "neutral"}
+                      label={
+                        run.isRemoved
+                          ? "Removed by the owner"
+                          : run.isPublished
+                          ? "Published"
+                          : "Not published"
+                      }
+                    />
                   </div>
-                  <label className="flex items-center gap-2 text-[11px] text-ash">
+                  <label className="flex items-center gap-2.5 text-xs text-ash cursor-pointer">
                     <input
                       type="checkbox"
                       data-testid={`admin-review-confirm-${run.runId}`}
@@ -618,7 +637,7 @@ export function AdminDashboard({
                       data-testid={`admin-publish-${run.runId}`}
                       disabled={!isReviewed}
                       onClick={() => handleRunAction(run.runId, "publish")}
-                      className="crypt-btn-primary px-3 py-1 rounded text-[11px] disabled:opacity-50 disabled:cursor-not-allowed"
+                      className="crypt-btn-primary crypt-btn-sm rounded-xl disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       Publish to History
                     </button>
@@ -626,7 +645,7 @@ export function AdminDashboard({
                       type="button"
                       data-testid={`admin-redact-${run.runId}`}
                       onClick={() => openRedactForm(run.runId)}
-                      className="crypt-btn-ghost px-3 py-1 rounded text-[11px]"
+                      className="crypt-btn-ghost crypt-btn-sm rounded-xl"
                     >
                       Redact
                     </button>
@@ -634,7 +653,7 @@ export function AdminDashboard({
                       type="button"
                       data-testid={`admin-hide-${run.runId}`}
                       onClick={() => handleRunAction(run.runId, "hide")}
-                      className="crypt-btn-ghost px-3 py-1 rounded text-[11px]"
+                      className="crypt-btn-ghost crypt-btn-sm rounded-xl"
                     >
                       Hide (Removed by the owner)
                     </button>
@@ -642,11 +661,11 @@ export function AdminDashboard({
                   {redactTarget === run.runId ? (
                     <div
                       data-testid={`admin-redact-form-${run.runId}`}
-                      className="crypt-well p-2 space-y-1.5 border border-white/10"
+                      className="crypt-panel rounded-xl p-3.5 space-y-2.5 border-[var(--border-engraved)]"
                     >
                       <label
                         htmlFor={`admin-redact-fields-${run.runId}`}
-                        className="text-[11px] text-ash block"
+                        className="text-xs text-ash block"
                       >
                         Redaction fields (comma separated): {ALLOWED_REDACTION_FIELDS.join(", ")}
                       </label>
@@ -657,12 +676,12 @@ export function AdminDashboard({
                         value={redactFieldsInput}
                         onChange={(event) => setRedactFieldsInput(event.target.value)}
                         placeholder="logs, diff"
-                        className="w-full crypt-well px-2 py-1 text-[11px] text-bone placeholder:text-dust focus:outline-none"
+                        className="crypt-input rounded-xl text-xs"
                       />
                       {redactError ? (
                         <p
                           data-testid={`admin-redact-error-${run.runId}`}
-                          className="text-[11px] text-red-300"
+                          className="text-xs text-[var(--state-fail-fg)]"
                         >
                           {redactError}
                         </p>
@@ -672,7 +691,7 @@ export function AdminDashboard({
                           type="button"
                           data-testid={`admin-redact-submit-${run.runId}`}
                           onClick={() => submitRedact(run.runId)}
-                          className="crypt-btn-primary px-3 py-1 rounded text-[11px]"
+                          className="crypt-btn-primary crypt-btn-sm rounded-xl"
                         >
                           Apply redaction
                         </button>
@@ -680,7 +699,7 @@ export function AdminDashboard({
                           type="button"
                           data-testid={`admin-redact-cancel-${run.runId}`}
                           onClick={closeRedactForm}
-                          className="crypt-btn-ghost px-3 py-1 rounded text-[11px]"
+                          className="crypt-btn-ghost crypt-btn-sm rounded-xl"
                         >
                           Cancel
                         </button>
@@ -692,37 +711,49 @@ export function AdminDashboard({
             })}
           </ul>
         )}
-        <p data-testid="admin-publish-gate" className="text-[11px] text-dust">
+        <p data-testid="admin-publish-gate" className="text-xs text-dust">
           Publishing to History requires an explicit Admin review and redaction
           confirmation.
         </p>
         {runActionError ? (
-          <p data-testid="admin-run-action-error" className="text-xs text-red-300">
+          <p data-testid="admin-run-action-error" className="text-xs text-[var(--state-fail-fg)]">
             {runActionError}
           </p>
         ) : null}
       </section>
 
       {/* Kill switch */}
-      <section data-testid="admin-kill-switch" className="crypt-panel p-4 space-y-2">
-        <h2 className="text-sm font-semibold text-bone">Kill switch</h2>
+      <section
+        data-testid="admin-kill-switch"
+        className={`crypt-panel crypt-alarm rounded-2xl p-5 space-y-3 border-[var(--crimson-seal-border)] ${
+          killSwitchOpen || killSwitchResult ? "is-ringing" : ""
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-base font-semibold text-bone">Kill switch</h2>
+          <StatusPill
+            tone="crimson"
+            label="Emergency stop"
+            icon={<StateGlyph family="fail" variant="seal-broken" />}
+          />
+        </div>
         {killCountsKnown ? (
           <p data-testid="admin-kill-switch-counts" className="text-xs text-ash">
             {active} active and {queued} queued runs are affected by a kill-switch
             level.
           </p>
         ) : (
-          <p data-testid="admin-kill-switch-unavailable" className="text-xs text-amber-200">
+          <p data-testid="admin-kill-switch-unavailable" className="text-xs text-[var(--state-wait-fg)]">
             {KILL_SWITCH_UNAVAILABLE_MESSAGE}
           </p>
         )}
         {sectionErrors.queue ? (
-          <p data-testid="admin-queue-error" className="text-xs text-red-300">
+          <p data-testid="admin-queue-error" className="text-xs text-[var(--state-fail-fg)]">
             {sectionErrors.queue}
           </p>
         ) : null}
         {killSwitchResult ? (
-          <p data-testid="admin-kill-switch-result" className="text-xs text-emerald-300">
+          <p data-testid="admin-kill-switch-result" className="text-xs text-[var(--state-risen-fg)]">
             {killSwitchResult}
           </p>
         ) : null}
@@ -730,7 +761,7 @@ export function AdminDashboard({
           type="button"
           data-testid="admin-open-kill-switch"
           onClick={openKillSwitch}
-          className="crypt-btn-ghost px-3 py-1.5 rounded text-xs"
+          className="crypt-btn-danger crypt-btn-sm rounded-xl"
         >
           Open kill switch
         </button>
@@ -749,9 +780,9 @@ export function AdminDashboard({
         <Link
           href={routes.history()}
           data-testid="admin-history-link"
-          className="crypt-btn-ghost px-3 py-1.5 rounded text-xs"
+          className="crypt-btn-ghost px-4 py-2 rounded-xl text-xs"
         >
-          History Vault
+          History
         </Link>
       </footer>
     </div>

@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 
+import { StateGlyph } from "@/components/ui/StateGlyph";
 import { killSwitchConfirmationPhrase } from "@/lib/admin/kill-switch";
 
 // Re-exported so existing callers keep importing the phrase builder from the modal module.
@@ -192,23 +193,28 @@ export function KillSwitchModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="kill-switch-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 font-mono"
+      className="modal-scrim fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 font-mono"
     >
-      <div className="crypt-panel-engraved w-full max-w-2xl p-5 space-y-4 max-h-[90vh] overflow-auto">
+      <div className="crypt-panel-engraved rounded-2xl border-[var(--crimson-seal-border)] w-full max-w-2xl p-6 space-y-5 max-h-[90vh] overflow-auto">
         <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2 id="kill-switch-title" className="text-lg font-bold text-bone">Kill switch</h2>
-            <p className="text-xs text-ash mt-1">
-              Every level halts new admission. Each level states how many active and
-              queued runs it affects before it acts.
-            </p>
+          <div className="flex items-start gap-3">
+            <div className="crypt-well rounded-xl p-2.5 border-[var(--crimson-seal-border)] shrink-0">
+              <StateGlyph family="fail" variant="seal-broken" className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 id="kill-switch-title" className="text-lg font-bold text-bone">Kill switch</h2>
+              <p className="text-xs text-ash mt-1">
+                Every level halts new admission. Each level states how many active and
+                queued runs it affects before it acts.
+              </p>
+            </div>
           </div>
           {onClose ? (
             <button
               type="button"
               data-testid="kill-switch-close"
               onClick={onClose}
-              className="crypt-btn-ghost px-3 py-1 rounded text-xs"
+              className="crypt-btn-ghost crypt-btn-sm rounded-xl shrink-0"
             >
               Close
             </button>
@@ -227,8 +233,8 @@ export function KillSwitchModal({
                 key={level}
                 data-testid={`kill-switch-level-${level}`}
                 data-ui-state={isSelected ? "selected" : "idle"}
-                className={`crypt-well p-3.5 space-y-2 border ${
-                  isSelected ? "border-[var(--crimson-seal-border)]" : "border-white/10"
+                className={`crypt-well rounded-xl p-4 space-y-2 border ${
+                  isSelected ? "border-[var(--crimson-seal-border)] bg-rose-950/20" : "border-[var(--border-hairline)]"
                 }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -240,7 +246,7 @@ export function KillSwitchModal({
                       setSelected(level);
                       setTyped("");
                     }}
-                    className="crypt-btn-ghost px-2.5 py-1 rounded text-[11px]"
+                    className="crypt-btn-ghost crypt-btn-sm rounded-xl"
                   >
                     {isSelected ? "Selected" : "Select"}
                   </button>
@@ -254,10 +260,10 @@ export function KillSwitchModal({
                     ? killSwitchAffectedSummary(level, activeRunCount, queuedRunCount)
                     : "Loading affected run count…"}
                 </p>
-                <p className="text-[11px] text-dust">
+                <p className="text-xs text-dust">
                   {countsLoaded ? (
                     <>
-                      Type <span className="text-amber-200">{levelPhrase}</span> to confirm.
+                      Type <span className="text-[var(--state-wait-fg)]">{levelPhrase}</span> to confirm.
                     </>
                   ) : (
                     "Waiting for the current affected run count."
@@ -268,8 +274,8 @@ export function KillSwitchModal({
           })}
         </div>
 
-        <div className="space-y-2 border-t border-white/10 pt-3">
-          <label htmlFor="kill-switch-confirmation" className="text-xs text-ash block">
+        <div className="space-y-3 border-t border-[var(--border-hairline)] pt-4">
+          <label htmlFor="kill-switch-confirmation" className="text-xs text-ash block font-semibold">
             Confirmation phrase for {KILL_SWITCH_LEVEL_COPY[selected].title}
           </label>
           <input
@@ -279,13 +285,13 @@ export function KillSwitchModal({
             value={typed}
             onChange={(event) => setTyped(event.target.value)}
             placeholder={phrase}
-            className="w-full crypt-well px-3 py-1.5 text-xs text-bone placeholder:text-dust focus:outline-none"
+            className="crypt-input rounded-xl text-xs"
           />
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span data-testid="kill-switch-required-phrase" className="text-[11px] text-dust">
+            <span data-testid="kill-switch-required-phrase" className="text-xs text-dust">
               {countsLoaded ? (
                 <>
-                  Required phrase: <span className="text-amber-200">{phrase}</span>
+                  Required phrase: <span className="text-[var(--state-wait-fg)]">{phrase}</span>
                 </>
               ) : (
                 "Required phrase: waiting for the current affected run count."
@@ -296,13 +302,13 @@ export function KillSwitchModal({
               data-testid="kill-switch-confirm"
               disabled={!armed}
               onClick={handleConfirm}
-              className="crypt-btn-primary px-3 py-1.5 rounded text-xs disabled:opacity-50 disabled:cursor-not-allowed"
+              className="crypt-btn-danger crypt-btn-sm rounded-xl disabled:opacity-50 disabled:cursor-not-allowed"
             >
               Execute {KILL_SWITCH_LEVEL_COPY[selected].title}
             </button>
           </div>
           {error ? (
-            <p data-testid="kill-switch-error" className="text-xs text-red-300">
+            <p data-testid="kill-switch-error" className="text-xs text-[var(--state-fail-fg)]">
               {error}
             </p>
           ) : null}
