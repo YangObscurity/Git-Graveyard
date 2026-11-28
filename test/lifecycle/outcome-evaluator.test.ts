@@ -154,6 +154,24 @@ test("outcome-evaluator: evaluateReportOutcome pure function behavior", async (t
     assert.equal(outcome, "resurrected_build_only");
   });
 
+  await t.test("all tasks merged with no tests but build never ran -> not resurrected_build_only (Requirements 26.14, 41.3)", () => {
+    const tasks = [
+      { id: "t1", state: "merged" },
+      { id: "t2", state: "merged" },
+    ];
+    for (const buildPassed of [null, undefined]) {
+      const outcome = evaluateReportOutcome({
+        tasks,
+        installPassed: null,
+        buildPassed,
+        testsPassed: null,
+        hasTests: false,
+      });
+      assert.notEqual(outcome, "resurrected_build_only");
+      assert.equal(outcome, "partial");
+    }
+  });
+
   await t.test("repo installation failure -> not_resurrected (Requirement 41.1)", () => {
     const tasks = [
       { id: "t1", state: "merged" },

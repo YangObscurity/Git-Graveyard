@@ -520,10 +520,8 @@ export function evaluateReportOutcome(
     if (buildPassed === false) {
       return "not_resurrected";
     }
-    // If buildPassed is null/unspecified but all tasks merged without tests
-    if (mergedCount > 0 && !hasIncompleteTasks) {
-      return "resurrected_build_only";
-    }
+    // A build that did not run is not a passing build: resurrected_build_only
+    // needs buildPassed === true (Requirements 26.14, 41.3).
   }
 
   // Requirement 26.3: When evaluating for resurrected, assign resurrected only
