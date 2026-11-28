@@ -3,6 +3,8 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { describeOutcome } from "@/lib/ui/run-routes";
+import { CryptOrnament } from "./ui/CryptOrnament";
+import { StateGlyph } from "./ui/StateGlyph";
 import { StatusPill, type StatusPillProps } from "./ui/StatusPill";
 
 export interface RecentRunItem {
@@ -102,12 +104,9 @@ export function RecentRuns({ limit = 5, initialRuns }: RecentRunsProps) {
         data-testid="recent-runs-loading"
         data-ui-element="recent-runs"
         data-ui-state="loading"
-        className="crypt-panel p-5 text-ash text-xs font-mono flex items-center gap-3"
+        className="crypt-panel p-4 text-[var(--fg-ash)] text-xs font-mono flex items-center gap-3"
       >
-        <span
-          aria-hidden="true"
-          className="w-2 h-2 rounded-full bg-emerald-400/80 crypt-pulse-emerald shrink-0"
-        />
+        <CryptOrnament kind="candle" size="sm" flicker />
         <span>Loading recent runs...</span>
       </div>
     );
@@ -119,9 +118,10 @@ export function RecentRuns({ limit = 5, initialRuns }: RecentRunsProps) {
         data-testid="recent-runs-error"
         data-ui-element="recent-runs"
         data-ui-state="error"
-        className="crypt-panel p-5 border-l-2 border-l-rose-500 border-rose-500/35 bg-rose-950/20 text-rose-300 text-xs font-mono"
+        className="crypt-panel crypt-notice crypt-notice--fail p-4 text-[var(--state-fail-fg)] text-xs font-mono"
       >
-        {error}
+        <StateGlyph family="fail" />
+        <span>{error}</span>
       </div>
     );
   }
@@ -132,19 +132,25 @@ export function RecentRuns({ limit = 5, initialRuns }: RecentRunsProps) {
         data-testid="recent-runs-empty"
         data-ui-element="recent-runs"
         data-ui-state="empty"
-        className="crypt-panel p-6 text-ash text-xs font-mono text-center"
+        className="crypt-panel p-6 text-center space-y-2"
       >
-        No recorded runs yet.
+        <StateGlyph family="idle" variant="coffin" className="w-6 h-6 mx-auto" />
+        <h3 className="text-sm font-semibold text-[var(--fg-bone)]">
+          No Recorded Runs
+        </h3>
+        <p className="text-xs text-[var(--fg-ash)] font-mono">
+          No recorded runs yet.
+        </p>
       </div>
     );
   }
 
   return (
-    <div
+    <ul
       data-testid="recent-runs-list"
       data-ui-element="recent-runs"
       data-ui-state="populated"
-      className="crypt-panel divide-y divide-white/[0.06] overflow-hidden font-mono"
+      className="crypt-panel divide-y divide-[var(--border-hairline)] overflow-hidden font-mono list-none m-0 p-0"
     >
       {runs.map((run) => {
         const repoDisplay =
@@ -160,53 +166,62 @@ export function RecentRuns({ limit = 5, initialRuns }: RecentRunsProps) {
         const isLivePulse = !run.outcome;
 
         return (
-          <div
+          <li
             key={run.runId}
             data-testid={`recent-run-${run.runId}`}
-            className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 hover:bg-slab-hover/80 transition-colors"
+            className="headstone-row items-start hover:bg-[var(--bg-slab-hover)] transition-colors"
           >
-            <div className="flex flex-wrap items-center gap-2.5 min-w-0">
-              <span
-                data-testid="recorded-run-label"
-                className="px-2 py-0.5 rounded text-[10px] uppercase tracking-wider font-semibold bg-recessed text-ash border border-white/10 shrink-0"
-              >
-                Recorded run
-              </span>
-              <span
-                data-testid="recent-run-repo"
-                className="font-semibold text-sm text-bone truncate"
-              >
-                {repoDisplay}
-              </span>
-              <StatusPill
-                testId="recent-run-outcome"
-                tone={tone}
-                pulse={isLivePulse}
-                label={outcomeDisplay}
-              />
-            </div>
-            <div className="flex items-center gap-3 text-xs text-ash shrink-0">
-              <span data-testid="recent-run-date" className="text-dust tabular-nums">
-                {dateDisplay}
-              </span>
-              <div className="flex items-center gap-2">
-                <Link
-                  href={`/replay/${encodeURIComponent(run.runId)}`}
-                  className="crypt-btn-ghost px-2.5 py-1 rounded text-[11px]"
+            <CryptOrnament
+              kind="arch-sigil"
+              className="headstone-row__glyph w-5 h-5 text-[var(--fg-ash)] mt-0.5"
+            />
+            <div className="headstone-row__main min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  data-testid="recent-run-repo"
+                  className="font-semibold text-sm text-[var(--fg-bone)] truncate"
                 >
-                  Replay
-                </Link>
-                <Link
-                  href={`/runs/${encodeURIComponent(run.runId)}/relic`}
-                  className="px-2 py-1 rounded text-[11px] text-ash hover:text-emerald-300 border border-transparent hover:border-emerald-500/30 transition-colors"
+                  {repoDisplay}
+                </span>
+                <span
+                  data-testid="recorded-run-label"
+                  className="px-2 py-0.5 rounded-[var(--radius-tag)] text-xs font-semibold bg-[var(--bg-recessed)] text-[var(--fg-ash)] border border-[var(--border-hairline)] shrink-0"
                 >
-                  Relics
-                </Link>
+                  Recorded run
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                <StatusPill
+                  testId="recent-run-outcome"
+                  tone={tone}
+                  pulse={isLivePulse}
+                  label={outcomeDisplay}
+                />
+                <span
+                  data-testid="recent-run-date"
+                  className="text-[var(--fg-dust)] tabular-nums"
+                >
+                  {dateDisplay}
+                </span>
               </div>
             </div>
-          </div>
+            <div className="headstone-row__actions flex flex-wrap items-center gap-2">
+              <Link
+                href={`/replay/${encodeURIComponent(run.runId)}`}
+                className="crypt-btn-ghost crypt-btn-sm text-xs"
+              >
+                Replay
+              </Link>
+              <Link
+                href={`/runs/${encodeURIComponent(run.runId)}/relic`}
+                className="crypt-btn-ghost crypt-btn-sm text-xs"
+              >
+                Relics
+              </Link>
+            </div>
+          </li>
         );
       })}
-    </div>
+    </ul>
   );
 }

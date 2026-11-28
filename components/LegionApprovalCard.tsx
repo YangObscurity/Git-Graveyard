@@ -1,7 +1,9 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { announcePolite, formatExpiryAdvanceWarning } from "./a11y/AriaAnnouncer";
 import { CryptOrnament } from "./ui/CryptOrnament";
+import { StateGlyph } from "./ui/StateGlyph";
 import { StatusPill } from "./ui/StatusPill";
 
 export interface ApprovalData {
@@ -26,6 +28,8 @@ export interface LegionApprovalCardProps {
   ) => void;
   disabled?: boolean;
   submitting?: boolean;
+  /** Event/replay clock timestamp in ms; when provided, expiry is judged against it instead of Date.now(). */
+  referenceTimeMs?: number | null;
 }
 
 export function LegionApprovalCard({
@@ -33,46 +37,71 @@ export function LegionApprovalCard({
   onDecision,
   disabled = false,
   submitting = false,
+  referenceTimeMs,
 }: LegionApprovalCardProps) {
-  const [remainingText, setRemainingText] = useState<string>("");
+  const [liveNowMs, setLiveNowMs] = useState<number>(() =>
+    typeof referenceTimeMs === "number" ? referenceTimeMs : Date.now()
+  );
 
   useEffect(() => {
-    if (!approval.expiresAt) {
-      setRemainingText("No expiration deadline");
+    if (typeof referenceTimeMs === "number") {
       return;
     }
+    if (!approval.expiresAt) {
+      return;
+    }
+    setLiveNowMs(Date.now());
+    const interval = setInterval(() => setLiveNowMs(Date.now()), 1000);
+    return () => clearInterval(interval);
+  }, [approval.expiresAt, referenceTimeMs]);
 
-    function updateRemaining() {
-      const now = Date.now();
-      const diffMs = (approval.expiresAt ?? now) - now;
-      if (diffMs <= 0) {
-        setRemainingText("Expired");
-        return;
-      }
+  const effectiveNow =
+    typeof referenceTimeMs === "number" ? referenceTimeMs : liveNowMs;
+  const diffMs =
+    typeof approval.expiresAt === "number"
+      ? approval.expiresAt - effectiveNow
+      : null;
+  const isExpiredByTime = diffMs !== null && diffMs <= 0;
+
+  let remainingText = "Not reported";
+  if (diffMs !== null) {
+    if (diffMs <= 0) {
+      remainingText = "Expired: denied";
+    } else {
       const totalSec = Math.floor(diffMs / 1000);
       const mins = Math.floor(totalSec / 60);
       const secs = totalSec % 60;
-      setRemainingText(`Expires in ${mins}m ${secs.toString().padStart(2, "0")}s`);
+      remainingText = `Expires in ${mins}m ${secs.toString().padStart(2, "0")}s`;
     }
+  }
 
-    updateRemaining();
-    const interval = setInterval(updateRemaining, 1000);
-    return () => clearInterval(interval);
-  }, [approval.expiresAt]);
+  const announcedExpiredRef = useRef(false);
+  useEffect(() => {
+    if (typeof referenceTimeMs === "number") return;
+    if (isExpiredByTime && approval.status !== "resolved" && !announcedExpiredRef.current) {
+      announcedExpiredRef.current = true;
+      announcePolite("Approval expired; automatically denied.");
+    }
+  }, [approval.status, isExpiredByTime, referenceTimeMs]);
 
-  const exactCommand = approval.command || "(no command provided)";
-  const workingDir = approval.cwd || "/workspace";
-  const riskClass = approval.riskClass || "needs_approval";
-  const reason = approval.reason || "No explicit reason stated";
-  const requestingSkeleton = approval.skeletonId || "Unknown skeleton";
+  const exactCommand = approval.command || "Not reported";
+  const workingDir = approval.cwd || "Not reported";
+  const riskClass = approval.riskClass || "Not reported";
+  const reason = approval.reason || "Not reported";
+  const requestingSkeleton = approval.skeletonId || "Not reported";
   const expiryTimeText = approval.expiresAt
     ? `${new Date(approval.expiresAt).toISOString()} (${remainingText})`
-    : remainingText || "No expiration deadline";
+    : "Not reported";
 
   const isResolved = approval.status === "resolved";
   const isApproved =
     isResolved && (approval.resolution || "").toLowerCase().startsWith("approve");
-  const isRejected = isResolved && !isApproved;
+  const isRejected = (isResolved && !isApproved) || (!isResolved && isExpiredByTime);
+
+  const expiryWarning =
+    !isResolved && diffMs !== null && diffMs > 0
+      ? formatExpiryAdvanceWarning(diffMs / 1000, 15, "Approval")
+      : null;
 
   const uiState: "pending" | "submitting" | "approved" | "rejected" = submitting
     ? "submitting"
@@ -83,74 +112,133 @@ export function LegionApprovalCard({
     : "pending";
 
   const cardToneClass = isApproved
-    ? "border-emerald-500/45 shadow-[0_0_24px_-8px_rgba(16,185,129,0.28)]"
+    ? "border-[var(--necromancy-emerald-border)]"
     : isRejected
-    ? "border-rose-500/45 shadow-[0_0_24px_-8px_rgba(244,63,94,0.28)]"
-    : "border-amber-500/50 shadow-[0_0_24px_-8px_rgba(245,158,11,0.26)]";
+    ? "border-[var(--crimson-seal-border)]"
+    : expiryWarning
+    ? "border-[var(--arcane-amber)] shadow-[var(--shadow-slab),var(--glow-amber)]"
+    : "border-[var(--arcane-amber-border)]";
 
   const sealColorClass = isApproved
-    ? "text-emerald-400"
+    ? "text-[var(--state-risen-fg)]"
     : isRejected
-    ? "text-rose-400"
-    : "text-amber-400";
+    ? "text-[var(--state-fail-fg)]"
+    : "text-[var(--state-wait-fg)]";
+
+  const buttonsDisabled = disabled || submitting || isExpiredByTime;
+  const disabledReason = isExpiredByTime
+    ? "Approval expired (denied)"
+    : disabled
+    ? "Approval actions are disabled"
+    : undefined;
 
   return (
     <div
       data-ui-element="legion-approval-card"
       data-ui-state={uiState}
       data-approval-id={approval.approvalId}
-      className={`crypt-panel-engraved p-5 space-y-4 font-mono text-bone ${cardToneClass}`}
+      className={`crypt-panel-engraved rounded-2xl p-4 sm:p-5 space-y-4 text-[var(--fg-bone)] ${cardToneClass}`}
     >
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between border-b border-white/[0.08] pb-3 gap-2">
-        <div className="flex items-center gap-3 flex-wrap">
-          <CryptOrnament kind="wax-seal" className={`w-7 h-7 ${sealColorClass}`} />
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between border-b border-[var(--border-hairline)] pb-3 gap-2">
+        <div className="flex items-center gap-2.5 flex-wrap">
+          <CryptOrnament
+            kind="wax-seal"
+            sealed={!isRejected}
+            className={`w-7 h-7 ${sealColorClass}`}
+          />
           <StatusPill
             tone={isApproved ? "emerald" : isRejected ? "crimson" : "amber"}
-            pulse={!isResolved}
+            pulse={!isResolved && !isExpiredByTime}
             label={
               isResolved
                 ? isApproved
                   ? "Seal Approved"
                   : "Seal Denied"
+                : isExpiredByTime
+                ? "Seal Denied"
                 : "Approval Required"
+            }
+            icon={
+              <StateGlyph
+                family={isApproved ? "risen" : isRejected ? "fail" : "wait"}
+                variant={
+                  isApproved
+                    ? "seal"
+                    : isRejected
+                    ? "seal-broken"
+                    : "hourglass"
+                }
+              />
             }
             uiState={uiState}
           />
-          <span className="text-xs text-ash">ID: {approval.approvalId}</span>
+          <span className="font-mono text-xs text-[var(--fg-ash)]">
+            ID: {approval.approvalId}
+          </span>
         </div>
-        <div className="text-left sm:text-right text-xs text-amber-300">
+        <div
+          className={`font-mono text-left sm:text-right text-xs ${
+            isExpiredByTime
+              ? "text-[var(--state-fail-fg)]"
+              : "text-[var(--state-wait-fg)]"
+          }`}
+        >
           <span className="font-semibold tabular-nums">{remainingText}</span>
         </div>
       </div>
 
+      {expiryWarning && (
+        <div
+          data-testid="approval-expiry-warning"
+          role="alert"
+          className="crypt-notice crypt-notice--wait rounded-xl text-xs text-[var(--state-wait-fg)]"
+        >
+          <StateGlyph family="wait" variant="flame" />
+          <span>
+            {expiryWarning} Answer before the deadline. If it passes, the command
+            is denied and the Skeleton re-plans.
+          </span>
+        </div>
+      )}
+
+      {isExpiredByTime && !isResolved && (
+        <div
+          data-testid="approval-expired-notice"
+          className="crypt-notice crypt-notice--fail rounded-xl text-xs text-[var(--state-fail-fg)]"
+        >
+          <StateGlyph family="fail" variant="clock" />
+          <span>Approval expired; automatically denied.</span>
+        </div>
+      )}
+
       <div className="space-y-3 text-sm">
         <div>
-          <span className="text-[11px] uppercase tracking-wider text-dust block">
+          <span className="text-xs uppercase tracking-wider text-[var(--fg-ash)] block">
             Exact Command
           </span>
-          <code className="crypt-well text-xs md:text-sm text-amber-200 p-2.5 block overflow-x-auto mt-1">
+          <code className="crypt-well rounded-xl font-mono text-xs sm:text-sm text-[var(--fg-bone)] p-3 block overflow-x-auto mt-1.5">
             {exactCommand}
           </code>
         </div>
 
         {(approval.candidateSha256 || approval.grimoireSummary) && (
-          <div className="crypt-well p-3 grid grid-cols-1 md:grid-cols-2 gap-3 text-xs border-amber-500/20">
+          <div className="crypt-well rounded-xl p-3 grid grid-cols-1 gap-3 text-xs border-[var(--arcane-amber-border)]">
             {approval.candidateSha256 && (
               <div className="min-w-0">
-                <span className="text-[11px] uppercase tracking-wider text-dust block">
+                <span className="text-xs uppercase tracking-wider text-[var(--fg-ash)] block">
                   candidateSha256 Verification
                 </span>
-                <code className="text-emerald-300 break-all text-xs mt-0.5 block">
+                <code className="font-mono text-[var(--state-risen-fg)] break-all text-xs mt-0.5 block">
                   {approval.candidateSha256}
                 </code>
               </div>
             )}
             {approval.grimoireSummary && (
               <div>
-                <span className="text-[11px] uppercase tracking-wider text-dust block">
+                <span className="text-xs uppercase tracking-wider text-[var(--fg-ash)] block">
                   Grimoire Gate Summary
                 </span>
-                <span className="text-parchment mt-0.5 block">
+                <span className="text-[var(--fg-parchment)] mt-0.5 block">
                   {approval.grimoireSummary}
                 </span>
               </div>
@@ -158,66 +246,108 @@ export function LegionApprovalCard({
           </div>
         )}
 
-        <div className="crypt-well p-3 grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+        <div className="crypt-well rounded-xl p-3 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
           <div>
-            <span className="text-dust">Working Directory: </span>
-            <span className="text-bone">{workingDir}</span>
+            <span className="text-[var(--fg-ash)]">Working Directory: </span>
+            <span
+              className={`font-mono ${
+                approval.cwd ? "text-[var(--fg-bone)]" : "text-[var(--fg-dust)]"
+              }`}
+            >
+              {workingDir}
+            </span>
           </div>
           <div>
-            <span className="text-dust">Risk Class: </span>
-            <span className="text-amber-300 font-semibold">{riskClass}</span>
+            <span className="text-[var(--fg-ash)]">Risk Class: </span>
+            <span
+              className={
+                approval.riskClass
+                  ? "text-[var(--state-wait-fg)] font-semibold"
+                  : "text-[var(--fg-dust)]"
+              }
+            >
+              {riskClass}
+            </span>
           </div>
           <div>
-            <span className="text-dust">Requesting Skeleton: </span>
-            <span className="text-bone">{requestingSkeleton}</span>
+            <span className="text-[var(--fg-ash)]">Requesting Skeleton: </span>
+            <span
+              className={`font-mono ${
+                approval.skeletonId
+                  ? "text-[var(--fg-bone)]"
+                  : "text-[var(--fg-dust)]"
+              }`}
+            >
+              {requestingSkeleton}
+            </span>
           </div>
           <div>
-            <span className="text-dust">Expiry Time: </span>
-            <span className="text-parchment">{expiryTimeText}</span>
+            <span className="text-[var(--fg-ash)]">Expiry Time: </span>
+            <span
+              className={`font-mono ${
+                approval.expiresAt
+                  ? "text-[var(--fg-parchment)]"
+                  : "text-[var(--fg-dust)]"
+              }`}
+            >
+              {expiryTimeText}
+            </span>
           </div>
         </div>
 
         <div className="text-xs px-1">
-          <span className="text-dust">Reason: </span>
-          <span className="text-parchment">{reason}</span>
+          <span className="text-[var(--fg-ash)]">Reason: </span>
+          <span
+            className={
+              approval.reason
+                ? "text-[var(--fg-parchment)]"
+                : "text-[var(--fg-dust)]"
+            }
+          >
+            {reason}
+          </span>
         </div>
       </div>
 
       {isResolved ? (
-        <div className="text-xs text-ash border-t border-white/[0.08] pt-3">
+        <div className="text-xs text-[var(--fg-ash)] border-t border-[var(--border-hairline)] pt-3">
           Status: Resolved ({approval.resolution || "completed"})
         </div>
       ) : (
-        <div className="border-t border-white/[0.08] pt-3 flex flex-wrap gap-2">
+        <div className="border-t border-[var(--border-hairline)] pt-3 flex flex-wrap gap-2">
           <button
             type="button"
             onClick={() => onDecision?.(approval.approvalId, "approve_once")}
-            disabled={disabled || submitting}
-            className="crypt-btn-primary px-3 py-1.5 text-xs rounded"
+            disabled={buttonsDisabled}
+            title={disabledReason}
+            className="crypt-btn-primary crypt-btn-sm"
           >
             Approve once
           </button>
           <button
             type="button"
             onClick={() => onDecision?.(approval.approvalId, "approve_pattern")}
-            disabled={disabled || submitting}
-            className="crypt-btn-ghost px-3 py-1.5 text-xs rounded border-emerald-500/40 text-emerald-300 hover:border-emerald-400/60"
+            disabled={buttonsDisabled}
+            title={disabledReason}
+            className="crypt-btn-ghost crypt-btn-sm border-[var(--necromancy-emerald-border)] text-[var(--state-risen-fg)]"
           >
             Approve this pattern for the run
           </button>
           <button
             type="button"
             onClick={() => onDecision?.(approval.approvalId, "deny")}
-            disabled={disabled || submitting}
-            className="crypt-btn-ghost px-3 py-1.5 text-xs rounded"
+            disabled={buttonsDisabled}
+            title={disabledReason}
+            className="crypt-btn-ghost crypt-btn-sm"
           >
             Deny
           </button>
           <button
             type="button"
             onClick={() => onDecision?.(approval.approvalId, "deny_and_lay_to_rest")}
-            disabled={disabled || submitting}
-            className="crypt-btn-danger px-3 py-1.5 text-xs rounded"
+            disabled={buttonsDisabled}
+            title={disabledReason}
+            className="crypt-btn-danger crypt-btn-sm"
           >
             Deny and lay to rest
           </button>

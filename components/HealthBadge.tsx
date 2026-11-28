@@ -28,15 +28,15 @@ export interface HealthBadgeProps {
 
 const STATUS_STYLE_MAP: Record<string, string> = {
   loading:
-    "bg-[#0b0d11]/90 border-white/15 text-neutral-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]",
+    "bg-[var(--bg-slab)] border-[var(--border-engraved)] text-[var(--fg-ash)] shadow-[inset_0_1px_0_rgba(241,236,226,0.05)]",
   open:
-    "bg-emerald-950/35 border-[var(--necromancy-emerald-border)] text-emerald-200 shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_0_18px_-6px_rgba(16,185,129,0.45)]",
+    "bg-[var(--necromancy-emerald-dim)] border-[var(--necromancy-emerald-border)] text-[var(--state-risen-fg)] shadow-[inset_0_1px_0_rgba(241,236,226,0.06),0_0_18px_-6px_rgba(16,185,129,0.4)]",
   queue:
-    "bg-amber-950/35 border-[var(--arcane-amber-border)] text-amber-200 shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_0_18px_-6px_rgba(245,158,11,0.4)]",
+    "bg-[var(--arcane-amber-dim)] border-[var(--arcane-amber-border)] text-[var(--state-wait-fg)] shadow-[inset_0_1px_0_rgba(241,236,226,0.06),0_0_18px_-6px_rgba(245,158,11,0.35)]",
   paused:
-    "bg-amber-950/35 border-[var(--arcane-amber-border)] text-amber-200 shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_0_18px_-6px_rgba(245,158,11,0.35)]",
+    "bg-[var(--arcane-amber-dim)] border-[var(--arcane-amber-border)] text-[var(--state-wait-fg)] shadow-[inset_0_1px_0_rgba(241,236,226,0.06),0_0_18px_-6px_rgba(245,158,11,0.3)]",
   unavailable:
-    "bg-rose-950/35 border-[var(--crimson-seal-border)] text-rose-200 shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_0_18px_-6px_rgba(244,63,94,0.4)]",
+    "bg-[var(--crimson-seal-dim)] border-[var(--crimson-seal-border)] text-[var(--state-fail-fg)] shadow-[inset_0_1px_0_rgba(241,236,226,0.06),0_0_18px_-6px_rgba(244,63,94,0.35)]",
 };
 
 export function HealthBadge({
@@ -175,14 +175,14 @@ export function HealthBadge({
       data-testid="health-badge"
       data-ui-element="health-badge"
       data-ui-state={statusKey}
-      className={`inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-mono border backdrop-blur-xs transition-colors ${toneClasses}`}
+      className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-mono font-semibold border backdrop-blur-xs ${toneClasses}`}
       role="status"
       aria-live="polite"
     >
       {statusKey === "loading" && (
         <svg
           data-testid="health-badge-icon-loading"
-          className="w-3.5 h-3.5 animate-spin text-neutral-400"
+          className="w-3.5 h-3.5 animate-spin text-[var(--fg-ash)] shrink-0"
           fill="none"
           viewBox="0 0 24 24"
           stroke="currentColor"
@@ -207,7 +207,7 @@ export function HealthBadge({
       {statusKey === "open" && (
         <svg
           data-testid="health-badge-icon-open"
-          className="w-3.5 h-3.5 text-emerald-400"
+          className="w-3.5 h-3.5 text-[var(--state-risen-fg)] shrink-0"
           fill="none"
           viewBox="0 0 24 24"
           stroke="currentColor"
@@ -226,7 +226,7 @@ export function HealthBadge({
       {statusKey === "queue" && (
         <svg
           data-testid="health-badge-icon-queue"
-          className="w-3.5 h-3.5 text-amber-400"
+          className="w-3.5 h-3.5 text-[var(--state-wait-fg)] shrink-0"
           fill="none"
           viewBox="0 0 24 24"
           stroke="currentColor"
@@ -245,7 +245,7 @@ export function HealthBadge({
       {statusKey === "paused" && (
         <svg
           data-testid="health-badge-icon-paused"
-          className="w-3.5 h-3.5 text-amber-400"
+          className="w-3.5 h-3.5 text-[var(--state-wait-fg)] shrink-0"
           fill="none"
           viewBox="0 0 24 24"
           stroke="currentColor"
@@ -264,7 +264,7 @@ export function HealthBadge({
       {statusKey === "unavailable" && (
         <svg
           data-testid="health-badge-icon-unavailable"
-          className="w-3.5 h-3.5 text-rose-400"
+          className="w-3.5 h-3.5 text-[var(--state-fail-fg)] shrink-0"
           fill="none"
           viewBox="0 0 24 24"
           stroke="currentColor"

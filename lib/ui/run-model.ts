@@ -49,6 +49,7 @@ export interface RunCommand {
   step?: string;
   command: string;
   status: "running" | "passed" | "failed" | string;
+  skeletonId?: string;
   exitCode?: number | null;
   durationMs?: number;
   output?: string;
@@ -75,6 +76,10 @@ export interface RunSkeleton {
   state: string;
   taskIds: string[];
   attempt: number;
+  sessionId?: string | null;
+  modelId?: string | null;
+  startedAt?: number | null;
+  endedAt?: number | null;
   currentToolCall: {
     tool: string;
     toolCallId?: string;
@@ -108,6 +113,7 @@ export interface RunApproval {
   seq: number;
   command: string;
   cwd?: string;
+  riskClass?: string;
   reason?: string;
   skeletonId?: string;
   expiresAt?: number;
@@ -167,6 +173,8 @@ export interface RunView {
   /** Sequence numbers already applied. Makes the reducer idempotent. */
   seen: ReadonlySet<number>;
   lastSeq: number;
+  /** Timestamp of the latest event applied so far; null when no event carried ts. */
+  lastEventTs: number | null;
   phase: RunPhaseView;
   outcome: string | null;
   outcomeReason: string | null;
@@ -180,6 +188,10 @@ export interface RunView {
   pact: { version: number | null; approved: boolean };
   /** Budget ceilings recorded with the approved Pact; null until approved. */
   caps: Record<string, unknown> | null;
+  /** Budget percentages recorded by `budget.update` events (`data.percent`). */
+  budgetPercents: Record<string, number>;
+  /** Latest recorded `budget.update` percent, or null when none was recorded. */
+  latestBudgetPercent: { dimension?: string; percent: number } | null;
   skeletons: RunSkeleton[];
   tasks: RunTask[];
   approvals: RunApproval[];
@@ -215,6 +227,7 @@ export function createRunView(): RunView {
   return {
     seen: new Set<number>(),
     lastSeq: 0,
+    lastEventTs: null,
     phase: "unknown",
     outcome: null,
     outcomeReason: null,
@@ -226,6 +239,8 @@ export function createRunView(): RunView {
     certificate: null,
     pact: { version: null, approved: false },
     caps: null,
+    budgetPercents: {},
+    latestBudgetPercent: null,
     skeletons: [],
     tasks: [],
     approvals: [],
@@ -290,6 +305,8 @@ function toDraft(view: RunView): Draft {
     seen: new Set(view.seen),
     commands: view.commands.map((c) => ({ ...c })),
     pact: { ...view.pact },
+    budgetPercents: { ...view.budgetPercents },
+    latestBudgetPercent: view.latestBudgetPercent ? { ...view.latestBudgetPercent } : null,
     skeletons: view.skeletons.map((s) => ({ ...s })),
     tasks: view.tasks.map((t) => ({ ...t })),
     approvals: view.approvals.map((a) => ({ ...a })),
@@ -313,7 +330,7 @@ function setPhase(
     draft.endedAt = ts ?? null;
   }
   if (phase === "done") {
-    settleActiveSkeletons(draft, promoteStoppedOnSuccess);
+    settleActiveSkeletons(draft, promoteStoppedOnSuccess, ts);
   }
 }
 
@@ -326,6 +343,18 @@ const ACTIVE_SKELETON_STATES = new Set([
   "recovering",
   "awaiting_approval",
   "blocked",
+]);
+
+const TERMINAL_SKELETON_STATES = new Set([
+  "completed",
+  "done",
+  "merged",
+  "failed",
+  "error",
+  "stopped",
+  "laid_to_rest",
+  "abandoned",
+  "rejected",
 ]);
 
 const SUCCESSFUL_RUN_OUTCOMES = new Set([
@@ -347,7 +376,11 @@ function hasAllTasksMerged(draft: Draft, skeleton: RunSkeleton): boolean {
  * A concluded run has no live Skeletons: settle still-active ones according
  * to the run outcome (completed on success, stopped on failure/cancellation).
  */
-function settleActiveSkeletons(draft: Draft, promoteStoppedOnSuccess = false) {
+function settleActiveSkeletons(
+  draft: Draft,
+  promoteStoppedOnSuccess = false,
+  ts?: number
+) {
   const outcome = draft.outcome?.toLowerCase() ?? null;
   const succeeded = outcome !== null && SUCCESSFUL_RUN_OUTCOMES.has(outcome);
   const isPartial = outcome === "partial";
@@ -358,6 +391,9 @@ function settleActiveSkeletons(draft: Draft, promoteStoppedOnSuccess = false) {
     if (!ACTIVE_SKELETON_STATES.has(state) && !canPromoteStopped) continue;
     skeleton.state = shouldComplete ? "completed" : "stopped";
     skeleton.currentToolCall = null;
+    if (skeleton.endedAt == null) {
+      skeleton.endedAt = ts ?? draft.endedAt ?? skeleton.lastEvent?.ts ?? null;
+    }
   }
 }
 
@@ -396,6 +432,7 @@ function touchSkeleton(
   data: Record<string, unknown>
 ): RunSkeleton {
   let skeleton = draft.skeletons.find((s) => s.skeletonId === skeletonId);
+  const ts = num(event.ts);
   if (!skeleton) {
     skeleton = {
       skeletonId,
@@ -403,6 +440,10 @@ function touchSkeleton(
       state: "starting",
       taskIds: [],
       attempt: 1,
+      sessionId: str(data.sessionId) ?? null,
+      modelId: str(data.modelId) ?? str(data.model) ?? null,
+      startedAt: ts ?? null,
+      endedAt: null,
       currentToolCall: null,
       toolCallsCount: 0,
       logs: [],
@@ -413,6 +454,8 @@ function touchSkeleton(
       lastEvent: null,
     };
     draft.skeletons.push(skeleton);
+  } else if (skeleton.startedAt == null && ts !== undefined) {
+    skeleton.startedAt = ts;
   }
 
   skeleton.lastEvent = {
@@ -511,6 +554,7 @@ function applyOne(draft: Draft, event: RunEvent) {
         step: str(data.step),
         command,
         status: "running",
+        ...(skeletonId ? { skeletonId } : {}),
         ...(logRef ? { logRef } : {}),
       });
       break;
@@ -649,6 +693,7 @@ function applyOne(draft: Draft, event: RunEvent) {
         seq: event.seq,
         command: commandLineOf(data) ?? "(command not recorded)",
         cwd: str(data.cwd),
+        riskClass: str(data.riskClass),
         reason: str(data.reason) ?? str(data.summary) ?? str(data.detail),
         skeletonId,
         expiresAt: num(data.expiresAt),
@@ -684,7 +729,7 @@ function applyOne(draft: Draft, event: RunEvent) {
       const decision = str(data.decision) ?? "resolved";
       const approval = draft.approvals.find((a) => a.approvalId === approvalId);
       const alreadyResolved =
-        approval?.status === "resolved" ||
+        (approval?.status === "resolved" && approval.resolution !== "denied (expired)") ||
         draft.channel.some(
           (c) => c.kind === "approval.resolved" && c.approvalId === approvalId
         );
@@ -824,6 +869,19 @@ function applyOne(draft: Draft, event: RunEvent) {
       break;
     }
 
+    case "budget.update": {
+      const percent = num(data.percent);
+      const dimension = str(data.dimension);
+      if (percent !== undefined) {
+        const clamped = Math.max(0, Math.min(100, percent));
+        if (dimension) {
+          draft.budgetPercents[dimension] = clamped;
+        }
+        draft.latestBudgetPercent = { dimension, percent: clamped };
+      }
+      break;
+    }
+
     case "artifact.ready": {
       const path = str(data.path);
       if (!path) break;
@@ -856,9 +914,11 @@ function applyOne(draft: Draft, event: RunEvent) {
         note = "Tool call interrupted by user.";
       } else if (kind === "skeleton.reraised") {
         skeleton.state = "running";
+        skeleton.endedAt = null;
         note = "Skeleton re-raised by user.";
       } else if (kind === "skeleton.laid_to_rest") {
         skeleton.state = "laid_to_rest";
+        skeleton.endedAt = skeleton.endedAt ?? ts ?? null;
         skeleton.currentToolCall = null;
         note = "Skeleton laid to rest by user.";
       } else if (kind === "skeleton.instruction") {
@@ -884,6 +944,14 @@ function applyOne(draft: Draft, event: RunEvent) {
     if (kind === "skeleton.raised") {
       skeleton.role = str(data.role) ?? str(data.agent) ?? skeleton.role;
       skeleton.state = "running";
+      skeleton.endedAt = null;
+      if (skeleton.startedAt == null && ts !== undefined) {
+        skeleton.startedAt = ts;
+      }
+      const sessionId = str(data.sessionId);
+      if (sessionId) skeleton.sessionId = sessionId;
+      const modelId = str(data.modelId) ?? str(data.model);
+      if (modelId) skeleton.modelId = modelId;
       const worktree = str(data.worktreeRoot) ?? str(data.worktree);
       if (worktree) skeleton.worktree = worktree;
       if (wasRecovering) {
@@ -894,6 +962,11 @@ function applyOne(draft: Draft, event: RunEvent) {
     } else if (kind === "skeleton.state") {
       const next = str(data.state) ?? str(data.status) ?? skeleton.state;
       skeleton.state = next;
+      if (TERMINAL_SKELETON_STATES.has(next.toLowerCase())) {
+        skeleton.endedAt = skeleton.endedAt ?? ts ?? null;
+      } else if (ACTIVE_SKELETON_STATES.has(next.toLowerCase())) {
+        skeleton.endedAt = null;
+      }
       if (wasRecovering && isActiveSkeletonState(next)) {
         // The recovering session became active again without a new raise:
         // the same session was reattached.
@@ -910,6 +983,7 @@ function applyOne(draft: Draft, event: RunEvent) {
       };
       skeleton.toolCallsCount += 1;
       skeleton.state = "running";
+      skeleton.endedAt = null;
       draft.toolCalls += 1;
       draft.latestToolCall = { tool, skeletonId, args: data.arguments };
     } else if (kind === "skeleton.tool_result") {
@@ -924,6 +998,7 @@ function applyOne(draft: Draft, event: RunEvent) {
       if (credits !== undefined) skeleton.credits = credits;
     } else if (kind === "skeleton.failed") {
       skeleton.state = "failed";
+      skeleton.endedAt = skeleton.endedAt ?? ts ?? null;
       skeleton.currentToolCall = null;
       const reason = str(data.reason) ?? str(data.error);
       if (reason) {
@@ -944,6 +1019,32 @@ function applyOne(draft: Draft, event: RunEvent) {
         (kind === "skeleton.state" && skeleton.state !== "recovering"))
     ) {
       draft.recovering = false;
+    }
+  }
+
+  if (ts !== undefined) {
+    draft.lastEventTs =
+      draft.lastEventTs === null ? ts : Math.max(draft.lastEventTs, ts);
+    // An approval past its recorded deadline is settled as expired/denied at the event time.
+    for (const approval of draft.approvals) {
+      if (
+        approval.status === "pending" &&
+        typeof approval.expiresAt === "number" &&
+        ts >= approval.expiresAt
+      ) {
+        approval.status = "resolved";
+        approval.resolution = "denied (expired)";
+      }
+    }
+  }
+
+  for (const skeleton of draft.skeletons) {
+    const endTs = skeleton.endedAt ?? draft.lastEventTs ?? skeleton.lastEvent?.ts ?? null;
+    if (typeof skeleton.startedAt === "number" && typeof endTs === "number") {
+      skeleton.elapsedSeconds = Math.max(
+        0,
+        Math.floor((endTs - skeleton.startedAt) / 1000)
+      );
     }
   }
 }
@@ -1018,6 +1119,32 @@ export function elapsedSeconds(view: RunView, now: number): number {
   if (view.startedAt === null) return 0;
   const end = view.endedAt ?? now;
   return Math.max(0, Math.floor((end - view.startedAt) / 1000));
+}
+
+/**
+ * Elapsed seconds for a Skeleton, from its recorded start event to its end
+ * event or the supplied clock timestamp (`now`).
+ */
+export function skeletonElapsedSeconds(
+  skeleton: Pick<RunSkeleton, "startedAt" | "endedAt" | "elapsedSeconds" | "lastEvent">,
+  now?: number | null
+): number {
+  if (typeof skeleton.startedAt !== "number") {
+    return Math.max(0, skeleton.elapsedSeconds || 0);
+  }
+  const end =
+    skeleton.endedAt ??
+    (typeof now === "number" ? now : skeleton.lastEvent?.ts ?? skeleton.startedAt);
+  return Math.max(0, Math.floor((end - skeleton.startedAt) / 1000));
+}
+
+/** Most recent still-running command from `command.started`, or null. */
+export function activeRunningCommand(view: RunView): RunCommand | null {
+  for (let i = view.commands.length - 1; i >= 0; i--) {
+    const cmd = view.commands[i];
+    if (cmd.status === "running") return cmd;
+  }
+  return null;
 }
 
 export function mergedTaskCount(view: RunView): number {

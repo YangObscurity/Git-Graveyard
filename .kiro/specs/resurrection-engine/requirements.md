@@ -1126,7 +1126,7 @@ These requirements are derived from `design.md` Revision 4 (decisions E1 to E12,
 8. WHEN updating elapsed time and credit counters, THE UI SHALL keep elapsed and credit counters outside of aria-live regions.
 9. WHILE prefers-reduced-motion is active, THE UI SHALL disable fog drift, candle flicker, graph glow, and scroll animations.
 10. WHEN conveying status or state, THE UI SHALL convey every state using an icon and text in addition to colour.
-11. WHEN displaying text and controls, THE UI SHALL meet WCAG AA contrast with body text contrast of at least 4.5:1 on #0a0a0c and use accent purple only for borders and icons.
+11. WHEN displaying text and controls, THE UI SHALL meet WCAG AA contrast with body text contrast of at least 4.5:1 on #0a0a0c; purple may be used as a fill for navigation chrome, primary buttons and Kiro-marked panels when the text on it is white or bone at 4.5:1 or more; purple is never used as a text colour on dark surfaces.
 12. WHEN a timed control approaches expiration, THE UI SHALL show the deadline as text and display an advance warning before expiry.
 13. WHEN rendering Skeleton cards, THE UI SHALL assign each Skeleton card an accessible name containing its role, number, state, and attempt.
 14. WHERE keyboard shortcuts are configured, THE UI SHALL allow the user to disable every keyboard shortcut.

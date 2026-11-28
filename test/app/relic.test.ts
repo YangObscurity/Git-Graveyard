@@ -26,6 +26,8 @@ import {
   formatOutcomeBannerText,
 } from "@/components/ReliquaryView";
 import { GET as downloadRoute } from "@/app/runs/[runId]/relic/download/route";
+import { describeAllServedArtifacts } from "@/lib/runs/artifact-files";
+import type { EventEnvelope } from "@/lib/events/types";
 
 describe("Task 15.5 / Requirement 38: Reliquary results page (slice)", () => {
   describe("Requirement 38.1 & 38.2: Outcome banner in plain words", () => {
@@ -41,12 +43,12 @@ describe("Task 15.5 / Requirement 38: Reliquary results page (slice)", () => {
 
     it("formats all outcomes into plain English words without jargon", () => {
       assert.equal(formatOutcomeBannerText("resurrected_build_only"), "Resurrected (build only)");
-      assert.equal(formatOutcomeBannerText("partial"), "Partially Resurrected");
-      assert.equal(formatOutcomeBannerText("not_resurrected"), "Not Resurrected");
-      assert.equal(formatOutcomeBannerText("healthy_already"), "Healthy Already");
+      assert.equal(formatOutcomeBannerText("partial"), "Partial");
+      assert.equal(formatOutcomeBannerText("not_resurrected"), "Not resurrected");
+      assert.equal(formatOutcomeBannerText("healthy_already"), "Already healthy");
       assert.equal(formatOutcomeBannerText("cancelled"), "Cancelled");
       assert.equal(formatOutcomeBannerText("killed"), "Killed");
-      assert.equal(formatOutcomeBannerText("budget_stopped"), "Budget Exceeded");
+      assert.equal(formatOutcomeBannerText("budget_stopped"), "Stopped at budget");
       assert.equal(formatOutcomeBannerText("error"), "Error");
     });
 
@@ -353,6 +355,162 @@ index 1111111..2222222 100644
       assert.equal(formatByteSize(500), "500 B");
       assert.equal(formatByteSize(4096), "4.0 KB");
       assert.equal(formatByteSize(1048576), "1.00 MB");
+    });
+
+    it("shows the hash once with a Verified tag when recorded and served sha256 match", () => {
+      const hash = "4fb4192a032b848f8bc59790c68d3774d65f8cca43bc613566d77d0962aefb3e";
+      const html = renderToStaticMarkup(
+        React.createElement(ReliquaryArtifactDownloads, {
+          runId: "run-verified",
+          artifacts: [
+            {
+              id: "spec",
+              name: "spec.json",
+              fileName: "spec.json",
+              kind: "spec",
+              size: 478,
+              sha256: hash,
+            },
+          ],
+          servedArtifacts: {
+            spec: { fileName: "spec.json", byteSize: 478, sha256: hash },
+          },
+        })
+      );
+
+      assert.ok(html.includes("Verified"));
+      assert.ok(html.includes("<svg"));
+      assert.ok(!html.includes("Changed after recording"));
+      // Hash appears once inside the visible sha span (and once in title attribute)
+      assert.equal(html.split(`data-testid="artifact-sha-spec"`).length - 1, 1);
+      assert.equal(
+        html.split(`>${hash}</span>`).length - 1,
+        1
+      );
+    });
+
+    it("shows Served file sha256, Recorded at build time, and Changed after recording when hashes differ", () => {
+      const recordedHash =
+        "b8471448e88280588cba1261e24f1f67b31767551f233d1b789e6572085a0989";
+      const servedHash =
+        "3f3e4ef9bf5bb060b1a65ae89448b7c4b040dd3f174af1df1bc02bf267a69bfe";
+
+      const html = renderToStaticMarkup(
+        React.createElement(ReliquaryView, {
+          runId: "run-changed",
+          outcome: "resurrected",
+          artifacts: [
+            {
+              id: "patch",
+              name: "all.patch",
+              fileName: "all.patch",
+              kind: "patch",
+              size: 318962,
+              sha256: recordedHash,
+            },
+          ],
+          servedArtifacts: {
+            patch: {
+              fileName: "all.patch",
+              byteSize: 319010,
+              sha256: servedHash,
+            },
+          },
+        })
+      );
+
+      assert.ok(html.includes("Changed after recording"));
+      assert.ok(html.includes("Served file sha256"));
+      assert.ok(html.includes("Recorded at build time"));
+      assert.ok(html.includes("319,010 bytes"));
+      assert.ok(html.includes("318,962 bytes"));
+      assert.ok(html.includes(servedHash));
+      assert.ok(html.includes(recordedHash));
+    });
+
+    it("never renders 'unknown' when a served hash exists and labels single-source hashes", () => {
+      const servedOnlyHash =
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+      const recordedOnlyHash =
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+      const html = renderToStaticMarkup(
+        React.createElement(ReliquaryArtifactDownloads, {
+          runId: "run-single-source",
+          artifacts: [
+            {
+              id: "patch",
+              name: "all.patch",
+              fileName: "all.patch",
+              kind: "patch",
+              size: null,
+              sha256: null,
+            },
+            {
+              id: "report",
+              name: "report.md",
+              fileName: "report.md",
+              kind: "report",
+              size: 501,
+              sha256: recordedOnlyHash,
+            },
+          ],
+          servedArtifacts: {
+            patch: {
+              fileName: "all.patch",
+              byteSize: 1200,
+              sha256: servedOnlyHash,
+            },
+          },
+        })
+      );
+
+      assert.ok(!html.includes(">unknown<"));
+      assert.ok(html.includes("Served file sha256"));
+      assert.ok(html.includes(servedOnlyHash));
+      assert.ok(html.includes("1,200 bytes"));
+      assert.ok(html.includes("Recorded at build time"));
+      assert.ok(html.includes(recordedOnlyHash));
+      assert.ok(html.includes("501 B"));
+    });
+
+    it("shows both Verified and Changed after recording for sample run live-gulp-plumber-t40", () => {
+      const eventsPath = path.join(
+        process.cwd(),
+        "output",
+        "recorded-runs",
+        "live-gulp-plumber-t40",
+        "events.ndjson"
+      );
+      const events: EventEnvelope[] = fs
+        .readFileSync(eventsPath, "utf8")
+        .split(/\r?\n/)
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as EventEnvelope);
+
+      const servedArtifacts = describeAllServedArtifacts("live-gulp-plumber-t40");
+      const html = renderToStaticMarkup(
+        React.createElement(ReliquaryView, {
+          runId: "live-gulp-plumber-t40",
+          initialEvents: events,
+          servedArtifacts,
+        })
+      );
+
+      assert.ok(html.includes("Verified"));
+      assert.ok(html.includes("Changed after recording"));
+      assert.ok(
+        html.includes(
+          "3f3e4ef9bf5bb060b1a65ae89448b7c4b040dd3f174af1df1bc02bf267a69bfe"
+        )
+      );
+      assert.ok(
+        html.includes(
+          "b8471448e88280588cba1261e24f1f67b31767551f233d1b789e6572085a0989"
+        )
+      );
+      assert.ok(html.includes("319,010 bytes"));
+      assert.ok(html.includes("318,962 bytes"));
     });
   });
 

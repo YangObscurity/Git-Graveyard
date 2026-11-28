@@ -1,4 +1,5 @@
 import React from "react";
+import { LegionRunHeader } from "@/components/LegionRunHeader";
 import { PactEditor } from "@/components/PactEditor";
 
 interface PactPageProps {
@@ -28,7 +29,8 @@ export default async function PactPage({
 
   return (
     <main className="min-h-[calc(100vh-3.5rem)] bg-transparent text-bone p-4 md:p-8 font-mono">
-      <div className="max-w-5xl mx-auto space-y-8">
+      <div className="max-w-6xl mx-auto space-y-8">
+        <LegionRunHeader runId={runId} phase="pact_review" followRun />
         <PactEditor runId={runId} inviteCode={inviteCode} />
       </div>
     </main>

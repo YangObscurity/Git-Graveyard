@@ -1,11 +1,30 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
-import { CryptOrnament } from "./ui/CryptOrnament";
+import React, { useEffect, useRef, useState } from "react";
+import { Mascot, MASCOT_ROLES, type MascotRole, type MascotState } from "./ui/Mascot";
+import { StateGlyph } from "./ui/StateGlyph";
 import { StatusPill } from "./ui/StatusPill";
 import { CommandRow, type CommandRowItem } from "./CommandRow";
 import { LayToRestModal } from "./LayToRestModal";
-import { recoveryOutcomeLabel } from "@/lib/ui/run-model";
+import { recoveryOutcomeLabel, skeletonElapsedSeconds } from "@/lib/ui/run-model";
+import { announcePolite } from "@/components/a11y/AriaAnnouncer";
+
+/**
+ * Extracts optional Grimoire rule ID (M1-M6) and file reference from a console
+ * log line so each DOM log row carries `data-rule` and `data-file` attributes.
+ */
+export function parseLogLineMeta(line: string): { rule: string; file: string } {
+  const ruleMatch =
+    line.match(/\b(?:rule|grimoire)[:=\s]+(M[1-6]|[A-Za-z0-9_.-]+)\b/i) ??
+    line.match(/\b(M[1-6])\b/);
+  const fileMatch =
+    line.match(/\bfile[:=\s]+([^\s,;)'"]+)/i) ??
+    line.match(/(?:^|[\s([`'"@])([A-Za-z0-9_./-]+\.[A-Za-z][A-Za-z0-9]{0,7})(?::\d+)?(?:[\s)\]`'",;]|$)/);
+  return {
+    rule: ruleMatch?.[1] ?? "",
+    file: fileMatch?.[1] ?? "",
+  };
+}
 
 export interface SkeletonData {
   skeletonId: string;
@@ -13,6 +32,10 @@ export interface SkeletonData {
   state: string;
   taskIds: string[];
   attempt: number;
+  sessionId?: string | null;
+  modelId?: string | null;
+  startedAt?: number | null;
+  endedAt?: number | null;
   currentToolCall: {
     tool: string;
     toolCallId?: string;
@@ -65,6 +88,43 @@ function formatClock(seconds: number): string {
   const mins = Math.floor(safeSec / 60);
   const secs = safeSec % 60;
   return `${mins.toString().padStart(2, "0")}:${secs.toString().padStart(2, "0")}`;
+}
+
+function resolveMascotRole(role: string): MascotRole {
+  const normalized = role.trim().toLowerCase().replace(/_/g, "-");
+  if ((MASCOT_ROLES as readonly string[]).includes(normalized)) {
+    return normalized as MascotRole;
+  }
+  return "bonesetter";
+}
+
+function resolveMascotState(
+  state: string,
+  isRecovering: boolean
+): MascotState {
+  if (state === "completed" || state === "done" || state === "merged") {
+    return "done";
+  }
+  if (
+    state === "failed" ||
+    state === "error" ||
+    state === "rejected" ||
+    state === "laid_to_rest" ||
+    state === "abandoned" ||
+    state === "stopped"
+  ) {
+    return "failed";
+  }
+  if (
+    isRecovering ||
+    state === "running" ||
+    state === "starting" ||
+    state === "working" ||
+    state === "auditing"
+  ) {
+    return "working";
+  }
+  return "idle";
 }
 
 function resolveUiState(state: string): CanonicalSkeletonUiState {
@@ -134,6 +194,10 @@ export function LegionSkeletonCard({
   const [composerOpen, setComposerOpen] = useState(false);
   const [composerText, setComposerText] = useState("");
   const [focusedDisabledReason, setFocusedDisabledReason] = useState<string | null>(null);
+  const [announceLogs, setAnnounceLogs] = useState(false);
+  const [staleInterruptNotice, setStaleInterruptNotice] = useState<string | null>(null);
+  const interruptBtnRef = useRef<HTMLButtonElement>(null);
+  const composerBtnRef = useRef<HTMLButtonElement>(null);
 
   const role = skeleton.role || "unknown";
   const isWarden = role.toLowerCase() === "warden";
@@ -169,49 +233,44 @@ export function LegionSkeletonCard({
   // State text, icon, and card aura
   let stateIcon = "[IDLE]";
   let stateTone: "emerald" | "amber" | "crimson" | "violet" | "neutral" = "neutral";
-  let cardAuraClass = "border-white/[0.09] border-t-neutral-600";
-  let skullClass = "text-ash";
+  let cardAuraClass = "border-[var(--border-hairline)] border-t-[var(--border-control)]";
 
   if (isRecovering) {
     stateIcon = "[RECV]";
     stateTone = "violet";
-    cardAuraClass =
-      "border-violet-500/45 border-t-violet-400 shadow-[0_0_20px_-8px_rgba(167,139,250,0.28)]";
-    skullClass = "text-violet-400 crypt-pulse-emerald";
+    cardAuraClass = "border-[var(--spectral-violet-border)] border-t-[var(--spectral-violet)]";
   } else if (isRunning || isAuditing) {
     stateIcon = isAuditing ? "[AUDIT]" : "[RUN]";
     stateTone = "emerald";
     cardAuraClass =
-      "border-emerald-500/40 border-t-emerald-400 shadow-[0_0_20px_-8px_rgba(16,185,129,0.3)]";
-    skullClass = "text-emerald-400 crypt-pulse-emerald";
+      "border-[var(--necromancy-emerald-border)] border-t-[var(--necromancy-emerald)] shadow-[var(--shadow-slab),var(--glow-emerald)]";
   } else if (isAwaitingApproval || state === "queued") {
     stateIcon = isAwaitingApproval ? "[WAIT]" : "[QUEUE]";
     stateTone = "amber";
     cardAuraClass =
-      "border-amber-500/45 border-t-amber-400 shadow-[0_0_20px_-8px_rgba(245,158,11,0.22)]";
-    skullClass = "text-amber-400";
+      "border-[var(--arcane-amber-border)] border-t-[var(--arcane-amber)] shadow-[var(--shadow-slab),var(--glow-amber)]";
   } else if (isFailed || isRejected) {
     stateIcon = isRejected ? "[REJ]" : "[FAIL]";
     stateTone = "crimson";
     cardAuraClass =
-      "border-rose-500/45 border-t-rose-400 shadow-[0_0_20px_-8px_rgba(244,63,94,0.22)]";
-    skullClass = "text-rose-400";
+      "border-[var(--crimson-seal-border)] border-t-[var(--crimson-seal)] shadow-[var(--shadow-slab),var(--glow-crimson)]";
   } else if (isCompleted) {
     stateIcon = "[DONE]";
     stateTone = "emerald";
-    cardAuraClass = "border-emerald-500/25 border-t-emerald-300 bg-emerald-950/10";
-    skullClass = "text-emerald-300";
+    cardAuraClass =
+      "border-[var(--necromancy-emerald-border)] border-t-[var(--necromancy-emerald-bright)]";
   } else if (isLaidToRest) {
     stateIcon = "[REST]";
     stateTone = "crimson";
-    cardAuraClass = "border-rose-500/30 border-t-rose-500/60";
-    skullClass = "text-rose-400/80";
+    cardAuraClass = "border-[var(--crimson-seal-border)] border-t-[var(--crimson-seal)]";
   } else if (isStopped) {
     stateIcon = "[STOP]";
     stateTone = "neutral";
-    cardAuraClass = "border-white/15 border-t-neutral-500";
-    skullClass = "text-ash";
+    cardAuraClass = "border-[var(--border-engraved)] border-t-[var(--fg-ash)]";
   }
+
+  const mascotRole = resolveMascotRole(role);
+  const mascotState = resolveMascotState(state, isRecovering);
 
   // Current tool call running time — compute only after mount to avoid SSR hydration clock drift.
   const activeToolStartedAt = skeleton.currentToolCall?.startedAt ?? null;
@@ -237,6 +296,9 @@ export function LegionSkeletonCard({
     if (!interruptConfirmStillValid(interruptConfirmBinding, currentToolCallId, runDone)) {
       setShowInterruptConfirm(false);
       setInterruptConfirmBinding(null);
+      setStaleInterruptNotice(INTERRUPT_STALE_MESSAGE);
+      announcePolite(INTERRUPT_STALE_MESSAGE);
+      interruptBtnRef.current?.focus();
     }
   }, [showInterruptConfirm, interruptConfirmBinding, skeleton.currentToolCall, runDone]);
 
@@ -321,51 +383,159 @@ export function LegionSkeletonCard({
       ? "amber"
       : "neutral";
 
+  const verdictIcon =
+    verdictTone === "emerald"
+      ? "✓"
+      : verdictTone === "crimson"
+      ? "✕"
+      : verdictTone === "amber"
+      ? "…"
+      : "—";
+
+  const cardTitleId = `skeleton-card-title-${skeleton.skeletonId}`;
+  const allLogs = skeleton.logs ?? [];
+  const logStartIndex = Math.max(0, allLogs.length - 50);
+  const tailLogs = allLogs.slice(logStartIndex);
+  const displayedElapsedSeconds =
+    skeleton.elapsedSeconds > 0
+      ? skeleton.elapsedSeconds
+      : skeletonElapsedSeconds(skeleton);
+  const sessionIdText = skeleton.sessionId || "Not reported";
+  const modelIdText = skeleton.modelId || "Not reported";
+
   return (
     <article
       data-ui-element="legion-skeleton-card"
       data-ui-state={uiState}
       data-skeleton-id={skeleton.skeletonId}
-      className={`crypt-panel border-t-2 p-5 space-y-4 font-mono text-bone ${cardAuraClass}`}
+      data-state={state}
+      aria-labelledby={cardTitleId}
+      aria-label={`Skeleton ${role} ${skeleton.skeletonId}`}
+      className={`crypt-panel crypt-skel rounded-2xl border-t-2 p-5 sm:p-6 space-y-4 text-[var(--fg-bone)] ${cardAuraClass} ${
+        isCompleted ? "is-complete is-closing" : ""
+      } ${isLaidToRest ? "is-rested" : ""}`.trim()}
     >
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-white/[0.08] pb-3 gap-2">
-        <div className="flex items-center gap-2.5 flex-wrap">
-          <CryptOrnament kind="skeleton-skull" className={`w-4 h-4 ${skullClass}`} />
-          <span className="text-[11px] uppercase tracking-wider px-2 py-0.5 rounded border border-[var(--border-engraved)] bg-recessed text-parchment font-semibold">
-            {role}
-          </span>
-          <span className="text-xs text-ash font-medium">
-            {skeleton.skeletonId}
-          </span>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-[var(--border-hairline)] pb-3.5 gap-3">
+        <div id={cardTitleId} className="flex items-center gap-3 flex-wrap">
+          <Mascot role={mascotRole} state={mascotState} size={46} />
+          <div className="flex flex-col gap-0.5 min-w-0">
+            <h3 className="t-h4 text-base font-bold text-[var(--fg-bone)] capitalize">
+              {role}
+            </h3>
+            <span className="font-mono text-xs text-[var(--fg-ash)]">
+              {skeleton.skeletonId}
+            </span>
+          </div>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
           {silentDisplay && (
-            <StatusPill tone="amber" label={silentDisplay} uiState="silent" />
+            <StatusPill
+              tone="amber"
+              icon={<StateGlyph family="wait" variant="hourglass" />}
+              label={silentDisplay}
+              uiState="silent"
+            />
           )}
           <StatusPill
             tone={stateTone}
             pulse={isRunning || isAuditing || isRecovering}
+            icon={
+              <StateGlyph
+                family={
+                  stateTone === "emerald"
+                    ? "risen"
+                    : stateTone === "amber"
+                    ? "wait"
+                    : stateTone === "crimson"
+                    ? "fail"
+                    : stateTone === "violet"
+                    ? "kiro"
+                    : "idle"
+                }
+                variant={
+                  isRunning
+                    ? "play"
+                    : isAuditing
+                    ? "eye"
+                    : isCompleted
+                    ? "check"
+                    : isAwaitingApproval
+                    ? "hourglass"
+                    : isLaidToRest
+                    ? "coffin"
+                    : isFailed || isRejected
+                    ? "cross"
+                    : isRecovering
+                    ? "session"
+                    : "dash"
+                }
+              />
+            }
             label={`${stateIcon} ${skeleton.state || "unknown"}`}
             uiState={uiState}
           />
           {isRecovering && (
-            <StatusPill tone="violet" pulse label="Recovering" uiState="recovering" />
+            <StatusPill
+              tone="violet"
+              pulse
+              icon={<StateGlyph family="kiro" variant="session" />}
+              label="Recovering"
+              uiState="recovering"
+            />
           )}
           {recoveryLabel && (
-            <StatusPill tone="violet" label={recoveryLabel} uiState="recovered" />
+            <StatusPill
+              tone="violet"
+              icon={<StateGlyph family="kiro" variant="session" />}
+              label={recoveryLabel}
+              uiState="recovered"
+            />
           )}
         </div>
       </div>
 
+      {/* kiro-cli session metadata chip (I-08) */}
+      <div
+        data-testid={`skeleton-session-chip-${skeleton.skeletonId}`}
+        className="kiro-panel rounded-xl px-3.5 py-2.5 text-xs flex flex-wrap items-center gap-x-4 gap-y-1.5"
+      >
+        <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--fg-bone)] uppercase tracking-wider">
+          <StateGlyph family="kiro" variant="session" />
+          <span>kiro-cli session</span>
+        </span>
+        <span className="text-[var(--fg-parchment)]">
+          <span className="text-[var(--fg-ash)]">Session: </span>
+          <code
+            data-testid={`skeleton-session-id-${skeleton.skeletonId}`}
+            className={`font-mono ${
+              skeleton.sessionId ? "text-[var(--fg-bone)]" : "text-[var(--fg-ash)]"
+            }`}
+          >
+            {sessionIdText}
+          </code>
+        </span>
+        <span className="text-[var(--fg-parchment)]">
+          <span className="text-[var(--fg-ash)]">Model: </span>
+          <code
+            data-testid={`skeleton-model-id-${skeleton.skeletonId}`}
+            className={`font-mono ${
+              skeleton.modelId ? "text-[var(--fg-bone)]" : "text-[var(--fg-ash)]"
+            }`}
+          >
+            {modelIdText}
+          </code>
+        </span>
+      </div>
+
       {/* Meta Grid */}
-      <div className="crypt-well grid grid-cols-2 md:grid-cols-4 gap-3 text-xs p-3">
+      <div className="crypt-well rounded-xl grid grid-cols-2 md:grid-cols-4 gap-3.5 text-xs p-3.5">
         <div>
-          <span className="text-dust text-[11px] uppercase tracking-wider block">
+          <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider block">
             Task IDs
           </span>
-          <span className="text-bone mt-0.5 block">
+          <span className="font-mono text-[var(--fg-bone)] mt-1 block">
             {skeleton.taskIds && skeleton.taskIds.length > 0
               ? skeleton.taskIds.join(", ")
               : "None"}
@@ -373,53 +543,55 @@ export function LegionSkeletonCard({
         </div>
 
         <div>
-          <span className="text-dust text-[11px] uppercase tracking-wider block">
+          <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider block">
             Attempt
           </span>
-          <span className="text-bone mt-0.5 block tabular-nums">
+          <span className="font-mono text-[var(--fg-bone)] mt-1 block tabular-nums">
             Attempt {skeleton.attempt || 1}
           </span>
         </div>
 
         <div>
-          <span className="text-dust text-[11px] uppercase tracking-wider block">
+          <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider block">
             Elapsed Time
           </span>
-          <span className="text-bone mt-0.5 block tabular-nums">
-            {formatClock(skeleton.elapsedSeconds || 0)}
+          <span className="font-mono text-[var(--fg-bone)] mt-1 block tabular-nums">
+            {formatClock(displayedElapsedSeconds)}
           </span>
         </div>
 
         <div>
-          <span className="text-dust text-[11px] uppercase tracking-wider block">
+          <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider block">
             Worktree
           </span>
-          <span className="text-bone truncate block mt-0.5">
-            {skeleton.worktree || "default"}
+          <span className="font-mono text-[var(--fg-bone)] truncate block mt-1">
+            {skeleton.worktree || "Not reported"}
           </span>
         </div>
 
         <div>
-          <span className="text-dust text-[11px] uppercase tracking-wider block">
+          <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider block">
             Tool Calls
           </span>
-          <span className="text-bone mt-0.5 block tabular-nums">
+          <span className="font-mono text-[var(--fg-bone)] mt-1 block tabular-nums">
             {skeleton.toolCallsCount || 0}
           </span>
         </div>
 
         <div>
-          <span className="text-dust text-[11px] uppercase tracking-wider block">
+          <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider block">
             Credits
           </span>
-          <span className="text-bone mt-0.5 block">{creditsText}</span>
+          <span className="font-mono text-[var(--fg-bone)] mt-1 block">
+            {creditsText}
+          </span>
         </div>
 
         <div className="col-span-2">
-          <span className="text-dust text-[11px] uppercase tracking-wider block">
+          <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider block">
             Last Event
           </span>
-          <span className="text-parchment truncate block mt-0.5">
+          <span className="font-mono text-[var(--fg-parchment)] truncate block mt-1">
             {skeleton.lastEvent
               ? `${skeleton.lastEvent.kind || "event"} (#${skeleton.lastEvent.seq ?? 0})`
               : "No events recorded yet"}
@@ -429,20 +601,20 @@ export function LegionSkeletonCard({
 
       {/* Current Tool Call */}
       <div className="space-y-1.5">
-        <span className="text-[11px] uppercase tracking-wider text-dust block">
+        <span className="text-xs uppercase tracking-wider text-[var(--fg-ash)] block">
           Current Tool Call
         </span>
         {skeleton.currentToolCall ? (
-          <div className="crypt-well border-emerald-500/30 p-3 text-xs text-amber-300 flex items-center justify-between gap-2">
-            <span className="font-semibold truncate">
+          <div className="crypt-well rounded-xl border-[var(--necromancy-emerald-border)] p-3 text-xs text-[var(--state-wait-fg)] flex items-center justify-between gap-2">
+            <span className="font-mono font-semibold truncate">
               Tool: {skeleton.currentToolCall.tool}
             </span>
-            <span className="text-ash shrink-0 tabular-nums">
+            <span className="font-mono text-[var(--fg-ash)] shrink-0 tabular-nums">
               Running for {formatClock(toolRunningSeconds)}
             </span>
           </div>
         ) : (
-          <div className="crypt-well text-xs text-dust p-3">
+          <div className="crypt-well rounded-xl text-xs text-[var(--fg-dust)] p-3">
             No active tool call
           </div>
         )}
@@ -450,8 +622,8 @@ export function LegionSkeletonCard({
 
       {/* Optional Command Rows */}
       {skeleton.commands && skeleton.commands.length > 0 && (
-        <div className="space-y-1.5">
-          <span className="text-[11px] uppercase tracking-wider text-dust block">
+        <div className="space-y-2">
+          <span className="text-xs uppercase tracking-wider text-[var(--fg-ash)] block">
             Executed Commands
           </span>
           <div className="space-y-2">
@@ -463,49 +635,116 @@ export function LegionSkeletonCard({
       )}
 
       {/* Log Tail / Terminal Stream */}
-      <div className="space-y-1.5">
-        <span className="text-[11px] uppercase tracking-wider text-dust block">
-          Log Tail
-        </span>
-        {skeleton.logs && skeleton.logs.length > 0 ? (
-          <pre className="crypt-well text-xs p-3 overflow-x-auto overflow-y-auto text-parchment max-h-64 whitespace-pre-wrap leading-relaxed">
-            {skeleton.logs.slice(-50).join("\n")}
-          </pre>
-        ) : (
-          <div className="crypt-well text-xs text-dust p-3">
-            No logs yet
-          </div>
-        )}
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs uppercase tracking-wider text-[var(--fg-ash)] block">
+            Log Tail
+          </span>
+          <button
+            type="button"
+            data-testid={`skeleton-log-announce-toggle-${skeleton.skeletonId}`}
+            aria-pressed={announceLogs}
+            onClick={() => setAnnounceLogs((prev) => !prev)}
+            className="crypt-btn-ghost crypt-btn-sm"
+          >
+            {announceLogs ? "Log announcements: On" : "Log announcements: Off"}
+          </button>
+        </div>
+        <div
+          role="log"
+          aria-live={announceLogs ? "polite" : "off"}
+          aria-label={`Log tail for ${role} ${skeleton.skeletonId}`}
+          data-testid={`skeleton-log-${skeleton.skeletonId}`}
+          tabIndex={0}
+          className="crypt-well rounded-xl font-mono text-xs p-3.5 overflow-x-auto overflow-y-auto text-[var(--fg-parchment)] max-h-64 leading-relaxed"
+        >
+          {tailLogs.length > 0 ? (
+            tailLogs.map((line, idx) => {
+              const absIdx = logStartIndex + idx;
+              const meta = parseLogLineMeta(line);
+              return (
+                <div
+                  key={`log-${absIdx}`}
+                  data-testid={`skeleton-log-row-${skeleton.skeletonId}-${absIdx}`}
+                  data-rule={meta.rule}
+                  data-file={meta.file}
+                  className="whitespace-pre-wrap break-words py-0.5"
+                >
+                  {line}
+                </div>
+              );
+            })
+          ) : (
+            <div className="text-[var(--fg-dust)]">No logs yet</div>
+          )}
+        </div>
       </div>
 
       {/* Bottom Candidate SHA & Warden Verdict Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] pt-1">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-1">
         <div className="flex items-center gap-2 flex-wrap">
-          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-recessed border border-white/[0.08] text-ash">
-            <span className="text-dust">candidateSha256:</span>
-            <code className={shortSha ? "text-emerald-300" : "text-dust"}>
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--bg-recessed)] border border-[var(--border-hairline)] text-[var(--fg-ash)]">
+            <span className="text-[var(--fg-dust)]">candidateSha256:</span>
+            <code
+              className={`font-mono ${
+                shortSha ? "text-[var(--state-risen-fg)]" : "text-[var(--fg-dust)]"
+              }`}
+            >
               {shortSha ? shortSha : "pending"}
             </code>
           </span>
         </div>
-        <div className="flex items-center gap-1.5">
-          <span className="text-dust uppercase tracking-wider">Warden:</span>
+        <div className="flex items-center gap-2">
+          <span className="text-[var(--fg-ash)] uppercase tracking-wider">Warden:</span>
           <StatusPill
             tone={verdictTone}
+            icon={
+              <StateGlyph
+                family={
+                  verdictTone === "emerald"
+                    ? "risen"
+                    : verdictTone === "crimson"
+                    ? "fail"
+                    : verdictTone === "amber"
+                    ? "wait"
+                    : "idle"
+                }
+                variant={
+                  verdictTone === "emerald"
+                    ? "seal"
+                    : verdictTone === "crimson"
+                    ? "seal-broken"
+                    : verdictTone === "amber"
+                    ? "hourglass"
+                    : "dash"
+                }
+              />
+            }
             label={verdictLabel}
-            className="text-[10px] px-2 py-0"
           />
         </div>
       </div>
 
-      {/* Focus Reason for Disabled Buttons (Requirement 37.12) */}
+      {/* Focus Reason for Disabled Buttons */}
       {focusedDisabledReason && (
-        <div className="crypt-well text-xs text-amber-300 border-amber-500/40 bg-amber-950/30 p-2.5">
-          Notice: {focusedDisabledReason}
+        <div className="crypt-notice crypt-notice--wait rounded-xl text-xs text-[var(--state-wait-fg)]">
+          <StateGlyph family="wait" variant="hourglass" />
+          <span>Notice: {focusedDisabledReason}</span>
         </div>
       )}
 
-      {/* Interrupt Confirmation: warn that the running output will be lost */}
+      {/* Stale Interrupt Notice */}
+      {staleInterruptNotice && (
+        <div
+          data-testid={`skeleton-interrupt-stale-${skeleton.skeletonId}`}
+          className="crypt-notice crypt-notice--wait rounded-xl text-xs text-[var(--state-wait-fg)]"
+        >
+          <StateGlyph family="wait" variant="hourglass" />
+          <span>Notice: {staleInterruptNotice}</span>
+        </div>
+      )}
+
+      {/* Interrupt Confirmation */}
       {showInterruptConfirm && !showLayToRestConfirm && (
         <SkeletonInterruptConfirm
           skeletonId={skeleton.skeletonId}
@@ -514,20 +753,25 @@ export function LegionSkeletonCard({
             if (!interruptConfirmStillValid(interruptConfirmBinding, currentToolCallId, runDone)) {
               setShowInterruptConfirm(false);
               setInterruptConfirmBinding(null);
+              setStaleInterruptNotice(INTERRUPT_STALE_MESSAGE);
+              announcePolite(INTERRUPT_STALE_MESSAGE);
+              interruptBtnRef.current?.focus();
               return;
             }
             setShowInterruptConfirm(false);
             setInterruptConfirmBinding(null);
             onInterrupt?.(skeleton.skeletonId);
+            interruptBtnRef.current?.focus();
           }}
           onCancel={() => {
             setShowInterruptConfirm(false);
             setInterruptConfirmBinding(null);
+            interruptBtnRef.current?.focus();
           }}
         />
       )}
 
-      {/* Instruction / review-focus composer (Requirement 37.11) */}
+      {/* Instruction / review-focus composer */}
       {composerOpen && !showLayToRestConfirm && (
         <form
           data-testid={`skeleton-composer-${skeleton.skeletonId}`}
@@ -543,11 +787,11 @@ export function LegionSkeletonCard({
             setComposerText("");
             setComposerOpen(false);
           }}
-          className="crypt-well p-3 space-y-2"
+          className="crypt-well rounded-xl p-4 space-y-3"
         >
           <label
             htmlFor={`skeleton-composer-input-${skeleton.skeletonId}`}
-            className="block text-[11px] uppercase tracking-wider text-dust"
+            className="block text-xs uppercase tracking-wider text-[var(--fg-ash)]"
           >
             {isWarden ? "Review focus for the Warden" : "Instruction for this Skeleton"}
           </label>
@@ -561,13 +805,13 @@ export function LegionSkeletonCard({
                 ? "What should the Warden look at?"
                 : "What should this Skeleton do next?"
             }
-            className="w-full px-3 py-2 bg-transparent text-bone placeholder-neutral-500 text-xs focus:outline-none border border-white/10 rounded"
+            className="crypt-input text-xs"
           />
           <div className="flex flex-wrap gap-2">
             <button
               type="submit"
               disabled={!composerText.trim()}
-              className="crypt-btn-primary px-3 py-1.5 text-xs rounded"
+              className="crypt-btn-primary crypt-btn-sm"
             >
               {isWarden ? "Add review focus" : "Send instruction"}
             </button>
@@ -576,8 +820,9 @@ export function LegionSkeletonCard({
               onClick={() => {
                 setComposerOpen(false);
                 setComposerText("");
+                composerBtnRef.current?.focus();
               }}
-              className="crypt-btn-ghost px-3 py-1.5 text-xs rounded text-ash"
+              className="crypt-btn-ghost crypt-btn-sm"
             >
               Cancel
             </button>
@@ -585,7 +830,7 @@ export function LegionSkeletonCard({
         </form>
       )}
 
-      {/* Lay to Rest Confirmation (Requirement 37.13) */}
+      {/* Lay to Rest Confirmation */}
       {showLayToRestConfirm ? (
         <LayToRestModal
           skeletonId={skeleton.skeletonId}
@@ -601,10 +846,11 @@ export function LegionSkeletonCard({
           onCancel={() => setShowLayToRestConfirm(false)}
         />
       ) : (
-        /* Action Buttons (Requirement 37.11) */
-        <div className="flex flex-wrap gap-2 pt-2 border-t border-white/[0.08]">
+        /* Action Buttons */
+        <div className="flex flex-wrap gap-2 pt-3 border-t border-[var(--border-hairline)]">
           {isWarden ? (
             <button
+              ref={composerBtnRef}
               type="button"
               onClick={() => setComposerOpen(true)}
               disabled={sendInstructionDisabled}
@@ -615,12 +861,13 @@ export function LegionSkeletonCard({
                 }
               }}
               onBlur={() => setFocusedDisabledReason(null)}
-              className="crypt-btn-ghost px-3 py-1.5 text-xs rounded"
+              className="crypt-btn-ghost crypt-btn-sm"
             >
               Add review focus
             </button>
           ) : (
             <button
+              ref={composerBtnRef}
               type="button"
               onClick={() => setComposerOpen(true)}
               disabled={sendInstructionDisabled}
@@ -631,15 +878,17 @@ export function LegionSkeletonCard({
                 }
               }}
               onBlur={() => setFocusedDisabledReason(null)}
-              className="crypt-btn-ghost px-3 py-1.5 text-xs rounded"
+              className="crypt-btn-ghost crypt-btn-sm"
             >
               Send instruction
             </button>
           )}
 
           <button
+            ref={interruptBtnRef}
             type="button"
             onClick={() => {
+              setStaleInterruptNotice(null);
               setInterruptConfirmBinding({
                 toolCallId: skeleton.currentToolCall?.toolCallId ?? null,
               });
@@ -653,7 +902,7 @@ export function LegionSkeletonCard({
               }
             }}
             onBlur={() => setFocusedDisabledReason(null)}
-            className="crypt-btn-ghost px-3 py-1.5 text-xs rounded text-amber-300 border-amber-500/30 hover:border-amber-400/50"
+            className="crypt-btn-ghost crypt-btn-sm text-[var(--state-wait-fg)] border-[var(--arcane-amber-border)]"
           >
             Interrupt
           </button>
@@ -669,7 +918,7 @@ export function LegionSkeletonCard({
               }
             }}
             onBlur={() => setFocusedDisabledReason(null)}
-            className="crypt-btn-ghost px-3 py-1.5 text-xs rounded"
+            className="crypt-btn-ghost crypt-btn-sm"
           >
             Re-raise
           </button>
@@ -685,7 +934,7 @@ export function LegionSkeletonCard({
               }
             }}
             onBlur={() => setFocusedDisabledReason(null)}
-            className="crypt-btn-danger px-3 py-1.5 text-xs rounded"
+            className="crypt-btn-danger crypt-btn-sm"
           >
             Lay to rest
           </button>
@@ -714,25 +963,32 @@ export function SkeletonInterruptConfirm({
   return (
     <div
       data-testid={`skeleton-interrupt-confirm-${skeletonId}`}
-      className="crypt-well border-amber-500/45 bg-amber-950/30 p-3.5 space-y-2.5"
+      className="crypt-notice crypt-notice--wait rounded-xl flex-col items-stretch space-y-3"
     >
-      <p className="text-xs text-amber-200">
+      <p className="text-xs text-[var(--state-wait-fg)]">
         Interrupt now? The command this Skeleton is running will be stopped and its
         output so far will be lost. This cannot be undone.
+      </p>
+      <p
+        data-testid={`skeleton-interrupt-expiry-notice-${skeletonId}`}
+        className="text-xs text-[var(--fg-parchment)]"
+      >
+        Advance notice: This confirmation applies only to the current tool call and
+        closes automatically when it finishes.
       </p>
       <div className="flex flex-wrap gap-2">
         <button
           type="button"
           data-testid={`skeleton-interrupt-now-${skeletonId}`}
           onClick={onConfirm}
-          className="crypt-btn-danger px-3 py-1.5 text-xs rounded"
+          className="crypt-btn-danger crypt-btn-sm"
         >
           Interrupt now
         </button>
         <button
           type="button"
           onClick={onCancel}
-          className="crypt-btn-ghost px-3 py-1.5 text-xs rounded text-ash"
+          className="crypt-btn-ghost crypt-btn-sm"
         >
           Cancel
         </button>
