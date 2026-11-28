@@ -490,6 +490,22 @@ export class TaskDispatcher {
       return;
     }
 
+    // A question the Owner answered is progress; one raised while nothing else
+    // happens is a stall (the live ask tool only queues it and ends the turn,
+    // so without this an unattended Skeleton can ask again and again).
+    if (event.kind === "ask.answered") {
+      this.resetActiveStallCounter(active);
+      return;
+    }
+    if (event.kind === "ask.raised" && skeletonId) {
+      const askId = typeof data.askId === "string" ? data.askId : undefined;
+      this.recordActiveStallEvent(active, {
+        question: typeof data.question === "string" ? data.question : undefined,
+        dedupKey: askId ? `ask:${askId}` : undefined,
+      });
+      return;
+    }
+
     if (event.kind === "skeleton.tool_result") {
       const tool =
         typeof data.tool === "string" ? data.tool.trim().toLowerCase() : "";

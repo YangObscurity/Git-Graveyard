@@ -1018,3 +1018,91 @@ describe("Stall guard for consecutive unanswered approvals and asks", () => {
     assert.equal(dispHigh.stallThreshold, 10);
   });
 });
+
+describe("stall guard: live ask tool", () => {
+  it("routes each ask raised by the active Skeleton to the stall counter and resets on an answer", () => {
+    const runId = "run-live-ask";
+    const scheduler = new Scheduler({
+      pact: `
+- [ ] T1. Live ask loop
+  - role: bonesetter
+  - depends:
+  - files: a.txt
+  - accept: npm test
+  - hard: no
+  - rules: M1
+`,
+      runId,
+    });
+    const dispatcher = new TaskDispatcher({
+      runId,
+      scheduler,
+      gitService: new GitService({ runsDir: os.tmpdir() }),
+      runDir: os.tmpdir(),
+      gitDir: os.tmpdir(),
+      baseSha: "HEAD",
+      pollIntervalMs: 10,
+    } as any);
+
+    const recorded: any[] = [];
+    let resets = 0;
+    const fakeSupervisor = {
+      recordStallEvent: (info: any) => recorded.push(info),
+      resetStallCounter: () => {
+        resets += 1;
+      },
+    };
+    (dispatcher as any).activeTasks.set("T1", {
+      task: { id: "T1" },
+      taskId: "T1",
+      skeletonId: "skel-live",
+      worktreeDir: os.tmpdir(),
+      branch: "b",
+      supervisor: fakeSupervisor,
+      abortController: new AbortController(),
+      startedAt: Date.now(),
+    });
+
+    const ask = (askId: string) =>
+      (dispatcher as any).observeRuntimeEvent({
+        runId,
+        kind: "ask.raised",
+        actor: "bonesetter",
+        skeletonId: "skel-live",
+        data: { askId, question: `can I edit setup.py (${askId})?` },
+      });
+
+    ask("ask-1");
+    ask("ask-2");
+    ask("ask-3");
+    assert.equal(recorded.length, 3);
+    assert.deepEqual(
+      recorded.map((r) => r.dedupKey),
+      ["ask:ask-1", "ask:ask-2", "ask:ask-3"]
+    );
+
+    (dispatcher as any).observeRuntimeEvent({
+      runId,
+      kind: "ask.answered",
+      actor: "owner",
+      skeletonId: "skel-live",
+      data: { askId: "ask-3" },
+    });
+    assert.equal(resets, 1);
+
+    // An ask from another run or another Skeleton is ignored.
+    (dispatcher as any).observeRuntimeEvent({
+      runId: "other-run",
+      kind: "ask.raised",
+      skeletonId: "skel-live",
+      data: { askId: "x" },
+    });
+    (dispatcher as any).observeRuntimeEvent({
+      runId,
+      kind: "ask.raised",
+      skeletonId: "someone-else",
+      data: { askId: "y" },
+    });
+    assert.equal(recorded.length, 3);
+  });
+});
