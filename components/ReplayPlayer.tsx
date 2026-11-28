@@ -830,7 +830,7 @@ export function ReplayPlayer({
 
       {stageEvents.length > 0 && (
         <section
-          data-testid="replay-stage"
+          data-testid="replay-stage-panel"
           aria-label="Replay stage"
           className="max-w-[1600px] mx-auto px-4 sm:px-6"
         >
