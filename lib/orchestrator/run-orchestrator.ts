@@ -975,33 +975,35 @@ export class RunOrchestrator extends EventEmitter {
         ? run.startedAt
         : Date.now();
     this.runStartTimes.set(runId, runStartedAt);
-    this.host.runStore.updateRun(runId, {
-      phase: "queued",
-      queuePosition: null,
-      startedAt: runStartedAt,
-    });
-
-    // Per-run budget governor: caps are read from the run record. It is registered on the gateway so
-    // a `sandbox_exec` for this run is refused once any capped dimension is crossed, and passed to
-    // the TaskDispatcher so it gates worker/Warden prompts.
-    const initialCaps = extractBudgetCaps(run?.caps ?? null);
-    const budgetGovernor = new BudgetGovernor({
-      runId,
-      eventStore: this.host.eventStore,
-      runStore: this.host.runStore,
-      caps: initialCaps,
-    });
-    handle.budgetGovernor = budgetGovernor;
-    try {
-      (this.host.gateway as any)?.registerRunBudgetGovernor?.(runId, budgetGovernor);
-    } catch {
-      // A gateway that cannot register the governor must not abort the run.
-    }
+    let budgetGovernor: BudgetGovernor | undefined;
 
     try {
+      this.host.runStore.updateRun(runId, {
+        phase: "queued",
+        queuePosition: null,
+        startedAt: runStartedAt,
+      });
+
+      // Per-run budget governor: caps are read from the run record. It is registered on the gateway so
+      // a `sandbox_exec` for this run is refused once any capped dimension is crossed, and passed to
+      // the TaskDispatcher so it gates worker/Warden prompts.
+      const initialCaps = extractBudgetCaps(run?.caps ?? null);
+      budgetGovernor = new BudgetGovernor({
+        runId,
+        eventStore: this.host.eventStore,
+        runStore: this.host.runStore,
+        caps: initialCaps,
+      });
+      handle.budgetGovernor = budgetGovernor;
+      try {
+        (this.host.gateway as any)?.registerRunBudgetGovernor?.(runId, budgetGovernor);
+      } catch {
+        // A gateway that cannot register the governor must not abort the run.
+      }
+
       // 1. Exhume phase
       if (isFatal() || (lm.phase as string) === "done") {
-        return await this.finalizeAborted(runId, lm, "error", "Fatal quarantine");
+        return await this.finalizeAborted(runId, lm, "error", "Fatal quarantine", handle);
       }
 
       // A cap already crossed before dispatch must not start new work.
@@ -1193,7 +1195,7 @@ export class RunOrchestrator extends EventEmitter {
       }
 
       if (isFatal() || (lm.phase as string) === "done") {
-        return await this.finalizeAborted(runId, lm, "error", "Fatal quarantine");
+        return await this.finalizeAborted(runId, lm, "error", "Fatal quarantine", handle);
       }
 
       // 2. Plan phase
@@ -1376,7 +1378,7 @@ export class RunOrchestrator extends EventEmitter {
       });
 
       if (isFatal() || (lm.phase as string) === "done") {
-        return await this.finalizeAborted(runId, lm, "error", "Fatal quarantine");
+        return await this.finalizeAborted(runId, lm, "error", "Fatal quarantine", handle);
       }
 
       // 3. Pact Review phase
@@ -1432,7 +1434,7 @@ export class RunOrchestrator extends EventEmitter {
         approvalInput.approvedTaskIds ?? pactDraft.tasks.map((t) => t.id);
 
       if (isFatal() || (lm.phase as string) === "done") {
-        return await this.finalizeAborted(runId, lm, "error", "Fatal quarantine");
+        return await this.finalizeAborted(runId, lm, "error", "Fatal quarantine", handle);
       }
 
       // 4. Legion phase
@@ -1481,7 +1483,7 @@ export class RunOrchestrator extends EventEmitter {
       const dispatchResult = await dispatcher.run();
 
       if (isFatal()) {
-        return await this.finalizeAborted(runId, lm, "error", "Fatal quarantine");
+        return await this.finalizeAborted(runId, lm, "error", "Fatal quarantine", handle);
       }
 
       const killReason = (handle as any).killedReason ?? getKillReason();
@@ -1558,7 +1560,7 @@ export class RunOrchestrator extends EventEmitter {
       });
 
       if (isFatal()) {
-        return await this.finalizeAborted(runId, lm, "error", "Fatal quarantine");
+        return await this.finalizeAborted(runId, lm, "error", "Fatal quarantine", handle);
       }
 
       // 6. Report phase
@@ -1769,6 +1771,116 @@ export class RunOrchestrator extends EventEmitter {
       });
 
       return finalizeResult;
+    } catch (err) {
+      if (handle.finalizeResult) {
+        return handle.finalizeResult;
+      }
+
+      const existingDone = this.findRunDoneEvent(runId);
+      if (existingDone) {
+        const doneData = (existingDone.data ?? {}) as Record<string, unknown>;
+        const existingResult: FinalizeRunResult = {
+          runId,
+          outcome: (doneData.outcome as RunOutcome) ?? lm.outcome ?? "error",
+          durationMs:
+            typeof doneData.durationMs === "number" ? doneData.durationMs : 0,
+          manifest:
+            (doneData.manifest as FinalizeRunResult["manifest"]) ??
+            (handle.manifest as FinalizeRunResult["manifest"]) ??
+            {},
+          boxesDestroyed: Array.isArray(doneData.boxesDestroyed)
+            ? (doneData.boxesDestroyed as string[])
+            : [],
+          residualVerification:
+            (doneData.residualVerification as FinalizeRunResult["residualVerification"]) ?? {
+              verified: true,
+              residualProcessesCount: 0,
+              residualMountsCount: 0,
+              residualBoxesCount: 0,
+              destroyedBoxes: [],
+              residualBoxIds: [],
+              residualProcesses: [],
+              residualMounts: [],
+            },
+          event: existingDone as FinalizeRunResult["event"],
+        };
+        handle.finalizeResult = existingResult;
+        return existingResult;
+      }
+
+      if (isFatal()) {
+        return await this.finalizeAborted(
+          runId,
+          lm,
+          "error",
+          "Fatal quarantine",
+          handle
+        );
+      }
+
+      const killReason = (handle as any).killedReason ?? getKillReason();
+      if (killReason || lm.outcome === "killed") {
+        lm.setOutcome("killed");
+        return await this.executeEarlyExit(
+          runId,
+          handle,
+          "killed",
+          killReason ?? "Killed",
+          gitDir,
+          runDir,
+          baseSha
+        );
+      }
+
+      const stopReason = (handle as any).stopRequestedReason ?? getStopReason();
+      const budgetExceeded =
+        handle.scheduler?.isBudgetExceeded ||
+        this.budgetBlocksDispatch(budgetGovernor, handle.scheduler);
+      if (
+        stopReason ||
+        handle.dispatcher?.stopped ||
+        handle.dispatcher?.gracefulStopped ||
+        handle.scheduler?.isStopRequested ||
+        budgetExceeded
+      ) {
+        const earlyOutcome: RunOutcome = budgetExceeded
+          ? "budget_stopped"
+          : "cancelled";
+        lm.setOutcome(earlyOutcome);
+        return await this.executeEarlyExit(
+          runId,
+          handle,
+          earlyOutcome,
+          stopReason ??
+            handle.scheduler?.stopReason ??
+            handle.scheduler?.budgetReason ??
+            (budgetExceeded ? "Budget exceeded" : "Stopped"),
+          gitDir,
+          runDir,
+          baseSha
+        );
+      }
+
+      const errorObj = err instanceof Error ? err : new Error(String(err));
+      handle.error = errorObj;
+      const rawMessage =
+        errorObj.message || String(err) || "Unrecoverable run error";
+      const safeReason =
+        redactText(rawMessage).trim() || "Unrecoverable run error";
+
+      if ((lm.phase as string) === "done") {
+        return await this.finalizeAborted(runId, lm, "error", safeReason, handle);
+      }
+
+      return await this.executeEarlyExit(
+        runId,
+        handle,
+        "error",
+        safeReason,
+        gitDir,
+        runDir,
+        baseSha
+      );
     } finally {
       this.runStartTimes.delete(runId);
       // The run is over: drop its gateway registrations so a later run cannot inherit them.
@@ -1803,6 +1915,18 @@ export class RunOrchestrator extends EventEmitter {
       return latestData?.answer === "Push";
     } catch {
       return false;
+    }
+  }
+
+  /** Returns the latest `run.done` event recorded for this run, if any. */
+  private findRunDoneEvent(runId: string): EventEnvelope | undefined {
+    const store = this.host.eventStore;
+    if (!store || typeof store.getEvents !== "function") return undefined;
+    try {
+      const events = store.getEvents(runId, { kind: "run.done" });
+      return events.length > 0 ? events[events.length - 1] : undefined;
+    } catch {
+      return undefined;
     }
   }
 
@@ -1919,6 +2043,23 @@ export class RunOrchestrator extends EventEmitter {
       },
     });
 
+    const safeReason = reason ? redactText(reason).trim() : "";
+    let reportMarkdown = reportArtifacts.report.markdown;
+    if (safeReason) {
+      const outcomeLine = `- **Outcome:** ${outcome}`;
+      if (reportMarkdown.includes(outcomeLine)) {
+        reportMarkdown = reportMarkdown.replace(
+          outcomeLine,
+          `${outcomeLine}\n- **Reason:** ${safeReason}`
+        );
+      } else {
+        reportMarkdown = `${reportMarkdown}\n- **Reason:** ${safeReason}\n`;
+      }
+    }
+    const reportFindings = safeReason
+      ? { ...reportArtifacts.report.data, reason: safeReason }
+      : reportArtifacts.report.data;
+
     let manifest: ArtifactManifest;
     try {
       manifest = await collector.collectAll({
@@ -1926,8 +2067,8 @@ export class RunOrchestrator extends EventEmitter {
         spec: { tasks: handle.pactDraft?.markdown ?? "" },
         certificate: handle.deathCertificate,
         report: {
-          markdown: reportArtifacts.report.markdown,
-          findings: reportArtifacts.report.data,
+          markdown: reportMarkdown,
+          findings: reportFindings,
         },
         events: this.host.eventStore ? this.host.eventStore.getEvents(runId) : [],
       });
@@ -1969,7 +2110,8 @@ export class RunOrchestrator extends EventEmitter {
     runId: string,
     lm: LifecycleManager,
     outcome: RunOutcome,
-    reason: string
+    reason: string,
+    handle?: RunExecutionHandle
   ): Promise<FinalizeRunResult> {
     lm.setOutcome(outcome);
     if (lm.phase !== "done" && lm.canTransitionTo("done")) {
@@ -1994,6 +2136,9 @@ export class RunOrchestrator extends EventEmitter {
       artifactsStored: true,
       ...this.resolveFinalizeTiming(runId),
     });
+    if (handle) {
+      handle.finalizeResult = result;
+    }
 
     this.host.runStore.updateRun(runId, {
       phase: "done",
