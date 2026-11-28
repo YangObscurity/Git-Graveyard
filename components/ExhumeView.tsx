@@ -11,6 +11,8 @@ import { describeOutcome, routes } from "@/lib/ui/run-routes";
 import { useRunStream } from "@/lib/ui/use-run-stream";
 import { CommandRow } from "./CommandRow";
 import { DeathCertificateView } from "./DeathCertificateView";
+import { Mascot } from "./ui/Mascot";
+import { StateGlyph } from "./ui/StateGlyph";
 import { StatusPill } from "./ui/StatusPill";
 
 export interface ExhumeViewProps {
@@ -197,12 +199,21 @@ export function ExhumeView({
 
   const panelAccentClass =
     exhumeUiState === "completed" || exhumeUiState === "ready"
-      ? "border-emerald-500/35"
+      ? "border-[var(--necromancy-emerald-border)]"
       : exhumeUiState === "exhuming"
-      ? "border-amber-500/40"
+      ? "border-[var(--arcane-amber-border)]"
       : exhumeUiState === "error"
-      ? "border-rose-500/40"
+      ? "border-[var(--crimson-seal-border)]"
       : "";
+
+  const mascotState =
+    stage === "running" || stage === "queued"
+      ? "working"
+      : stage === "certificate_ready"
+      ? "done"
+      : stage === "ended"
+      ? "failed"
+      : "idle";
 
   const stagePillProps: {
     tone: "emerald" | "amber" | "crimson" | "neutral";
@@ -232,16 +243,19 @@ export function ExhumeView({
     (stage === "queued" || stage === "running") && (
       <div
         data-testid="exhume-stream-notice"
-        className="crypt-well p-3 border-l-2 border-l-amber-400 text-xs text-amber-200 space-y-1"
+        className="crypt-notice crypt-notice--wait text-xs text-[var(--state-wait-fg)]"
       >
-        {exhumeError && <p>{exhumeError}</p>}
-        {loadError && <p>{loadError}</p>}
-        {reconnecting && (
-          <p>
-            Reconnecting to the run. Showing events up to #{view.lastSeq}; the
-            run keeps going on the server.
-          </p>
-        )}
+        <StateGlyph family="wait" />
+        <div className="space-y-1 min-w-0">
+          {exhumeError && <p>{exhumeError}</p>}
+          {loadError && <p>{loadError}</p>}
+          {reconnecting && (
+            <p>
+              Reconnecting to the run. Showing events up to #{view.lastSeq}; the
+              run keeps going on the server.
+            </p>
+          )}
+        </div>
       </div>
     );
 
@@ -253,31 +267,41 @@ export function ExhumeView({
       data-run-id={runId ?? undefined}
       className={`crypt-panel p-6 font-mono text-xs space-y-6 transition-colors ${panelAccentClass}`.trim()}
     >
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-white/10">
-        <div>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h2 className="text-base font-bold text-bone uppercase tracking-wider">
-              Live Exhume &amp; Death Certificate
-            </h2>
-            <StatusPill
-              tone={stagePillProps.tone}
-              pulse={stagePillProps.pulse}
-              label={stagePillProps.label}
-            />
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[var(--border-hairline)]">
+        <div className="flex items-start gap-3.5 min-w-0">
+          <Mascot role="exhumer" size={44} state={mascotState} />
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h2 className="text-base font-bold text-[var(--fg-bone)]">
+                Live Exhume &amp; Death Certificate
+              </h2>
+              <StatusPill
+                tone={stagePillProps.tone}
+                pulse={stagePillProps.pulse}
+                label={stagePillProps.label}
+              />
+            </div>
+            <p className="text-[var(--fg-ash)] text-xs mt-1">
+              Sandbox verification of real install, build, and test behavior.
+            </p>
           </div>
-          <p className="text-ash text-xs mt-1">
-            Sandbox verification of real install, build, and test behavior.
-          </p>
         </div>
 
-        {/* Elapsed clock while running */}
-        {stage === "running" && (
+        {/* Elapsed clock while running or recorded */}
+        {(stage === "running" ||
+          (stage === "certificate_ready" && elapsedSeconds > 0)) && (
           <div
             data-testid="exhume-elapsed-clock"
-            className="crypt-well px-3 py-1.5 flex items-center gap-2 text-parchment shrink-0"
+            className="crypt-well px-3 py-1.5 flex items-center gap-2 text-[var(--fg-parchment)] shrink-0"
           >
-            <span className="text-dust uppercase text-[10px]">Elapsed:</span>
-            <span className="text-sm font-bold text-amber-300 tabular-nums">
+            <span className="text-[var(--fg-ash)] text-xs">Elapsed:</span>
+            <span
+              className={`text-sm font-bold tabular-nums ${
+                stage === "running"
+                  ? "text-[var(--state-wait-fg)]"
+                  : "text-[var(--fg-bone)]"
+              }`}
+            >
               {formatClock(elapsedSeconds)}
             </span>
           </div>
@@ -288,13 +312,13 @@ export function ExhumeView({
       {stage === "idle" && (
         <div className="space-y-5" data-testid="exhume-idle-panel">
           {/* What will run */}
-          <div className="crypt-well p-4 space-y-2 text-parchment">
-            <h3 className="font-semibold text-bone uppercase text-[11px] tracking-wider">
+          <div className="crypt-well p-4 space-y-2 text-[var(--fg-parchment)]">
+            <h3 className="font-semibold text-[var(--fg-bone)] text-xs">
               What will run:
             </h3>
-            <p className="text-ash leading-relaxed text-xs">
+            <p className="text-[var(--fg-ash)] leading-relaxed text-xs">
               A fresh sandbox clones the repository at commit{" "}
-              <code className="text-bone font-bold bg-neutral-900 px-1.5 py-0.5 rounded border border-white/10">
+              <code className="text-[var(--fg-bone)] font-bold bg-[var(--bg-slab)] px-1.5 py-0.5 rounded-[var(--radius-tag)] border border-[var(--border-hairline)]">
                 {displaySha}
               </code>
               , then runs the repository&apos;s own install, build and test commands
@@ -304,16 +328,16 @@ export function ExhumeView({
           </div>
 
           {/* Caps and queue state */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs text-ash">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs text-[var(--fg-ash)]">
             <div
               data-testid="exhume-caps-info"
               className="crypt-well p-3.5 space-y-1"
             >
-              <span className="text-dust uppercase text-[10px] tracking-wider block font-semibold">
+              <span className="text-[var(--fg-ash)] text-xs block font-semibold">
                 Execution Caps
               </span>
               {capEntries.length > 0 ? (
-                <ul className="text-parchment space-y-0.5">
+                <ul className="text-[var(--fg-parchment)] space-y-0.5">
                   {capEntries.map(([key, value]) => (
                     <li key={key}>
                       {key}: {formatCapValue(value)}
@@ -321,7 +345,7 @@ export function ExhumeView({
                   ))}
                 </ul>
               ) : (
-                <p className="text-parchment">
+                <p className="text-[var(--fg-parchment)]">
                   Set by your invite code. The Pact lists the ceilings before
                   you approve it.
                 </p>
@@ -331,10 +355,10 @@ export function ExhumeView({
               data-testid="exhume-queue-info"
               className="crypt-well p-3.5 space-y-1"
             >
-              <span className="text-dust uppercase text-[10px] tracking-wider block font-semibold">
+              <span className="text-[var(--fg-ash)] text-xs block font-semibold">
                 Admission Queue State
               </span>
-              <p className="text-parchment">
+              <p className="text-[var(--fg-parchment)]">
                 {queueStatusText || "Checking queue capacity..."}
               </p>
             </div>
@@ -342,14 +366,14 @@ export function ExhumeView({
 
           {/* Invite Code Input and Exhume CTA */}
           <form onSubmit={handleStartExhume} className="space-y-4 pt-2">
-            <div>
+            <div className="crypt-field">
               <label
                 htmlFor="tomb-invite-code"
-                className="block text-[11px] uppercase tracking-wider font-medium text-parchment mb-1.5"
+                className="block text-xs font-semibold text-[var(--fg-parchment)]"
               >
                 Invite Code
               </label>
-              <div className="crypt-well w-full sm:w-96 transition-all focus-within:border-emerald-400/60 focus-within:shadow-[0_0_20px_-6px_rgba(16,185,129,0.35)]">
+              <div className="w-full sm:w-96">
                 <input
                   id="tomb-invite-code"
                   data-testid="tomb-invite-code-input"
@@ -358,7 +382,7 @@ export function ExhumeView({
                   value={inviteCode}
                   onChange={(e) => setInviteCode(e.target.value)}
                   placeholder="Enter invite code to unlock live Exhume"
-                  className="w-full px-3.5 py-2.5 bg-transparent text-bone placeholder-neutral-500 text-xs focus:outline-none font-mono"
+                  className="crypt-input"
                 />
               </div>
             </div>
@@ -366,10 +390,12 @@ export function ExhumeView({
             {/* Error notice */}
             {exhumeError && (
               <div
+                role="alert"
                 data-testid="exhume-error-notice"
-                className="crypt-well p-3.5 border-l-2 border-l-rose-500 border-rose-500/35 bg-rose-950/30 text-rose-200 text-xs"
+                className="crypt-notice crypt-notice--fail text-[var(--state-fail-fg)] text-xs"
               >
-                {exhumeError}
+                <StateGlyph family="fail" />
+                <span>{exhumeError}</span>
               </div>
             )}
 
@@ -379,18 +405,22 @@ export function ExhumeView({
                 type="submit"
                 disabled={!inviteCode.trim() || isSubmitting}
                 data-testid="start-exhume-button"
-                className="crypt-btn-primary px-5 py-2.5 rounded text-xs"
+                className="crypt-btn-primary text-xs"
               >
-                {isSubmitting ? "Starting Exhume..." : "Exhume"}
+                <StateGlyph family="risen" variant="play" className="text-white" />
+                <span>{isSubmitting ? "Starting Exhume..." : "Exhume"}</span>
               </button>
 
               {/* Requirement 35.10: Without code, offer link to a Replay */}
               {!inviteCode.trim() && (
                 <div
                   data-testid="no-code-replay-offer"
-                  className="text-xs text-ash space-y-1"
+                  className="text-xs text-[var(--fg-ash)] space-y-1"
                 >
-                  <p data-testid="no-code-exhume-reason" className="text-amber-200/90">
+                  <p
+                    data-testid="no-code-exhume-reason"
+                    className="text-[var(--state-wait-fg)]"
+                  >
                     The Exhume button is disabled because a live run needs an
                     invite code. The autopsy above and recorded runs are still
                     available.
@@ -400,7 +430,7 @@ export function ExhumeView({
                     <a
                       href="/replay"
                       data-testid="no-code-replay-link"
-                      className="underline text-parchment hover:text-emerald-300 transition-colors"
+                      className="underline text-[var(--fg-bone)] hover:text-[var(--state-risen-fg)] transition-colors"
                     >
                       Watch the Replay of a recorded run
                     </a>
@@ -417,20 +447,21 @@ export function ExhumeView({
       {stage === "queued" && (
         <div
           data-testid="waiting-room-strip"
-          className="crypt-panel p-4 border-l-2 border-l-amber-400 border-amber-500/40 bg-amber-950/20 text-amber-200 text-xs space-y-3"
+          className="crypt-notice crypt-notice--wait text-[var(--fg-parchment)] text-xs justify-between items-center"
         >
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <StateGlyph family="wait" variant="queue" className="mt-0.5" />
             <div>
-              <span className="font-bold text-sm text-bone block">
+              <span className="font-bold text-sm text-[var(--fg-bone)] block">
                 Waiting Room
               </span>
-              <p className="mt-0.5 text-amber-300/90">
+              <p className="mt-0.5 text-[var(--state-wait-fg)]">
                 {typeof queuePosition === "number" ? (
                   <>
                     You are at position{" "}
                     <span
                       data-testid="exhume-queue-position"
-                      className="font-bold text-amber-200"
+                      className="font-bold text-[var(--fg-bone)]"
                     >
                       {queuePosition}
                     </span>{" "}
@@ -441,26 +472,26 @@ export function ExhumeView({
                 )}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={handleCancel}
-              disabled={isCancelling}
-              data-testid="cancel-queued-exhume"
-              className="crypt-btn-ghost px-3 py-1.5 rounded text-xs self-start sm:self-auto"
-            >
-              {isCancelling ? "Cancelling..." : "Cancel"}
-            </button>
           </div>
+          <button
+            type="button"
+            onClick={handleCancel}
+            disabled={isCancelling}
+            data-testid="cancel-queued-exhume"
+            className="crypt-btn-ghost crypt-btn-sm text-xs shrink-0"
+          >
+            {isCancelling ? "Cancelling..." : "Cancel"}
+          </button>
         </div>
       )}
 
       {/* Stage 3: RUNNING - Requirement 35.12 Row per command as it starts */}
       {stage === "running" && (
         <div className="space-y-4" data-testid="exhume-running-panel">
-          <div className="flex items-center justify-between pb-3 border-b border-white/10">
+          <div className="flex items-center justify-between gap-3 pb-3 border-b border-[var(--border-hairline)]">
             <div className="flex items-center gap-2.5">
-              <span className="w-2 h-2 rounded-full bg-amber-400 crypt-pulse-emerald shrink-0" />
-              <span className="text-xs text-bone font-semibold">
+              <StateGlyph family="wait" variant="flame" />
+              <span className="text-xs text-[var(--fg-bone)] font-semibold">
                 Executing sandbox baseline commands...
               </span>
             </div>
@@ -469,7 +500,7 @@ export function ExhumeView({
               onClick={handleCancel}
               disabled={isCancelling}
               data-testid="cancel-running-exhume"
-              className="crypt-btn-danger px-3 py-1.5 rounded text-xs"
+              className="crypt-btn-danger crypt-btn-sm text-xs"
             >
               {isCancelling ? "Cancelling..." : "Cancel"}
             </button>
@@ -478,7 +509,7 @@ export function ExhumeView({
           {/* List of Command Rows inside recessed probe log pane */}
           <div className="crypt-well p-3 space-y-2 max-h-96 overflow-y-auto">
             {commandRows.length === 0 ? (
-              <div className="text-xs text-dust italic p-4 text-center">
+              <div className="text-xs text-[var(--fg-ash)] p-4 text-center">
                 Waiting for sandbox to initialize...
               </div>
             ) : (
@@ -492,36 +523,55 @@ export function ExhumeView({
 
       {/* Stage 4: CERTIFICATE READY - Requirement 35.13 */}
       {stage === "certificate_ready" && certificate && (
-        <DeathCertificateView
-          certificate={certificate}
-          runId={runId || undefined}
-        />
+        <div className="space-y-6">
+          {commandRows.length > 0 && (
+            <div
+              data-testid="exhume-recorded-commands"
+              className="crypt-well p-3 space-y-2 max-h-96 overflow-y-auto"
+            >
+              {commandRows.map((cmd) => (
+                <CommandRow key={cmd.id} row={cmd} />
+              ))}
+            </div>
+          )}
+          <DeathCertificateView
+            certificate={certificate}
+            runId={runId || undefined}
+          />
+        </div>
       )}
 
       {/* Stage 5: ENDED without a certificate (error, budget stop, ...) */}
       {stage === "ended" && runId && (
         <div
           data-testid="exhume-ended-notice"
-          className="crypt-well p-4 border-l-2 border-l-rose-500 text-xs space-y-3"
+          className="crypt-notice crypt-notice--fail text-xs flex-col space-y-3"
         >
-          <p className="font-semibold text-bone">
-            The run ended before a Death Certificate was recorded. Outcome:{" "}
-            {endedOutcome.label}.
-          </p>
-          {(view.error || view.outcomeReason) && (
-            <p className="text-parchment">{view.error ?? view.outcomeReason}</p>
-          )}
+          <div className="flex items-start gap-2.5">
+            <StateGlyph family="fail" />
+            <div className="space-y-1.5">
+              <p className="font-semibold text-[var(--fg-bone)]">
+                The run ended before a Death Certificate was recorded. Outcome:{" "}
+                {endedOutcome.label}.
+              </p>
+              {(view.error || view.outcomeReason) && (
+                <p className="text-[var(--fg-parchment)]">
+                  {view.error ?? view.outcomeReason}
+                </p>
+              )}
+            </div>
+          </div>
           <div className="flex flex-wrap items-center gap-3">
             <a
               href={routes.eventLog(runId)}
-              className="underline text-parchment hover:text-emerald-300 transition-colors"
+              className="underline text-[var(--fg-bone)] hover:text-[var(--state-risen-fg)] transition-colors"
             >
               View the kept event log
             </a>
             <button
               type="button"
               onClick={handleStartOver}
-              className="crypt-btn-ghost px-3 py-1.5 rounded text-xs"
+              className="crypt-btn-ghost crypt-btn-sm text-xs"
             >
               Run Exhume again
             </button>
@@ -533,17 +583,20 @@ export function ExhumeView({
       {stage === "cancelled" && (
         <div
           data-testid="exhume-cancelled-notice"
-          className="crypt-well p-4 text-ash text-xs space-y-3"
+          className="crypt-well p-4 text-[var(--fg-ash)] text-xs space-y-3"
         >
-          <p className="font-semibold text-bone">
-            {view.outcome === "killed"
-              ? "The run was stopped by the owner."
-              : "Exhume was stopped by the user."}
+          <p className="font-semibold text-[var(--fg-bone)] flex items-center gap-2">
+            <StateGlyph family="idle" variant="coffin" />
+            <span>
+              {view.outcome === "killed"
+                ? "The run was stopped by the owner."
+                : "Exhume was stopped by the user."}
+            </span>
           </p>
           <button
             type="button"
             onClick={handleStartOver}
-            className="crypt-btn-ghost px-3 py-1.5 rounded text-xs"
+            className="crypt-btn-ghost crypt-btn-sm text-xs"
           >
             Run Exhume again
           </button>
