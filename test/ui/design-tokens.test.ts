@@ -250,3 +250,12 @@ describe("Motion stylesheet (styles/motion.css)", () => {
     }
   });
 });
+
+describe("Scroll reveal keeps content readable", () => {
+  it("never animates opacity, so text below the fold keeps its contrast", () => {
+    const motionCss = fs.readFileSync(MOTION_CSS_PATH, "utf8");
+    const match = motionCss.match(/@keyframes\s+reveal-rise\s*\{([\s\S]*?)\n\}/);
+    assert.ok(match, "reveal-rise keyframes must exist");
+    assert.ok(!/opacity/.test(match[1]), "reveal-rise must not change opacity");
+  });
+});
