@@ -77,7 +77,7 @@ function getBurnBarColor(ratio: number): string {
   if (ratio >= 0.75) {
     return "bg-[var(--arcane-amber)] shadow-[var(--glow-amber)]";
   }
-  return "bg-[var(--necromancy-emerald)] shadow-[var(--glow-emerald)]";
+  return "bg-[var(--state-risen)]";
 }
 
 function getPhaseTone(
@@ -325,7 +325,9 @@ function LegionRunHeaderView({
                     key={idx}
                     className={`h-2 w-2.5 rounded-sm border ${
                       filled
-                        ? "bg-[var(--necromancy-emerald)] border-[var(--necromancy-emerald-border)]"
+                        ? phaseLower === "done"
+                          ? "bg-[var(--state-risen)] border-[var(--state-risen-border)]"
+                          : "bg-[var(--kiro-purple)] border-[var(--spectral-violet-border)]"
                         : "bg-[var(--bg-recessed)] border-[var(--border-hairline)]"
                     }`}
                   />
@@ -353,7 +355,7 @@ function LegionRunHeaderView({
               "border-[var(--border-hairline)] bg-[var(--bg-recessed)] text-[var(--fg-dust)]";
             if (isActive) {
               stageClass =
-                "border-[var(--necromancy-emerald-border)] bg-[var(--necromancy-emerald-dim)] text-[var(--state-risen-fg)] font-bold";
+                "border-[var(--kiro-purple)] bg-[var(--kiro-purple-soft)] text-[var(--fg-bone)] font-bold";
             } else if (isPast) {
               stageClass =
                 "border-[var(--border-engraved)] bg-[var(--bg-slab)] text-[var(--fg-parchment)]";

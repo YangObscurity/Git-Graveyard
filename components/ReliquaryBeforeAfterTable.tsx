@@ -269,7 +269,7 @@ export function ReliquaryBeforeAfterTable({
 
     if (!beforeGood && afterGood) {
       return (
-        <span className="inline-flex items-center px-2 py-0.5 text-xs font-mono rounded-md bg-emerald-950/50 border border-[var(--necromancy-emerald-border)] text-[var(--state-risen-fg)]">
+        <span className="inline-flex items-center px-2 py-0.5 text-xs font-mono rounded-md bg-[var(--state-risen-bg)] border border-[var(--state-risen-border)] text-[var(--state-risen-fg)]">
           ▲ recovered
         </span>
       );
@@ -342,7 +342,7 @@ export function ReliquaryBeforeAfterTable({
                   <tr
                     key={r.key}
                     className={`hover:bg-[var(--bg-slab-hover)] transition-colors ${
-                      isAddedRow ? "bg-emerald-950/10 border-t border-[var(--necromancy-emerald-border)]" : ""
+                      isAddedRow ? "bg-[var(--bg-slab-hover)]/40 border-t border-[var(--border-engraved)]" : ""
                     }`}
                     data-testid={`row-${r.key}`}
                   >

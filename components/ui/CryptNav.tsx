@@ -3,7 +3,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { CryptOrnament } from "./CryptOrnament";
+import { Mascot } from "./Mascot";
 import { fetchRunSummary } from "@/lib/ui/api";
 import { onRunPhase } from "@/lib/ui/run-phase-bus";
 import {
@@ -191,10 +191,7 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
           href="/"
           className="flex items-center gap-2.5 whitespace-nowrap group focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white rounded-lg"
         >
-          <CryptOrnament
-            kind="arch-sigil"
-            className="w-5 h-5 text-white transition-colors"
-          />
+          <Mascot role="necromancer" size={28} />
           <span className="text-sm font-bold tracking-wider text-white">
             GIT-GRAVEYARD
           </span>

@@ -3,7 +3,6 @@
 import React from "react";
 import Link from "next/link";
 import { BuiltWithKiroEvidence } from "@/components/BuiltWithKiroEvidence";
-import { CryptOrnament } from "@/components/ui/CryptOrnament";
 import { Mascot } from "@/components/ui/Mascot";
 import { StateGlyph } from "@/components/ui/StateGlyph";
 import { GATE_FOOTER, KIRO_ROLE_SENTENCE } from "@/lib/copy/glossary";
@@ -156,7 +155,7 @@ export function BuiltWithKiroView({ bundle }: BuiltWithKiroViewProps) {
       <BuiltWithKiroEvidence bundle={bundle} />
 
       <footer className="space-y-4 pt-2">
-        <CryptOrnament kind="divider" />
+        <hr aria-hidden="true" className="border-0 border-t border-[var(--border-hairline)] my-0" />
         <p className="text-xs text-dust text-center">{GATE_FOOTER}</p>
       </footer>
     </div>

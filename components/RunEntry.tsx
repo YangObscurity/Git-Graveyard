@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { fetchRunSummary } from "@/lib/ui/api";
 import { hrefForRun, routes } from "@/lib/ui/run-routes";
-import { CryptOrnament } from "./ui/CryptOrnament";
+import { Mascot } from "./ui/Mascot";
 import { StateGlyph } from "./ui/StateGlyph";
 import { StatusPill } from "./ui/StatusPill";
 
@@ -61,11 +61,6 @@ export function RunEntry({ runId }: RunEntryProps) {
         className="crypt-panel-engraved rounded-2xl p-6 sm:p-8 border-l-4 border-l-[var(--crimson-seal)] space-y-5"
       >
         <div className="flex items-start gap-4">
-          <CryptOrnament
-            kind="wax-seal"
-            sealed={false}
-            className="w-10 h-10 text-[var(--crimson-seal)] shrink-0 mt-0.5"
-          />
           <div className="space-y-2 min-w-0">
             <StatusPill
               tone="crimson"
@@ -110,7 +105,7 @@ export function RunEntry({ runId }: RunEntryProps) {
       className="crypt-panel-engraved has-fog rounded-2xl p-8 sm:p-12 text-center space-y-4 overflow-hidden"
     >
       <div className="crypt-fog" aria-hidden="true" />
-      <CryptOrnament kind="candle" size="hero" flicker className="mx-auto" />
+      <Mascot role="exhumer" size={56} state="working" className="mx-auto" />
       <h1 className="t-ritual text-2xl sm:text-3xl font-bold text-[var(--fg-bone)] break-words">
         Finding run {runId}...
       </h1>
