@@ -11,6 +11,7 @@ import { HealthBadge } from "./HealthBadge";
 import { RecentRuns } from "./RecentRuns";
 import { CryptOrnament } from "./ui/CryptOrnament";
 import { Mascot } from "./ui/Mascot";
+import { StateGlyph } from "./ui/StateGlyph";
 import { StatusPill } from "./ui/StatusPill";
 
 /**
@@ -267,285 +268,325 @@ export function GateView() {
   }
 
   const gateUiState = submitting ? "submitting" : formError ? "invalid" : "idle";
+  const isLiveRunDisabled =
+    submitting || isPaused || (isUnavailable && !healthLoading);
+  const isUrlError = Boolean(
+    formError && formError.toLowerCase().includes("repository url")
+  );
+  const isInviteError = Boolean(
+    formError && formError.toLowerCase().includes("invite code")
+  );
 
   return (
     <div
       data-testid="gate-view"
       data-ui-element="gate-view"
       data-ui-state={gateUiState}
-      className="flex flex-col min-h-full space-y-10 font-mono"
+      className="flex flex-col min-h-full space-y-6 font-mono"
     >
-      {/* Hero Monument Header with Brand and Health Badge */}
-      <header className="text-center space-y-4 pb-6 border-b border-white/10">
-        <CryptOrnament
-          kind="tomb-arch"
-          className="w-28 h-9 text-emerald-400/75 mx-auto mb-2"
-        />
-        <div className="flex items-center justify-center gap-2">
-          <span className="text-[10px] uppercase tracking-[0.22em] text-emerald-400/90 font-semibold">
-            STAGE I · FORENSIC TRIAGE GATE
-          </span>
-        </div>
-        <div className="flex flex-wrap items-center justify-center gap-4">
-          <Mascot role="necromancer" size={104} />
-          <h1 className="font-serif-ritual text-3xl md:text-5xl font-bold tracking-tight text-bone">
-            Git-Graveyard
-          </h1>
-        </div>
-        <p className="text-sm text-parchment max-w-xl mx-auto leading-relaxed">
-          Resurrection engine for abandoned GitHub repositories.
-        </p>
-        <div className="pt-1 flex justify-center">
-          <HealthBadge
-            status={healthStatus ?? undefined}
-            queueLength={queueLength}
-            badgeText={badgeText ?? undefined}
-            loading={healthLoading}
-          />
-        </div>
-      </header>
-
-      {/* Requirement 34.8 Explanation Notice when paused or unavailable */}
-      {isPaused && (
-        <section
-          data-testid="status-explanation-paused"
-          className="crypt-panel p-4 border-l-2 border-l-amber-400 border-amber-500/35 bg-amber-950/20 text-amber-200 text-sm space-y-1.5"
-        >
-          <div className="flex items-center gap-2">
-            <StatusPill tone="amber" label="Notice: Live runs paused" />
-          </div>
-          <p className="text-xs text-amber-300/90 leading-relaxed">
-            Live runs are currently paused by the owner. Exhume is disabled, but
-            repository autopsy is still available.
-          </p>
-        </section>
-      )}
-
-      {isUnavailable && !healthLoading && (
-        <section
-          data-testid="status-explanation-unavailable"
-          className="crypt-panel p-4 border-l-2 border-l-rose-500 border-rose-500/35 bg-rose-950/20 text-rose-200 text-sm space-y-1.5"
-        >
-          <div className="flex items-center gap-2">
-            <StatusPill tone="crimson" label="Notice: Live runs unavailable" />
-          </div>
-          <p className="text-xs text-rose-300/90 leading-relaxed">
-            Live runs are currently unavailable. Exhume is disabled, but
-            repository autopsy is still available.
-          </p>
-        </section>
-      )}
-
-      {/* Product Overview Section */}
-      <section className="grid grid-cols-1 md:grid-cols-2 gap-5 text-xs text-parchment">
-        <div className="crypt-panel p-6 space-y-3 overflow-hidden">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-bone uppercase tracking-wider">
-              1. Instant Autopsy
-            </h2>
-            <span className="text-[10px] uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-recessed border border-white/15 text-ash">
-              Static
-            </span>
-          </div>
-          <p className="leading-relaxed text-ash">
-            Grimoire rule engine scans manifests and ASTs for fatal obsolescence
-            (Python 2 syntax, deprecated requests library, Webpack 2 configurations)
-            without executing repository code.
-          </p>
-        </div>
-        <div className="kiro-panel p-6 space-y-3 overflow-hidden">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-bone uppercase tracking-wider">
-              2. Live Resurrection
-            </h2>
-            <span className="text-[10px] uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-[#13141a]/80 border border-white/25 text-bone">
-              Sandbox
-            </span>
-          </div>
-          <p className="leading-relaxed text-parchment">
-            With an invite code, Skeletons run in isolated sandboxes to update
-            dependencies, apply syntax patches, and restore passing build and test
-            suites.
-          </p>
-          <div className="flex flex-wrap items-center gap-3 pt-1">
-            <Mascot role="planner" size={60} />
-            <Mascot role="bonesetter" size={60} />
-            <Mascot role="soul-stitcher" size={60} />
-            <Mascot role="warden" size={60} />
-            <Mascot role="scribe" size={60} />
-          </div>
-        </div>
-      </section>
-
-      {/* Repository Inscription Altar (URL Form Section) */}
-      <section className="crypt-panel-engraved p-6 md:p-8 space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-white/10">
-          <div>
-            <span className="text-[10px] uppercase tracking-[0.2em] text-emerald-400/90 font-semibold block mb-1">
-              Repository Inscription Altar
-            </span>
-            <h2 className="text-lg font-semibold text-bone">
-              Resurrect or Diagnose a Repository
-            </h2>
-            <p className="text-xs text-ash mt-1">
-              Provide a GitHub repository address to inspect its autopsy or start a
-              live resurrection run.
-            </p>
-          </div>
-        </div>
-
-        <form onSubmit={handleStartRun} className="space-y-5">
-          <div>
-            <label
-              htmlFor="repo-url-input"
-              className="block text-[11px] uppercase tracking-wider font-medium text-parchment mb-1.5"
-            >
-              Repository URL
-            </label>
-            <div className="crypt-well flex items-center transition-all focus-within:border-emerald-400/60 focus-within:shadow-[0_0_20px_-6px_rgba(16,185,129,0.35)]">
-              <span
-                aria-hidden="true"
-                className="pl-3.5 pr-2 py-2.5 text-xs text-emerald-400/80 select-none border-r border-white/10"
-              >
-                git://
-              </span>
-              <input
-                id="repo-url-input"
-                data-testid="repo-url-input"
-                type="text"
-                value={repoUrl}
-                onChange={(e) => setRepoUrl(e.target.value)}
-                placeholder="https://github.com/owner/repo"
-                className="w-full px-3.5 py-2.5 bg-transparent text-bone placeholder-neutral-500 text-sm focus:outline-none"
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Left Column: Hero + Status Notices + Repository Inscription Altar Form */}
+        <div className="lg:col-span-7 space-y-5">
+          {/* Compact Hero Header with Ambient Fog, Necromancer Mascot, and Health Badge */}
+          <header className="has-fog relative overflow-hidden rounded-[var(--radius-slab)] px-1 py-2 space-y-3">
+            <div className="crypt-fog" aria-hidden="true" />
+            <div className="flex flex-wrap items-center gap-4">
+              <Mascot role="necromancer" size={76} />
+              <div className="space-y-1.5 min-w-0">
+                <h1 className="t-display text-3xl sm:text-4xl md:text-5xl font-bold tracking-tight text-[var(--fg-bone)]">
+                  Git-Graveyard
+                </h1>
+                <p className="text-sm text-[var(--fg-parchment)] max-w-xl leading-relaxed">
+                  Resurrection engine for abandoned GitHub repositories.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              <HealthBadge
+                status={healthStatus ?? undefined}
+                queueLength={queueLength}
+                badgeText={badgeText ?? undefined}
+                loading={healthLoading}
               />
             </div>
-          </div>
+          </header>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label
-                htmlFor="invite-code-input"
-                className="block text-[11px] uppercase tracking-wider font-medium text-parchment mb-1.5"
-              >
-                Invite Code (required for live runs)
-              </label>
-              <div className="crypt-well transition-all focus-within:border-emerald-400/60 focus-within:shadow-[0_0_20px_-6px_rgba(16,185,129,0.35)]">
-                <input
-                  id="invite-code-input"
-                  data-testid="invite-code-input"
-                  type="text"
-                  value={inviteCode}
-                  onChange={(e) => setInviteCode(e.target.value)}
-                  placeholder="Enter invite code"
-                  className="w-full px-3.5 py-2.5 bg-transparent text-bone placeholder-neutral-500 text-sm focus:outline-none"
-                />
-              </div>
-            </div>
-            <div>
-              <label
-                htmlFor="commit-sha-input"
-                className="block text-[11px] uppercase tracking-wider font-medium text-parchment mb-1.5"
-              >
-                Commit SHA (optional, defaults to HEAD)
-              </label>
-              <div className="crypt-well transition-all focus-within:border-emerald-400/60 focus-within:shadow-[0_0_20px_-6px_rgba(16,185,129,0.35)]">
-                <input
-                  id="commit-sha-input"
-                  data-testid="commit-sha-input"
-                  type="text"
-                  value={commitSha}
-                  onChange={(e) => setCommitSha(e.target.value)}
-                  placeholder="HEAD"
-                  className="w-full px-3.5 py-2.5 bg-transparent text-bone placeholder-neutral-500 text-sm focus:outline-none"
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* Error and Success Notices */}
-          {formError && (
-            <div
-              data-testid="form-error-message"
-              className="crypt-well p-3.5 border-l-2 border-l-rose-500 border-rose-500/35 bg-rose-950/30 text-rose-200 text-xs font-mono"
+          {/* Explanation Notice when paused or unavailable */}
+          {isPaused && (
+            <section
+              data-testid="status-explanation-paused"
+              className="crypt-notice crypt-notice--wait text-sm"
             >
-              {formError}
-            </div>
+              <CryptOrnament
+                kind="wax-seal"
+                sealed={true}
+                className="w-8 h-8 text-[var(--arcane-amber)] shrink-0"
+              />
+              <div className="space-y-1.5 min-w-0">
+                <div className="flex items-center gap-2">
+                  <StatusPill tone="amber" label="Notice: Live runs paused" />
+                </div>
+                <p className="text-xs text-[var(--state-wait-fg)] leading-relaxed">
+                  Live runs are currently paused by the owner. Exhume is
+                  disabled, but repository autopsy is still available.
+                </p>
+              </div>
+            </section>
           )}
 
-          {formSuccess && (
-            <div
-              data-testid="form-success-message"
-              className="crypt-well p-3.5 border-l-2 border-l-emerald-400 border-emerald-500/35 bg-emerald-950/30 text-emerald-200 text-xs font-mono space-y-1.5"
+          {isUnavailable && !healthLoading && (
+            <section
+              data-testid="status-explanation-unavailable"
+              className="crypt-notice crypt-notice--fail text-sm"
             >
-              <p>{formSuccess}</p>
-              {queuedRunId && (
-                <div className="pt-1 flex flex-wrap gap-x-4 gap-y-1">
-                  {queuedExhumeUrl && (
-                    <a
-                      href={queuedExhumeUrl}
-                      data-testid="queued-run-exhume-link"
-                      className="underline text-emerald-300 hover:text-emerald-100"
-                    >
-                      Watch the Exhume
-                    </a>
-                  )}
-                  <a
-                    href={routes.run(queuedRunId)}
-                    data-testid="queued-run-link"
-                    className="underline text-emerald-300 hover:text-emerald-100"
+              <CryptOrnament
+                kind="wax-seal"
+                sealed={true}
+                className="w-8 h-8 text-[var(--crimson-seal)] shrink-0"
+              />
+              <div className="space-y-1.5 min-w-0">
+                <div className="flex items-center gap-2">
+                  <StatusPill
+                    tone="crimson"
+                    label="Notice: Live runs unavailable"
+                  />
+                </div>
+                <p className="text-xs text-[var(--state-fail-fg)] leading-relaxed">
+                  Live runs are currently unavailable. Exhume is disabled, but
+                  repository autopsy is still available.
+                </p>
+              </div>
+            </section>
+          )}
+
+          {/* Repository Inscription Altar (URL Form Section) */}
+          <section className="crypt-panel-engraved p-5 md:p-6 space-y-5">
+            <div className="space-y-1 pb-3 border-b border-[var(--border-hairline)]">
+              <p className="gate-altar text-base">
+                Repository Inscription Altar
+              </p>
+              <h2 className="text-lg font-semibold text-[var(--fg-bone)]">
+                Resurrect or Diagnose a Repository
+              </h2>
+              <p className="text-xs text-[var(--fg-ash)]">
+                Provide a GitHub repository address to inspect its autopsy or
+                start a live resurrection run.
+              </p>
+            </div>
+
+            <form onSubmit={handleStartRun} className="space-y-4">
+              <div className="crypt-field">
+                <label
+                  htmlFor="repo-url-input"
+                  className="block text-xs font-semibold text-[var(--fg-parchment)]"
+                >
+                  Repository URL
+                </label>
+                <div className="crypt-input-group">
+                  <span
+                    aria-hidden="true"
+                    className="crypt-input-group__prefix"
                   >
-                    Open the run
-                  </a>
+                    git://
+                  </span>
+                  <input
+                    id="repo-url-input"
+                    data-testid="repo-url-input"
+                    type="text"
+                    value={repoUrl}
+                    onChange={(e) => setRepoUrl(e.target.value)}
+                    aria-invalid={isUrlError || undefined}
+                    aria-describedby={formError ? "gate-form-error" : undefined}
+                    placeholder="https://github.com/owner/repo"
+                    className="crypt-input"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
+                <div className="crypt-field">
+                  <label
+                    htmlFor="invite-code-input"
+                    className="block text-xs font-semibold text-[var(--fg-parchment)]"
+                  >
+                    Invite Code (required for live runs)
+                  </label>
+                  <input
+                    id="invite-code-input"
+                    data-testid="invite-code-input"
+                    type="text"
+                    value={inviteCode}
+                    onChange={(e) => setInviteCode(e.target.value)}
+                    aria-invalid={isInviteError || undefined}
+                    aria-describedby={formError ? "gate-form-error" : undefined}
+                    placeholder="Enter invite code"
+                    className="crypt-input"
+                  />
+                </div>
+                <div className="crypt-field">
+                  <label
+                    htmlFor="commit-sha-input"
+                    className="block text-xs font-semibold text-[var(--fg-parchment)]"
+                  >
+                    Commit SHA (optional, defaults to HEAD)
+                  </label>
+                  <input
+                    id="commit-sha-input"
+                    data-testid="commit-sha-input"
+                    type="text"
+                    value={commitSha}
+                    onChange={(e) => setCommitSha(e.target.value)}
+                    placeholder="HEAD"
+                    className="crypt-input"
+                  />
+                </div>
+              </div>
+
+              {/* Error and Success Notices */}
+              {formError && (
+                <div
+                  id="gate-form-error"
+                  role="alert"
+                  data-testid="form-error-message"
+                  className="crypt-notice crypt-notice--fail text-[var(--state-fail-fg)] text-xs font-mono"
+                >
+                  <StateGlyph family="fail" />
+                  <span>{formError}</span>
                 </div>
               )}
-            </div>
-          )}
 
-          {/* Form Actions */}
-          <div className="flex flex-wrap items-center gap-3 pt-2">
-            <button
-              type="submit"
-              disabled={submitting}
-              data-testid="submit-start-run"
-              className="crypt-btn-primary px-5 py-2.5 rounded-xl text-xs"
-            >
-              {submitting ? "Submitting..." : "Start Live Run"}
-            </button>
+              {formSuccess && (
+                <div
+                  role="status"
+                  data-testid="form-success-message"
+                  className="crypt-notice crypt-notice--risen text-[var(--state-risen-fg)] text-xs font-mono"
+                >
+                  <StateGlyph family="risen" />
+                  <div className="space-y-1.5 min-w-0">
+                    <p>{formSuccess}</p>
+                    {queuedRunId && (
+                      <div className="pt-1 flex flex-wrap gap-x-4 gap-y-1">
+                        {queuedExhumeUrl && (
+                          <a
+                            href={queuedExhumeUrl}
+                            data-testid="queued-run-exhume-link"
+                            className="underline text-[var(--fg-bone)] hover:text-[var(--state-risen-fg)]"
+                          >
+                            Watch the Exhume
+                          </a>
+                        )}
+                        <a
+                          href={routes.run(queuedRunId)}
+                          data-testid="queued-run-link"
+                          className="underline text-[var(--fg-bone)] hover:text-[var(--state-risen-fg)]"
+                        >
+                          Open the run
+                        </a>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
 
-            <button
-              type="button"
-              onClick={handleAutopsy}
-              data-testid="submit-diagnose-autopsy"
-              className="crypt-btn-ghost px-5 py-2.5 rounded-xl text-xs"
-            >
-              Diagnose (Autopsy)
-            </button>
-          </div>
-        </form>
-      </section>
+              {/* Form Actions (preserve keyboard tab order) */}
+              <div className="flex flex-wrap items-center gap-3 pt-1">
+                <button
+                  type="submit"
+                  disabled={isLiveRunDisabled}
+                  data-testid="submit-start-run"
+                  className="crypt-btn-primary text-xs"
+                >
+                  <CryptOrnament
+                    kind="wax-seal"
+                    sealed={isPaused || (isUnavailable && !healthLoading)}
+                    className="w-4 h-4"
+                  />
+                  <span>{submitting ? "Submitting..." : "Start Live Run"}</span>
+                </button>
 
-      {/* Recent Runs Section */}
-      <section className="space-y-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <h2 className="text-base font-semibold text-bone">
-              Recent Recorded Runs
-            </h2>
-          </div>
-          <a
-            href={routes.history()}
-            className="text-xs text-ash hover:text-emerald-300 underline underline-offset-4 transition-colors"
-          >
-            View all history
-          </a>
+                <button
+                  type="button"
+                  onClick={handleAutopsy}
+                  data-testid="submit-diagnose-autopsy"
+                  className="crypt-btn-ghost text-xs"
+                >
+                  <StateGlyph family="idle" variant="eye" />
+                  <span>Diagnose (Autopsy)</span>
+                </button>
+              </div>
+            </form>
+          </section>
         </div>
-        <RecentRuns limit={5} />
-      </section>
 
-      {/* Requirement 34.10 Footer in every Gate state */}
+        {/* Right Column: Recent Recorded Runs + Product Overview Cards */}
+        <aside className="lg:col-span-5 space-y-5">
+          {/* Recent Runs Section */}
+          <section className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-base font-semibold text-[var(--fg-bone)]">
+                Recent Recorded Runs
+              </h2>
+              <a
+                href={routes.history()}
+                className="text-xs text-[var(--fg-parchment)] hover:text-[var(--fg-bone)] underline underline-offset-4 transition-colors"
+              >
+                View all history
+              </a>
+            </div>
+            <RecentRuns limit={5} />
+          </section>
+
+          {/* Product Overview Section */}
+          <section className="grid grid-cols-1 gap-4 text-xs text-[var(--fg-parchment)]">
+            <div className="crypt-panel p-5 space-y-2.5 overflow-hidden">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-[var(--fg-bone)]">
+                  1. Instant Autopsy
+                </h2>
+                <StatusPill
+                  tone="neutral"
+                  label="Static"
+                  icon={<StateGlyph family="idle" variant="eye" />}
+                />
+              </div>
+              <p className="leading-relaxed text-[var(--fg-ash)]">
+                Grimoire rule engine scans manifests and ASTs for fatal
+                obsolescence (Python 2 syntax, deprecated requests library,
+                Webpack 2 configurations) without executing repository code.
+              </p>
+            </div>
+            <div className="kiro-panel p-5 space-y-3 overflow-hidden">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-[var(--fg-bone)]">
+                  2. Live Resurrection
+                </h2>
+                <StatusPill
+                  tone="violet"
+                  label="Sandbox"
+                  icon={<StateGlyph family="kiro" variant="session" />}
+                />
+              </div>
+              <p className="leading-relaxed text-[var(--fg-parchment)]">
+                With an invite code, Skeletons run in isolated sandboxes to
+                update dependencies, apply syntax patches, and restore passing
+                build and test suites.
+              </p>
+              <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                <Mascot role="planner" size={48} />
+                <Mascot role="bonesetter" size={48} />
+                <Mascot role="soul-stitcher" size={48} />
+                <Mascot role="warden" size={48} />
+                <Mascot role="scribe" size={48} />
+              </div>
+            </div>
+          </section>
+        </aside>
+      </div>
+
+      {/* Footer in every Gate state */}
       <footer
         data-testid="gate-footer"
-        className="mt-auto pt-4 pb-6 text-center text-xs text-ash space-y-4"
+        className="mt-auto pt-3 pb-4 text-center text-xs text-[var(--fg-ash)] space-y-3"
       >
         <CryptOrnament kind="divider" />
         <p>{GATE_FOOTER}</p>

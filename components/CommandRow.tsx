@@ -1,6 +1,8 @@
 "use client";
 
 import React, { useState } from "react";
+import { StateGlyph } from "./ui/StateGlyph";
+import { StatusPill, type StatusPillProps } from "./ui/StatusPill";
 
 export interface CommandRowItem {
   id?: string;
@@ -78,10 +80,10 @@ export function CommandRow({ row, onViewOutput }: CommandRowProps) {
   const hasExitCode = row.exitCode !== undefined && row.exitCode !== null;
   const exitCodeStr = hasExitCode ? `exit ${row.exitCode}` : "-";
   const exitCodePillStyle = !hasExitCode
-    ? "border-white/10 bg-neutral-900/80 text-ash"
+    ? "border-[var(--border-hairline)] bg-[var(--bg-slab)] text-[var(--fg-ash)]"
     : row.exitCode === 0
-    ? "border-emerald-500/35 bg-emerald-950/40 text-emerald-300"
-    : "border-rose-500/35 bg-rose-950/40 text-rose-300";
+    ? "border-[var(--necromancy-emerald-border)] bg-[var(--necromancy-emerald-dim)] text-[var(--state-risen-fg)]"
+    : "border-[var(--crimson-seal-border)] bg-[var(--crimson-seal-dim)] text-[var(--state-fail-fg)]";
 
   // A row that never executed because the run hit its time limit is labelled
   // "Not run: time limit" so completed rows above it stay intact.
@@ -104,6 +106,28 @@ export function CommandRow({ row, onViewOutput }: CommandRowProps) {
     statusBadgeText = `Not run: ${row.reason}`;
   }
 
+  const statusTone: StatusPillProps["tone"] = isRunning
+    ? "amber"
+    : isPassed
+    ? "emerald"
+    : isFailed || row.timedOut || row.oomKilled
+    ? "crimson"
+    : isNoTests
+    ? "amber"
+    : "neutral";
+
+  const statusIcon = isRunning ? (
+    <StateGlyph family="wait" variant="flame" />
+  ) : isPassed ? (
+    <StateGlyph family="risen" variant="check" />
+  ) : isFailed || row.timedOut || row.oomKilled ? (
+    <StateGlyph family="fail" variant="cross" />
+  ) : isNoTests ? (
+    <StateGlyph family="wait" variant="eye" />
+  ) : (
+    <StateGlyph family="idle" variant="dash" />
+  );
+
   // Error message for plain-English explanation
   const plainErrorMessage =
     row.errorMessage ||
@@ -121,19 +145,19 @@ export function CommandRow({ row, onViewOutput }: CommandRowProps) {
       data-ui-variant={outputOpen ? "expanded" : "collapsed"}
       data-step={row.step}
       data-status={row.status}
-      className="crypt-well p-3 font-mono text-xs space-y-2 border-white/10"
+      className="crypt-well p-3 font-mono text-xs space-y-2 border-[var(--border-hairline)]"
     >
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+      <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_auto] items-center gap-2.5">
         {/* Command line and Step label */}
         <div className="flex items-center gap-2 flex-wrap min-w-0">
           {row.step && (
-            <span className="px-1.5 py-0.5 rounded bg-neutral-900 text-ash text-[10px] uppercase font-semibold border border-white/10">
+            <span className="px-2 py-0.5 rounded-[var(--radius-tag)] bg-[var(--bg-slab)] text-[var(--fg-ash)] text-xs uppercase font-semibold border border-[var(--border-hairline)] shrink-0">
               {row.step}
             </span>
           )}
           <code
             data-testid="command-row-cmd"
-            className="text-bone font-semibold truncate max-w-md"
+            className="text-[var(--fg-bone)] font-semibold break-words min-w-0"
             title={row.command}
           >
             {row.command}
@@ -142,28 +166,18 @@ export function CommandRow({ row, onViewOutput }: CommandRowProps) {
 
         {/* Status, Exit code, Duration & Actions */}
         <div className="flex items-center gap-2.5 shrink-0 flex-wrap">
-          {/* Status Badge */}
-          <span
-            data-testid="command-row-status"
-            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium border ${
-              isRunning
-                ? "bg-amber-950/45 border-[var(--arcane-amber-border)] text-amber-300 crypt-pulse-emerald"
-                : isPassed
-                ? "bg-emerald-950/45 border-[var(--necromancy-emerald-border)] text-emerald-300"
-                : isFailed || row.timedOut || row.oomKilled
-                ? "bg-rose-950/45 border-[var(--crimson-seal-border)] text-rose-300"
-                : isNoTests
-                ? "bg-amber-950/35 border-amber-500/30 text-amber-300"
-                : "bg-neutral-900/90 border-white/15 text-ash"
-            }`}
-          >
-            {statusBadgeText}
-          </span>
+          <StatusPill
+            testId="command-row-status"
+            tone={statusTone}
+            pulse={isRunning}
+            label={statusBadgeText}
+            icon={statusIcon}
+          />
 
           {/* Exit Code Pill */}
           <span
             data-testid="command-row-exit-code"
-            className={`px-1.5 py-0.5 rounded border text-[11px] min-w-12 text-center ${exitCodePillStyle}`}
+            className={`px-2 py-0.5 rounded-[var(--radius-tag)] border text-xs min-w-12 text-center tabular-nums ${exitCodePillStyle}`}
           >
             {exitCodeStr}
           </span>
@@ -171,7 +185,7 @@ export function CommandRow({ row, onViewOutput }: CommandRowProps) {
           {/* Duration */}
           <span
             data-testid="command-row-duration"
-            className="text-ash text-[11px] min-w-12 text-right tabular-nums"
+            className="text-[var(--fg-ash)] text-xs min-w-12 text-right tabular-nums"
           >
             {durationStr}
           </span>
@@ -181,7 +195,7 @@ export function CommandRow({ row, onViewOutput }: CommandRowProps) {
             type="button"
             onClick={handleToggleOutput}
             data-testid="command-row-view-output"
-            className="crypt-btn-ghost px-2 py-0.5 rounded text-[11px]"
+            className="crypt-btn-ghost crypt-btn-sm text-xs"
           >
             {outputOpen ? "Hide output" : "View output"}
           </button>
@@ -190,7 +204,7 @@ export function CommandRow({ row, onViewOutput }: CommandRowProps) {
 
       {/* Special status tags: oomKilled, timedOut */}
       {(row.oomKilled || row.timedOut) && (
-        <div className="text-[11px] text-rose-400">
+        <div className="text-xs text-[var(--state-fail-fg)]">
           {row.timedOut && (
             <span className="mr-2">
               Reason: Command exceeded maximum execution time limit.
@@ -208,10 +222,13 @@ export function CommandRow({ row, onViewOutput }: CommandRowProps) {
       {plainErrorMessage && (isFailed || row.errorMessage) && (
         <div
           data-testid="command-row-plain-error"
-          className="p-2 rounded bg-rose-950/30 border border-rose-500/35 border-l-2 border-l-rose-500 text-rose-300 text-[11px]"
+          className="crypt-notice crypt-notice--fail p-2.5 text-[var(--state-fail-fg)] text-xs"
         >
-          <span className="font-semibold block mb-0.5">Execution Finding:</span>
-          <span>{plainErrorMessage}</span>
+          <StateGlyph family="fail" />
+          <div className="min-w-0">
+            <span className="font-semibold block mb-0.5">Execution Finding:</span>
+            <span>{plainErrorMessage}</span>
+          </div>
         </div>
       )}
 
@@ -219,14 +236,14 @@ export function CommandRow({ row, onViewOutput }: CommandRowProps) {
       {outputOpen && (
         <div
           data-testid="command-row-output-box"
-          className="pt-2 border-t border-white/10 space-y-1.5"
+          className="pt-2 border-t border-[var(--border-hairline)] space-y-1.5"
         >
-          <div className="text-[10px] uppercase tracking-wider text-dust font-semibold">
+          <div className="text-xs font-semibold text-[var(--fg-ash)]">
             Command Output / Log
           </div>
           <pre
             data-testid="command-row-output-text"
-            className="p-3 rounded bg-[#030406] border border-white/10 text-[11px] text-parchment overflow-x-auto overflow-y-auto whitespace-pre-wrap max-h-60"
+            className="p-3 rounded-[var(--radius-well)] bg-[var(--bg-abyss)] border border-[var(--border-hairline)] text-xs text-[var(--fg-parchment)] overflow-x-auto overflow-y-auto whitespace-pre-wrap max-h-60"
           >
             {row.output || row.errorExcerpt || "No output recorded for this command."}
           </pre>

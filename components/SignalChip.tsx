@@ -95,28 +95,33 @@ const SEVERITY_STYLES: Record<
 > = {
   critical: {
     container:
-      "border-rose-500/35 hover:border-rose-400/60 bg-rose-950/15",
-    badge: "bg-rose-950/70 border-rose-500/45 text-rose-300",
+      "border-[var(--crimson-seal-border)] hover:border-[var(--crimson-seal)] bg-[var(--crimson-seal-dim)]",
+    badge:
+      "bg-[var(--crimson-seal-dim)] border-[var(--crimson-seal-border)] text-[var(--state-fail-fg)]",
   },
   high: {
     container:
-      "border-rose-500/30 hover:border-rose-400/55 bg-rose-950/10",
-    badge: "bg-rose-950/60 border-rose-500/40 text-rose-300",
+      "border-[var(--crimson-seal-border)] hover:border-[var(--crimson-seal)] bg-[var(--crimson-seal-dim)]",
+    badge:
+      "bg-[var(--crimson-seal-dim)] border-[var(--crimson-seal-border)] text-[var(--state-fail-fg)]",
   },
   medium: {
     container:
-      "border-amber-500/30 hover:border-amber-400/55 bg-amber-950/10",
-    badge: "bg-amber-950/60 border-amber-500/40 text-amber-300",
+      "border-[var(--arcane-amber-border)] hover:border-[var(--arcane-amber)] bg-[var(--arcane-amber-dim)]",
+    badge:
+      "bg-[var(--arcane-amber-dim)] border-[var(--arcane-amber-border)] text-[var(--state-wait-fg)]",
   },
   low: {
     container:
-      "border-violet-500/30 hover:border-violet-400/55 bg-violet-950/10",
-    badge: "bg-violet-950/60 border-violet-500/40 text-violet-300",
+      "border-[var(--border-engraved)] hover:border-[var(--fg-ash)] bg-[var(--bg-slab)]",
+    badge:
+      "bg-[var(--bg-slab-hover)] border-[var(--border-engraved)] text-[var(--fg-bone)]",
   },
   info: {
     container:
-      "border-white/15 hover:border-white/30",
-    badge: "bg-neutral-900 border-white/20 text-neutral-300",
+      "border-[var(--border-hairline)] hover:border-[var(--border-engraved)]",
+    badge:
+      "bg-[var(--bg-slab)] border-[var(--border-engraved)] text-[var(--fg-parchment)]",
   },
 };
 
@@ -176,8 +181,8 @@ export function SignalChip({
       data-target={target}
       data-sha={sha}
       title={receiptFormatted}
-      className={`crypt-well inline-flex items-center font-mono text-parchment transition-colors ${
-        isLineVariant ? "gap-1 pl-2 pr-1 py-0.5 text-[11px]" : "gap-2 px-2.5 py-1.5 text-xs"
+      className={`crypt-well inline-flex items-center font-mono text-[var(--fg-parchment)] text-xs transition-colors ${
+        isLineVariant ? "gap-1.5 pl-2.5 pr-1.5 py-1" : "gap-2 px-2.5 py-1.5"
       } ${styles.container}`}
     >
       {/* Rule and file:line receipt */}
@@ -185,13 +190,13 @@ export function SignalChip({
         type="button"
         onClick={handleOpen}
         data-testid="signal-chip-receipt-button"
-        className="flex items-center gap-1.5 hover:text-bone cursor-pointer text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400 rounded"
+        className="flex items-center gap-1.5 hover:text-[var(--fg-bone)] cursor-pointer text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] rounded"
         title={`View source receipt line ${receiptFormatted}`}
       >
         {isLineVariant ? (
           <span
             data-testid="signal-chip-target"
-            className="underline decoration-dotted underline-offset-2 text-bone tabular-nums"
+            className="underline decoration-dotted underline-offset-2 text-[var(--fg-bone)] tabular-nums"
           >
             {/* The full receipt stays in the text; only the line is drawn,
                 because the rule and file are shown by the surrounding row. */}
@@ -201,13 +206,13 @@ export function SignalChip({
         ) : (
           <>
             <span
-              className={`px-1.5 py-0.5 rounded border text-[10px] font-bold uppercase ${styles.badge}`}
+              className={`px-1.5 py-0.5 rounded-[var(--radius-tag)] border text-xs font-bold uppercase ${styles.badge}`}
             >
               {ruleId}
             </span>
             <span
               data-testid="signal-chip-target"
-              className="underline decoration-dotted underline-offset-2 text-bone"
+              className="underline decoration-dotted underline-offset-2 text-[var(--fg-bone)]"
             >
               {target}
             </span>
@@ -222,8 +227,8 @@ export function SignalChip({
         data-testid="signal-chip-copy"
         data-clipboard-payload={clipboardPayload}
         data-copy-status={copyStatus}
-        className={`rounded bg-neutral-900/90 hover:bg-neutral-800 text-ash hover:text-bone text-[10px] cursor-pointer border border-white/10 hover:border-white/25 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400 ${
-          isLineVariant ? "inline-flex items-center gap-1 px-1 py-0.5" : "px-1.5 py-0.5"
+        className={`rounded-[var(--radius-tag)] bg-[var(--bg-slab)] hover:bg-[var(--bg-slab-hover)] text-[var(--fg-ash)] hover:text-[var(--fg-bone)] text-xs cursor-pointer border border-[var(--border-control)] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] ${
+          isLineVariant ? "inline-flex items-center gap-1 px-1.5 py-0.5" : "px-2 py-0.5"
         }`}
         title={`Copy ${clipboardPayload} to clipboard`}
         aria-label={`Copy ${clipboardPayload} to clipboard`}

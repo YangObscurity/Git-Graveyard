@@ -8,6 +8,7 @@ import {
   type RuleSignalGroup,
 } from "@/lib/ui/signal-groups";
 import { SignalChip, type SignalChipData } from "./SignalChip";
+import { StateGlyph } from "./ui/StateGlyph";
 
 type ChipLike = SignalChipType | SignalChipData;
 
@@ -29,9 +30,10 @@ function EmptyRuleRow({ ruleId }: { ruleId: string }) {
     <div
       data-testid={`rule-group-${ruleId}`}
       data-signal-count={0}
-      className="px-3.5 py-1.5 rounded border border-dashed border-white/10 text-[11px] text-dust italic"
+      className="px-3.5 py-2 rounded-[var(--radius-well)] border border-dashed border-[var(--border-hairline)] bg-[var(--bg-crypt)] text-xs text-[var(--fg-ash)] flex items-center gap-2"
     >
-      No signals detected for Rule {ruleId}.
+      <StateGlyph family="idle" variant="dash" />
+      <span>No signals detected for Rule {ruleId}.</span>
     </div>
   );
 }
@@ -50,16 +52,16 @@ function FileRow({ ruleId, group, sha, onOpenReceipt }: FileRowProps) {
       data-testid="signal-file-row"
       data-file={group.file}
       data-signal-count={group.count}
-      className="flex flex-col sm:flex-row sm:items-start gap-1.5 sm:gap-3 py-2 first:pt-0 last:pb-0"
+      className="flex flex-col sm:flex-row sm:items-start gap-2 sm:gap-3 py-2.5 first:pt-0 last:pb-0"
     >
       <div className="sm:w-60 shrink-0 min-w-0 flex items-baseline gap-2 pt-0.5">
         <code
           data-testid="signal-file-path"
-          className={`text-xs break-all ${group.hasFile ? "text-bone" : "text-dust italic"}`}
+          className={`text-xs break-all ${group.hasFile ? "text-[var(--fg-bone)]" : "text-[var(--fg-dust)]"}`}
         >
           {fileLabel}
         </code>
-        <span className="text-[10px] text-dust whitespace-nowrap tabular-nums">
+        <span className="text-xs text-[var(--fg-dust)] whitespace-nowrap tabular-nums">
           {countLabel(group.count, "signal")}
         </span>
       </div>
@@ -95,18 +97,19 @@ function RuleSection({ group, sha, onOpenReceipt }: RuleSectionProps) {
       data-testid={`rule-group-${group.ruleId}`}
       data-signal-count={group.count}
       aria-labelledby={headingId}
-      className="crypt-panel p-3.5 space-y-2.5"
+      className="crypt-panel p-4 space-y-3"
     >
-      <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs text-ash">
-        <h4 id={headingId} className="font-bold text-bone">
-          Rule {group.ruleId}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--fg-ash)]">
+        <h4 id={headingId} className="font-bold text-[var(--fg-bone)] inline-flex items-center gap-2">
+          <StateGlyph family="fail" />
+          <span>Rule {group.ruleId}</span>
         </h4>
-        <span className="text-[10px] text-dust tabular-nums">
+        <span className="text-xs text-[var(--fg-ash)] tabular-nums">
           {countLabel(group.count, "signal")} in{" "}
           {countLabel(group.files.length, "file")}
         </span>
       </div>
-      <ul className="divide-y divide-white/5">
+      <ul className="divide-y divide-[var(--border-hairline)]">
         {group.files.map((fileGroup) => (
           <FileRow
             key={fileGroup.hasFile ? `file:${fileGroup.file}` : "no-file"}
