@@ -573,7 +573,7 @@ export function ReplayPlayer({
     );
 
     return (
-      <div className="sticky bottom-3 z-30 max-w-6xl mx-auto px-4 sm:px-6">
+      <div className="max-w-6xl mx-auto px-4 sm:px-6">
         <div className="crypt-panel-engraved rounded-2xl bg-[var(--bg-glass)] backdrop-blur-md p-4 sm:p-5 space-y-3.5 shadow-2xl">
           {/* Interactive Timeline Scrubber Track */}
           <div className="space-y-2">
