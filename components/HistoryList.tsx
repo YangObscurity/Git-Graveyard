@@ -2,6 +2,8 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { describeOutcome, routes } from "@/lib/ui/run-routes";
+import { StateGlyph } from "@/components/ui/StateGlyph";
 import { StatusPill, type StatusPillProps } from "@/components/ui/StatusPill";
 
 export interface HistoryRunItem {
@@ -137,31 +139,18 @@ export function formatOutcome(outcome?: string | null, isRemoved?: boolean): str
     return "Removed by the owner";
   }
   if (!outcome) {
-    return "Unknown";
+    return describeOutcome(outcome).label;
   }
-  const o = outcome.toLowerCase();
-  switch (o) {
-    case "resurrected":
-      return "Resurrected";
-    case "resurrected_build_only":
-      return "Resurrected (build only)";
-    case "partial":
-      return "Partially Resurrected";
-    case "not_resurrected":
-      return "Not Resurrected";
-    case "healthy_already":
-      return "Healthy Already";
-    case "cancelled":
-      return "Cancelled";
-    case "killed":
-      return "Killed";
-    case "budget_stopped":
-      return "Budget Exceeded";
-    case "error":
-      return "Error";
-    default:
-      return outcome;
+  const normalized = outcome.toLowerCase();
+  const described = describeOutcome(normalized);
+  if (
+    described.tone === "neutral" &&
+    normalized !== "cancelled" &&
+    described.label === normalized
+  ) {
+    return outcome;
   }
+  return described.label;
 }
 
 export function formatDuration(startedAt?: number | null, endedAt?: number | null): string | null {
@@ -185,16 +174,10 @@ function getOutcomeTone(
     return "crimson";
   }
   const o = (outcome || "").toLowerCase();
-  if (o === "resurrected" || o === "resurrected_build_only" || o === "healthy_already") {
-    return "emerald";
-  }
-  if (o === "partial") {
-    return "amber";
-  }
-  if (o === "not_resurrected" || o === "error" || o === "killed" || o === "budget_stopped" || o === "failed") {
+  if (o === "failed") {
     return "crimson";
   }
-  return "neutral";
+  return describeOutcome(o).tone;
 }
 
 type OutcomeFilter = "all" | "resurrected" | "partial" | "other";
@@ -293,7 +276,7 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
         data-testid="history-loading"
         data-ui-element="history-list"
         data-ui-state="loading"
-        className="crypt-panel p-5 text-ash text-sm font-mono flex items-center gap-3"
+        className="crypt-panel rounded-2xl p-6 text-ash text-sm font-mono flex items-center gap-3"
       >
         <span className="w-2 h-2 rounded-full bg-emerald-400 crypt-pulse-emerald" aria-hidden="true" />
         <span>Loading recorded runs...</span>
@@ -307,9 +290,15 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
         data-testid="history-error"
         data-ui-element="history-list"
         data-ui-state="error"
-        className="crypt-panel p-5 border-rose-500/40 bg-rose-950/20 text-rose-300 text-sm font-mono border-l-2 border-l-rose-500"
+        className="crypt-notice crypt-notice--fail rounded-2xl p-6 text-[var(--state-fail-fg)] text-sm font-mono flex flex-col sm:flex-row sm:items-center justify-between gap-4"
       >
-        {error}
+        <div className="flex items-center gap-3">
+          <StateGlyph family="fail" variant="cross" />
+          <span>{error}</span>
+        </div>
+        <Link href={routes.gate()} className="crypt-btn-ghost crypt-btn-sm rounded-xl shrink-0">
+          Return to Gate
+        </Link>
       </div>
     );
   }
@@ -320,9 +309,15 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
         data-testid="history-empty"
         data-ui-element="history-list"
         data-ui-state="empty"
-        className="crypt-panel p-8 text-ash text-sm font-mono text-center"
+        className="crypt-panel rounded-2xl empty-state text-ash text-sm font-mono"
       >
-        No recorded runs have been published yet.
+        <StateGlyph family="idle" variant="coffin" className="w-9 h-9 text-ash" />
+        <h2 className="font-serif-ritual text-xl font-bold text-bone">
+          No recorded runs yet
+        </h2>
+        <p className="text-xs text-ash m-0">
+          No recorded runs have been published yet.
+        </p>
       </div>
     );
   }
@@ -340,12 +335,12 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
       data-testid="history-list"
       data-ui-element="history-list"
       data-ui-state="populated"
-      className="space-y-4 font-mono"
+      className="space-y-5 font-mono"
     >
       {/* Vault Filter & Search Bar */}
-      <div className="crypt-panel p-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div className="crypt-well flex items-center gap-2 px-3 py-1.5 flex-1 max-w-md focus-within:border-emerald-400/50">
-          <span className="text-[11px] text-dust select-none">vault://</span>
+      <div className="crypt-panel rounded-2xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div className="crypt-well rounded-xl flex items-center gap-2 px-3.5 py-2 flex-1 max-w-md focus-within:border-[var(--necromancy-emerald-border)]">
+          <span className="text-xs text-dust select-none">vault://</span>
           <input
             type="search"
             value={searchQuery}
@@ -356,18 +351,19 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
           />
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by outcome">
+        <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filter by outcome">
           {filterButtons.map((btn) => {
             const active = outcomeFilter === btn.key;
             return (
               <button
                 key={btn.key}
                 type="button"
+                aria-pressed={active}
                 onClick={() => setOutcomeFilter(btn.key)}
-                className={`px-2.5 py-1 rounded text-[11px] border transition-colors cursor-pointer ${
+                className={`px-3 py-1.5 rounded-xl text-xs border transition-colors cursor-pointer ${
                   active
-                    ? "bg-emerald-950/60 border-[var(--necromancy-emerald-border)] text-emerald-300 font-semibold"
-                    : "bg-neutral-900/70 border-white/10 text-ash hover:text-bone hover:border-white/25"
+                    ? "bg-emerald-950/60 border-[var(--necromancy-emerald-border)] text-[var(--state-risen-fg)] font-semibold"
+                    : "bg-[var(--bg-recessed)] border-[var(--border-hairline)] text-ash hover:text-bone hover:border-[var(--border-engraved)]"
                 }`}
               >
                 {btn.label}
@@ -378,11 +374,11 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
       </div>
 
       {filteredRuns.length === 0 ? (
-        <div className="crypt-panel p-6 text-center text-xs text-ash">
+        <div className="crypt-panel rounded-2xl p-8 text-center text-xs text-ash">
           No published entries match the current vault filter.
         </div>
       ) : (
-        <div className="space-y-3">
+        <div className="space-y-4">
           {filteredRuns.map((run) => {
             const repoDisplay =
               run.repository || run.repo || run.url || "unknown repository";
@@ -414,88 +410,97 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
                 data-testid={`history-run-${run.runId}`}
                 data-ui-element="history-list-row"
                 data-ui-state={isRemoved ? "hidden" : "populated"}
-                className="crypt-panel p-4 hover:border-emerald-500/35 hover:bg-slab-hover transition-all flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                className="crypt-panel rounded-2xl p-5 sm:p-6 hover:border-[var(--necromancy-emerald-border)] hover:bg-[var(--bg-slab-hover)] transition-all flex flex-col lg:flex-row lg:items-center justify-between gap-5"
               >
-                <div className="space-y-2 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span
-                      data-testid="recorded-run-label"
-                      className="px-2 py-0.5 rounded text-[10px] uppercase tracking-wider font-semibold bg-neutral-900/90 text-parchment border border-white/15"
-                    >
-                      Recorded run
-                    </span>
-                    {isRemoved ? (
-                      <span
-                        data-testid="removed-run-label"
-                        className="px-2 py-0.5 rounded text-[10px] uppercase tracking-wider font-semibold bg-rose-950/50 text-rose-300 border border-[var(--crimson-seal-border)]"
-                      >
-                        Removed by the owner
-                      </span>
-                    ) : null}
-                    <StatusPill
-                      tone={outcomeTone}
-                      label={outcomeDisplay}
-                      testId="history-run-outcome"
-                      uiState={isRemoved ? "removed" : (run.outcome || "unknown").toLowerCase()}
+                <div className="flex items-start gap-4 min-w-0">
+                  <div className="crypt-well rounded-xl p-2.5 shrink-0 hidden sm:flex items-center justify-center">
+                    <StateGlyph
+                      family={isRemoved ? "fail" : "idle"}
+                      variant={isRemoved ? "seal-broken" : "coffin"}
+                      className="w-5 h-5"
                     />
                   </div>
-
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <span
-                      data-testid="history-run-repo"
-                      className="text-sm font-semibold text-bone break-all"
-                    >
-                      {repoDisplay}
-                    </span>
-                    {shortSha ? (
+                  <div className="space-y-2.5 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span
-                        data-testid="history-run-sha"
-                        className="crypt-well text-[11px] px-2 py-0.5 text-ash border-white/10"
+                        data-testid="recorded-run-label"
+                        className="px-2.5 py-0.5 rounded-md text-xs uppercase tracking-wider font-semibold bg-[var(--bg-recessed)] text-parchment border border-[var(--border-engraved)]"
                       >
-                        @{shortSha}
+                        Recorded run
                       </span>
-                    ) : null}
-                    <span className="text-[11px] text-dust">
-                      id:{run.runId}
-                    </span>
-                  </div>
+                      {isRemoved ? (
+                        <span
+                          data-testid="removed-run-label"
+                          className="px-2.5 py-0.5 rounded-md text-xs uppercase tracking-wider font-semibold bg-rose-950/50 text-[var(--state-fail-fg)] border border-[var(--crimson-seal-border)]"
+                        >
+                          Removed by the owner
+                        </span>
+                      ) : null}
+                      <StatusPill
+                        tone={outcomeTone}
+                        label={outcomeDisplay}
+                        testId="history-run-outcome"
+                        uiState={isRemoved ? "removed" : (run.outcome || "unknown").toLowerCase()}
+                      />
+                    </div>
 
-                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-ash">
-                    <span
-                      data-testid="history-run-mode"
-                      className="crypt-well px-2 py-0.5 text-[10px] uppercase tracking-wider text-parchment border border-white/15"
-                    >
-                      {modeLabel}
-                    </span>
-                    <span data-testid="history-run-roles" className="text-dust">
-                      Roles:{" "}
-                      <span className="text-parchment">
-                        {meta.roles.length > 0 ? meta.roles.join(", ") : "not recorded"}
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <span
+                        data-testid="history-run-repo"
+                        className="text-base font-semibold text-bone break-all"
+                      >
+                        {repoDisplay}
                       </span>
-                    </span>
-                    <span data-testid="history-run-build-status" className="text-dust">
-                      Build: <span className="text-parchment">{buildLabel}</span>
-                    </span>
-                    <span data-testid="history-run-engine" className="text-dust">
-                      Engine:{" "}
-                      <span className="text-parchment">
-                        {meta.engineVersion ?? "not recorded"}
+                      {shortSha ? (
+                        <span
+                          data-testid="history-run-sha"
+                          className="crypt-well rounded-md text-xs px-2 py-0.5 text-ash border-[var(--border-hairline)]"
+                        >
+                          @{shortSha}
+                        </span>
+                      ) : null}
+                      <span className="text-xs text-dust">
+                        id:{run.runId}
                       </span>
-                    </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-ash">
+                      <span
+                        data-testid="history-run-mode"
+                        className="crypt-well rounded-md px-2.5 py-0.5 text-xs uppercase tracking-wider text-parchment border border-[var(--border-hairline)]"
+                      >
+                        {modeLabel}
+                      </span>
+                      <span data-testid="history-run-roles" className="text-dust">
+                        Roles:{" "}
+                        <span className="text-parchment">
+                          {meta.roles.length > 0 ? meta.roles.join(", ") : "not recorded"}
+                        </span>
+                      </span>
+                      <span data-testid="history-run-build-status" className="text-dust">
+                        Build: <span className="text-parchment">{buildLabel}</span>
+                      </span>
+                      <span data-testid="history-run-engine" className="text-dust">
+                        Engine:{" "}
+                        <span className="text-parchment">
+                          {meta.engineVersion ?? "not recorded"}
+                        </span>
+                      </span>
+                    </div>
                   </div>
                 </div>
 
-                <div className="flex flex-col sm:flex-row sm:items-center gap-3 lg:shrink-0">
+                <div className="flex flex-col sm:flex-row lg:flex-col sm:items-center lg:items-end gap-3 lg:shrink-0">
                   <div className="flex flex-wrap items-center gap-3 text-xs text-ash">
                     {durationDisplay ? (
                       <span
                         data-testid="history-run-duration"
-                        className="crypt-well px-2 py-0.5 text-[11px] text-parchment tabular-nums"
+                        className="crypt-well rounded-md px-2.5 py-0.5 text-xs text-parchment tabular-nums"
                       >
                         {durationDisplay}
                       </span>
                     ) : null}
-                    <span data-testid="history-run-date" className="text-[11px] text-dust tabular-nums">
+                    <span data-testid="history-run-date" className="text-xs text-dust tabular-nums">
                       {dateDisplay}
                     </span>
                   </div>
@@ -505,7 +510,7 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
                       <Link
                         href={`/replay/${encodeURIComponent(run.runId)}`}
                         data-testid={`history-replay-link-${run.runId}`}
-                        className="crypt-btn-primary px-3 py-1.5 rounded text-xs whitespace-nowrap"
+                        className="crypt-btn-primary px-3.5 py-2 rounded-xl text-xs whitespace-nowrap inline-flex items-center gap-1.5"
                       >
                         <span aria-hidden="true">▶</span>
                         <span>Replay Run</span>
@@ -513,7 +518,7 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
                       <Link
                         href={`/runs/${encodeURIComponent(run.runId)}/relic`}
                         data-testid={`history-relic-link-${run.runId}`}
-                        className="crypt-btn-ghost px-3 py-1.5 rounded text-xs whitespace-nowrap"
+                        className="crypt-btn-ghost px-3.5 py-2 rounded-xl text-xs whitespace-nowrap"
                       >
                         Inspect Relics
                       </Link>

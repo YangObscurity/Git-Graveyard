@@ -112,9 +112,9 @@ describe("Task 15.6 / Requirement 33: History Page (real recorded runs only)", (
       assert.ok(html.includes("owner/repo-resurrected"));
       assert.ok(html.includes("Resurrected"));
       assert.ok(html.includes("owner/repo-failed"));
-      assert.ok(html.includes("Not Resurrected"));
+      assert.ok(html.includes("Not resurrected"));
       assert.ok(html.includes("owner/repo-partial"));
-      assert.ok(html.includes("Partially Resurrected"));
+      assert.ok(html.includes("Partial"));
       assert.ok(html.includes("owner/repo-cancelled"));
       assert.ok(html.includes("Cancelled"));
     });
@@ -164,12 +164,12 @@ describe("Task 15.6 / Requirement 33: History Page (real recorded runs only)", (
     it("formats all outcomes to plain words without jargon", () => {
       assert.equal(formatOutcome("resurrected"), "Resurrected");
       assert.equal(formatOutcome("resurrected_build_only"), "Resurrected (build only)");
-      assert.equal(formatOutcome("partial"), "Partially Resurrected");
-      assert.equal(formatOutcome("not_resurrected"), "Not Resurrected");
-      assert.equal(formatOutcome("healthy_already"), "Healthy Already");
+      assert.equal(formatOutcome("partial"), "Partial");
+      assert.equal(formatOutcome("not_resurrected"), "Not resurrected");
+      assert.equal(formatOutcome("healthy_already"), "Already healthy");
       assert.equal(formatOutcome("cancelled"), "Cancelled");
       assert.equal(formatOutcome("killed"), "Killed");
-      assert.equal(formatOutcome("budget_stopped"), "Budget Exceeded");
+      assert.equal(formatOutcome("budget_stopped"), "Stopped at budget");
       assert.equal(formatOutcome("error"), "Error");
       assert.equal(formatOutcome("anything", true), "Removed by the owner");
       assert.equal(formatOutcome("Removed by the owner"), "Removed by the owner");
