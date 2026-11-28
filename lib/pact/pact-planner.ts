@@ -312,6 +312,25 @@ ${signalLines}
 }
 
 /**
+ * Builds the follow-up message sent once when the first Pact fails grammar validation.
+ * Quotes the parser error and restates the task grammar rules enforced by parsePact.
+ */
+export function buildGrammarRetryPrompt(errorMessage: string): string {
+  return `Your Pact failed grammar validation with this parser error:
+> ${errorMessage}
+
+Output the complete Pact (tasks.md) again, fixing the error while following these exact grammar rules:
+1. Task headers must use \`- [ ] T<n>. <Title>\` with unique \`T<n>\` task IDs (for example \`T1\`, \`T2\`) and a non-empty title.
+2. Every task must include all 6 metadata bullets (\`role\`, \`depends\`, \`files\`, \`accept\`, \`hard\`, \`rules\`) with no unknown or duplicate keys:
+   - \`- role:\` must be strictly \`bonesetter\` or \`soul-stitcher\`.
+   - \`- depends:\` may only name task IDs defined in this same Pact (never reference an undefined task ID), or be left empty. Dependencies must not form a cycle.
+   - \`- files:\` must list one or more repository-relative file paths (non-empty, not outside the repo).
+   - \`- accept:\` must be a non-empty allowed acceptance command.
+   - \`- hard:\` must be \`yes\` or \`no\`.
+   - \`- rules:\` must cite only valid rule IDs (\`M1\` through \`M6\`) or be empty.`;
+}
+
+/**
  * Builds the follow-up message sent once when the first Pact leaves failures uncovered.
  * It names each uncovered failure by the reference the coverage check matches on.
  */
@@ -653,7 +672,17 @@ async function executePlannerWorkflow(
   ) {
     try {
       const raw = await options.sessionClient.prompt(prompt);
-      parsedPact = extractAndParsePact(raw);
+      try {
+        parsedPact = extractAndParsePact(raw);
+      } catch (parseErr) {
+        if (!(parseErr instanceof PactPlannerGrammarError)) {
+          throw parseErr;
+        }
+        const grammarRetryRaw = await options.sessionClient.prompt(
+          buildGrammarRetryPrompt(parseErr.message)
+        );
+        parsedPact = extractAndParsePact(grammarRetryRaw);
+      }
 
       // One retry: tell the live session what is uncovered. The fail-closed
       // coverage check in step 4 still decides the final outcome.
