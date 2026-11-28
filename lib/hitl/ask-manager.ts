@@ -152,6 +152,29 @@ export class AskManagerError extends Error {
   }
 }
 
+export type AskStallSignal =
+  | {
+      type: "stall";
+      reason: "expired_unanswered" | "owner_denied" | "pending_superseded";
+      runId: string;
+      skeletonId?: string;
+      taskId?: string;
+      askId: string;
+      kind: AskKind;
+      question: string;
+      argv?: string[];
+    }
+  | {
+      type: "reset";
+      reason: "owner_approved";
+      runId: string;
+      skeletonId?: string;
+      taskId?: string;
+      askId: string;
+    };
+
+export type AskStallListener = (signal: AskStallSignal) => void;
+
 export interface AskManagerOptions {
   eventStore: HitlEventSink;
   now?: () => number;
@@ -163,6 +186,7 @@ export interface AskManagerOptions {
    * without duplicating grant state or emitting conflicting events.
    */
   approvalManager?: ApprovalManager;
+  onStallSignal?: AskStallListener;
 }
 
 export interface RaiseAskInput {
@@ -228,6 +252,8 @@ export class AskManager {
     string,
     { argv: string[]; commandText: string; cwd: string }
   >();
+  private readonly stallListeners = new Set<AskStallListener>();
+  private readonly stallCountedAskIds = new Set<string>();
   private askSeq = 0;
   private decisionSeq = 0;
 
@@ -242,6 +268,48 @@ export class AskManager {
     this.now = options.now ?? (() => Date.now());
     this.approvalWaitMs = options.approvalWaitMs ?? DEFAULT_APPROVAL_WAIT_MS;
     this.approvalManager = options.approvalManager;
+    if (typeof options.onStallSignal === "function") {
+      this.stallListeners.add(options.onStallSignal);
+    }
+  }
+
+  public onStallSignal(listener: AskStallListener): () => void {
+    this.stallListeners.add(listener);
+    return () => {
+      this.stallListeners.delete(listener);
+    };
+  }
+
+  private emitStallSignal(signal: AskStallSignal): void {
+    for (const listener of [...this.stallListeners]) {
+      try {
+        listener(signal);
+      } catch {
+        // Listener errors must not break ask handling.
+      }
+    }
+  }
+
+  private recordAskStall(
+    reason: "expired_unanswered" | "owner_denied" | "pending_superseded",
+    ask: AskRecord,
+    argv?: string[]
+  ): void {
+    if (this.stallCountedAskIds.has(ask.askId)) {
+      return;
+    }
+    this.stallCountedAskIds.add(ask.askId);
+    this.emitStallSignal({
+      type: "stall",
+      reason,
+      runId: ask.runId,
+      skeletonId: ask.skeletonId,
+      taskId: ask.taskId,
+      askId: ask.askId,
+      kind: ask.kind,
+      question: ask.question,
+      ...(argv && argv.length > 0 ? { argv } : {}),
+    });
   }
 
   /** Tracks the active Planner session for a run (Requirement 28.6). */
@@ -375,6 +443,21 @@ export class AskManager {
       options,
     };
     ask.card = card;
+
+    for (const prev of this.asks.values()) {
+      if (
+        prev.kind === "approve_command" &&
+        prev.status === "pending" &&
+        prev.runId === input.runId &&
+        prev.skeletonId === input.skeletonId
+      ) {
+        const prevArgv = this.rawApprovalGrantInputs
+          .get(prev.askId)
+          ?.argv.map((a) => redactText(a));
+        this.recordAskStall("pending_superseded", prev, prevArgv);
+      }
+    }
+
     this.asks.set(approvalId, ask);
 
     this.emit(
@@ -453,8 +536,28 @@ export class AskManager {
     ask.answer = normalized;
     ask.answeredAt = answeredAt;
     ask.effect = effect;
+    const redactedArgv = this.rawApprovalGrantInputs
+      .get(ask.askId)
+      ?.argv.map((a) => redactText(a));
     this.delegateApprovalGrant(ask, normalized);
     this.rawApprovalGrantInputs.delete(ask.askId);
+
+    if (
+      normalized === "Approve once" ||
+      normalized === "Approve this pattern for the run"
+    ) {
+      this.emitStallSignal({
+        type: "reset",
+        reason: "owner_approved",
+        runId: ask.runId,
+        skeletonId: ask.skeletonId,
+        taskId: ask.taskId,
+        askId: ask.askId,
+      });
+    } else {
+      this.recordAskStall("owner_denied", ask, redactedArgv);
+    }
+
     return ask;
   }
 
@@ -729,6 +832,11 @@ export class AskManager {
     ask.answer = ask.defaultAction;
     ask.effect = effect;
 
+    const redactedArgv =
+      ask.kind === "approve_command"
+        ? this.rawApprovalGrantInputs.get(ask.askId)?.argv.map((a) => redactText(a))
+        : undefined;
+
     if (ask.kind === "approve_command") {
       this.rawApprovalGrantInputs.delete(ask.askId);
     }
@@ -741,6 +849,8 @@ export class AskManager {
         refs: ask.refs,
       });
     }
+
+    this.recordAskStall("expired_unanswered", ask, redactedArgv);
 
     return {
       askId: ask.askId,
