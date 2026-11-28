@@ -5,6 +5,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 
 import {
+  buildCommandRulesSection,
   provisionSkeletonEnvironment,
   resolveSkeletonPaths,
 } from "../../lib/supervisor/skeleton-env";
@@ -67,6 +68,10 @@ describe("Skeleton agent command rules", () => {
         }
         assert.match(content, /`read`\s+tool/i);
         assert.match(content, /git show/);
+        assert.match(content, /`write`\s+tool/i);
+        assert.match(content, /never write or edit files through `sandbox_exec`/i);
+        assert.match(content, /do not run `git` in the box/i);
+        assert.match(content, /report the task result/i);
         assert.ok(
           content.includes("|") &&
             content.includes(">") &&
@@ -76,6 +81,13 @@ describe("Skeleton agent command rules", () => {
           "agent file must forbid shell operators in argv"
         );
       }
+
+      const generatedSection = buildCommandRulesSection(COMMITTED_POLICY_PATH);
+      assert.ok(generatedSection, "buildCommandRulesSection must return generated rules");
+      assert.match(generatedSection, /`write`\s+tool/i);
+      assert.match(generatedSection, /never write or edit files through `sandbox_exec`/i);
+      assert.match(generatedSection, /do not run `git` in the box/i);
+      assert.match(generatedSection, /report the task result/i);
     } finally {
       fs.rmSync(base, { recursive: true, force: true });
     }
