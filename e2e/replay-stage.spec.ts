@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 test.describe("Replay stage (T40 recorded run)", () => {
   test("shows the crypt map and channels, and shares one cursor with the event log", async ({ page }) => {
     await page.goto("/replay/live-gulp-plumber-t40");
-    const stage = page.getByTestId("replay-stage");
+    const stage = page.getByTestId("replay-stage-panel");
     await expect(stage).toBeVisible();
     await expect(stage.getByText("T1").first()).toBeVisible();
     await expect(stage.getByText(/merged/i).first()).toBeVisible();
