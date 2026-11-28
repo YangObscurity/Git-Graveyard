@@ -37,7 +37,7 @@
   border-radius: 0.375rem;
   background-color: #0a0a0c;
   color: #f5f5f4;
-  border: 2px solid #34d399;
+  border: 2px solid var(--kiro-purple, #9046ff);
   font-family: var(--font-mono-stack);
   font-size: 0.75rem;
   font-weight: 600;
@@ -48,7 +48,7 @@
 .a11y-skip-link:focus,
 .a11y-skip-link:focus-visible {
   top: 0.75rem;
-  outline: 2px solid #34d399;
+  outline: 2px solid var(--focus-ring, #f1ece2);
   outline-offset: 2px;
 }
 
@@ -60,7 +60,7 @@ select:focus-visible,
 textarea:focus-visible,
 summary:focus-visible,
 [tabindex]:focus-visible {
-  outline: 2px solid #34d399;
+  outline: 2px solid var(--focus-ring, #f1ece2);
   outline-offset: 2px;
 }
 
@@ -83,7 +83,7 @@ summary:focus-visible,
     background-attachment: scroll !important;
   }
 
-  .crypt-pulse-emerald,
+  .crypt-pulse,
   .crypt-shimmer,
   .animate-pulse,
   .animate-spin,
@@ -120,7 +120,7 @@ html[data-ui-reduced-motion="true"] .crypt-bg-atmosphere {
   background-attachment: scroll !important;
 }
 
-html[data-ui-reduced-motion="true"] .crypt-pulse-emerald,
+html[data-ui-reduced-motion="true"] .crypt-pulse,
 html[data-ui-reduced-motion="true"] .crypt-shimmer,
 html[data-ui-reduced-motion="true"] .animate-pulse,
 html[data-ui-reduced-motion="true"] .animate-spin,

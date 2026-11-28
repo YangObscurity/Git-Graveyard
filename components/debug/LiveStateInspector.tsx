@@ -470,7 +470,7 @@ export function LiveStateInspector() {
       <section className="crypt-panel p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs uppercase tracking-wider font-semibold text-emerald-300">
+            <span className="text-xs uppercase tracking-wider font-semibold text-bone">
               Live Runtime State Inspector
             </span>
             <StatusPill
@@ -774,7 +774,7 @@ export function LiveStateInspector() {
               value={runInput}
               onChange={(e) => setRunInput(e.target.value)}
               placeholder="Enter runId..."
-              className="crypt-well px-2.5 py-1.5 text-xs text-bone placeholder:text-dust focus:outline-none focus:border-emerald-400/50"
+              className="crypt-well px-2.5 py-1.5 text-xs text-bone placeholder:text-dust focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
             />
             <button
               type="submit"
@@ -811,7 +811,7 @@ export function LiveStateInspector() {
                     }}
                     className={`text-left p-2.5 rounded border transition-colors cursor-pointer space-y-1 ${
                       isSelected
-                        ? "bg-emerald-950/45 border-[var(--necromancy-emerald-border)]"
+                        ? "bg-[var(--kiro-purple-soft)] border-[var(--kiro-purple)]"
                         : "crypt-well hover:border-white/25"
                     }`}
                   >
@@ -848,7 +848,7 @@ export function LiveStateInspector() {
           >
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs font-semibold text-emerald-300">
+                <span className="text-xs font-semibold text-bone">
                   Inspecting: {selectedRunId}
                 </span>
                 {runLoading && <StatusPill tone="neutral" label="loading" pulse />}
@@ -1005,7 +1005,7 @@ export function LiveStateInspector() {
                       className="flex items-start justify-between gap-3 py-1 border-b border-white/[0.05] last:border-b-0"
                     >
                       <div className="flex items-center gap-2 shrink-0">
-                        <span className="text-emerald-300">#{String(ev.seq ?? "?")}</span>
+                        <span className="text-parchment font-semibold">#{String(ev.seq ?? "?")}</span>
                         <span className="text-bone font-semibold">{String(ev.kind ?? "")}</span>
                         {ev.actor ? <span className="text-dust">[{String(ev.actor)}]</span> : null}
                       </div>
@@ -1079,7 +1079,7 @@ export function LiveStateInspector() {
         {activeProbeKey && probeResults[activeProbeKey] && (
           <div className="crypt-well p-3 space-y-1.5">
             <div className="flex items-center justify-between text-[11px]">
-              <span className="text-emerald-300 font-semibold">
+              <span className="text-bone font-semibold">
                 {probeResults[activeProbeKey].url}
               </span>
               <span className="text-ash">
@@ -1207,7 +1207,7 @@ export function LiveStateInspector() {
           {simResult && (
             <div className="crypt-well p-3 space-y-1">
               <div className="flex items-center justify-between text-[11px]">
-                <span className="text-emerald-300 font-semibold">
+                <span className="text-bone font-semibold">
                   Last Sim Result
                 </span>
                 <StatusPill
@@ -1269,7 +1269,7 @@ export function LiveStateInspector() {
                     key={`${el.element}-${el.testId ?? idx}-${idx}`}
                     className="border-b border-white/[0.05] last:border-b-0"
                   >
-                    <td className="p-2 text-emerald-300 font-semibold">{el.element}</td>
+                    <td className="p-2 text-bone font-semibold">{el.element}</td>
                     <td className="p-2 text-parchment">{el.state ?? "-"}</td>
                     <td className="p-2 text-ash">{el.variant ?? "-"}</td>
                     <td className="p-2 text-ash">{el.testId ?? "-"}</td>

@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useState } from "react";
-import { CryptOrnament } from "@/components/ui/CryptOrnament";
 import { StateGlyph } from "@/components/ui/StateGlyph";
 import { StatusPill } from "@/components/ui/StatusPill";
 import { describeOutcome } from "@/lib/ui/run-routes";

@@ -9,8 +9,8 @@ import { rememberInviteCode } from "@/lib/ui/invite-session";
 import { routes } from "@/lib/ui/run-routes";
 import { HealthBadge } from "./HealthBadge";
 import { RecentRuns } from "./RecentRuns";
-import { CryptOrnament } from "./ui/CryptOrnament";
 import { Mascot } from "./ui/Mascot";
+import { SealBadge } from "./ui/SealBadge";
 import { StateGlyph } from "./ui/StateGlyph";
 import { StatusPill } from "./ui/StatusPill";
 import { GlossedTerm } from "@/components/GlossedTerm";
@@ -318,11 +318,7 @@ export function GateView() {
               data-testid="status-explanation-paused"
               className="crypt-notice crypt-notice--wait text-sm"
             >
-              <CryptOrnament
-                kind="wax-seal"
-                sealed={true}
-                className="w-8 h-8 text-[var(--arcane-amber)] shrink-0"
-              />
+              <StateGlyph family="wait" variant="hourglass" />
               <div className="space-y-1.5 min-w-0">
                 <div className="flex items-center gap-2">
                   <StatusPill tone="amber" label="Notice: Live runs paused" />
@@ -340,11 +336,7 @@ export function GateView() {
               data-testid="status-explanation-unavailable"
               className="crypt-notice crypt-notice--fail text-sm"
             >
-              <CryptOrnament
-                kind="wax-seal"
-                sealed={true}
-                className="w-8 h-8 text-[var(--crimson-seal)] shrink-0"
-              />
+              <StateGlyph family="fail" variant="seal-broken" />
               <div className="space-y-1.5 min-w-0">
                 <div className="flex items-center gap-2">
                   <StatusPill
@@ -497,10 +489,9 @@ export function GateView() {
                   data-testid="submit-start-run"
                   className="crypt-btn-primary text-xs"
                 >
-                  <CryptOrnament
-                    kind="wax-seal"
-                    sealed={isPaused || (isUnavailable && !healthLoading)}
-                    className="w-4 h-4"
+                  <SealBadge
+                    variant={isPaused || (isUnavailable && !healthLoading) ? "shield" : "check"}
+                    size={16}
                   />
                   <span>{submitting ? "Submitting..." : "Start Live Run"}</span>
                 </button>
@@ -589,7 +580,7 @@ export function GateView() {
         data-testid="gate-footer"
         className="mt-auto pt-3 pb-4 text-center text-xs text-[var(--fg-ash)] space-y-3"
       >
-        <CryptOrnament kind="divider" />
+        <hr aria-hidden="true" className="border-0 border-t border-[var(--border-hairline)] my-0" />
         <p>{GATE_FOOTER}</p>
       </footer>
     </div>

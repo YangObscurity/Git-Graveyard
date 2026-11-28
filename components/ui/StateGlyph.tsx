@@ -55,7 +55,7 @@ function renderPaths(variant: StateGlyphVariant): React.ReactNode {
         </>
       );
     case "play":
-      return <polygon points="5,3.5 12.5,8 5,12.5" />;
+      return <path d="M5.25 3.75L12.25 8L5.25 12.25Z" />;
     case "flame":
       return (
         <path d="M8 2C10.5 4.8 12 7 12 9.4C12 11.8 10.2 13.5 8 13.5C5.8 13.5 4 11.8 4 9.4C4 7.7 4.9 6.1 6.2 4.9C6.3 6.2 7 7 7.8 7.3C7.3 5.5 7.5 3.6 8 2Z" />
@@ -114,22 +114,21 @@ function renderPaths(variant: StateGlyphVariant): React.ReactNode {
     case "lock":
       return (
         <>
-          <rect x="3.75" y="7" width="8.5" height="6.25" rx="1.25" />
+          <rect x="3.75" y="7" width="8.5" height="6.25" rx="2" />
           <path d="M5.75 7V5.25C5.75 4 6.75 3 8 3C9.25 3 10.25 4 10.25 5.25V7" />
         </>
       );
     case "coffin":
       return (
         <>
-          <polygon points="6,2.25 10,2.25 12,6 10.25,13.75 5.75,13.75 4,6" />
-          <path d="M8 5V9.5" />
-          <path d="M6.5 6.75H9.5" />
+          <path d="M4.5 6C4.5 3.8 6 2.5 8 2.5C10 2.5 11.5 3.8 11.5 6V11.75C11.5 12.72 10.72 13.5 9.75 13.5H6.25C5.28 13.5 4.5 12.72 4.5 11.75V6Z" />
+          <path d="M6.25 8H9.75" />
         </>
       );
     case "session":
       return (
         <>
-          <rect x="2.5" y="3" width="11" height="10" rx="1.5" />
+          <rect x="2.5" y="3" width="11" height="10" rx="2.25" />
           <path d="M5 6.5L7 8L5 9.5" />
           <path d="M8.25 9.5H11" />
         </>
@@ -137,8 +136,8 @@ function renderPaths(variant: StateGlyphVariant): React.ReactNode {
     case "spec":
       return (
         <>
-          <path d="M4 2.5H9.5L12 5V13.5H4V2.5Z" />
-          <path d="M9.5 2.5V5H12" />
+          <path d="M4 4C4 3.17 4.67 2.5 5.5 2.5H9.25L12 5.25V12C12 12.83 11.33 13.5 10.5 13.5H5.5C4.67 13.5 4 12.83 4 12V4Z" />
+          <path d="M9 2.5V4.75C9 5.16 9.34 5.5 9.75 5.5H12" />
           <path d="M6 8H10" />
           <path d="M6 10.5H9" />
         </>
@@ -163,7 +162,7 @@ export function StateGlyph({
       viewBox="0 0 16 16"
       fill="none"
       stroke="currentColor"
-      strokeWidth={1.6}
+      strokeWidth={1.75}
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"

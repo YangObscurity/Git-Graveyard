@@ -1,6 +1,6 @@
 import React from "react";
 import Link from "next/link";
-import { CryptOrnament } from "./CryptOrnament";
+import { Mascot, type MascotRole } from "./Mascot";
 import { StateGlyph, type StateFamily, type StateGlyphVariant } from "./StateGlyph";
 
 export type RitualStationKey = "gate" | "tomb" | "pact" | "legion" | "relic";
@@ -37,6 +37,14 @@ const DEFAULT_STATIONS: readonly {
   { key: "legion", label: "Legion", defaultHref: "#legion" },
   { key: "relic", label: "Reliquary", defaultHref: "#relic" },
 ];
+
+const STATION_MASCOT: Record<RitualStationKey, MascotRole> = {
+  gate: "necromancer",
+  tomb: "exhumer",
+  pact: "planner",
+  legion: "bonesetter",
+  relic: "scribe",
+};
 
 const STATE_DISPLAY: Record<
   RitualStationState,
@@ -143,16 +151,19 @@ export function RitualRibbon({
         {resolved.map((station, idx) => {
           const prevState = idx > 0 ? resolved[idx - 1].state : undefined;
           const display = STATE_DISPLAY[station.state];
-          const lit = station.state === "done" || station.state === "now";
-          const flicker = station.state === "now";
+          const mascotState =
+            station.state === "done"
+              ? "done"
+              : station.state === "now"
+              ? "working"
+              : "idle";
 
           const inner = (
             <>
-              <CryptOrnament
-                kind="candle"
-                size="sm"
-                lit={lit}
-                flicker={flicker}
+              <Mascot
+                role={STATION_MASCOT[station.key]}
+                size={24}
+                state={mascotState}
               />
               <span className="crypt-ribbon__name">{station.label}</span>
               <span className="crypt-ribbon__state">

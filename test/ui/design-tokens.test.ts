@@ -137,7 +137,6 @@ describe("Design tokens and WCAG contrast (app/globals.css)", () => {
       "--candle-wax",
       "--shadow-slab",
       "--shadow-sheet",
-      "--glow-emerald",
       "--glow-amber",
       "--glow-crimson",
       "--glow-candle",

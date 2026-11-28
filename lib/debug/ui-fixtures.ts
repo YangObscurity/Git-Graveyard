@@ -42,7 +42,7 @@ export const DEBUG_VIEWPORT_MODES: readonly DebugViewportMode[] = [
 ] as const;
 
 export const SHOWCASE_SECTIONS = [
-  { id: "tokens", label: "1. Tokens & Ornaments" },
+  { id: "tokens", label: "1. Tokens, Mascots & Seals" },
   { id: "badges", label: "2. Badges, Signals & Rows" },
   { id: "tomb", label: "3. Tomb & Autopsy" },
   { id: "pact", label: "4. Pact Workbench" },
@@ -65,16 +65,16 @@ export const SYNTHETIC_SHA_D =
   "d713a9f452c8e06b34d17a85f2c90e4b6a13d872f5c04e91b2a6d380f4c7e519";
 
 export const THEME_SWATCHES = [
-  { name: "--bg-abyss", hex: "#060709", role: "Page backdrop" },
-  { name: "--bg-crypt", hex: "#0b0d11", role: "Primary slab" },
-  { name: "--bg-slab", hex: "#10131a", role: "Elevated card" },
-  { name: "--bg-recessed", hex: "#050608", role: "Terminal well" },
-  { name: "--fg-bone", hex: "#f5f5f4", role: "Primary headings" },
-  { name: "--fg-parchment", hex: "#d6d3d1", role: "Body copy" },
-  { name: "--necromancy-emerald", hex: "#10b981", role: "Primary CTA / pass" },
-  { name: "--arcane-amber", hex: "#f59e0b", role: "Queue / approval" },
-  { name: "--crimson-seal", hex: "#f43f5e", role: "Failure / seal" },
-  { name: "--spectral-violet", hex: "#a78bfa", role: "Pact / info" },
+  { name: "--bg-abyss", hex: "#0a0a0c", role: "Page backdrop" },
+  { name: "--bg-crypt", hex: "#0e0f13", role: "Section ground" },
+  { name: "--bg-slab", hex: "#13141a", role: "Elevated card" },
+  { name: "--bg-recessed", hex: "#060608", role: "Terminal well" },
+  { name: "--fg-bone", hex: "#f1ece2", role: "Primary headings" },
+  { name: "--fg-parchment", hex: "#d9d2c5", role: "Body copy" },
+  { name: "--kiro-purple", hex: "#9046ff", role: "Brand / Primary CTA" },
+  { name: "--state-risen-fg", hex: "#5fe3ad", role: "Passed / risen" },
+  { name: "--state-wait-fg", hex: "#fcc65e", role: "Queue / approval" },
+  { name: "--state-fail-fg", hex: "#ff94a3", role: "Failure / denied" },
 ] as const;
 
 export interface UiShowcaseFixtureBundle {

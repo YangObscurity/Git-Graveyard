@@ -7,7 +7,7 @@ import type { TaskState, EventEnvelope } from "@/lib/events/types";
 import { GATE_FOOTER } from "@/lib/copy/glossary";
 import { announceRunPhase } from "@/lib/ui/run-phase-bus";
 import { describeOutcome, repoFromUrl, routes } from "@/lib/ui/run-routes";
-import { CryptOrnament } from "@/components/ui/CryptOrnament";
+import { SealBadge } from "@/components/ui/SealBadge";
 import { StateGlyph } from "@/components/ui/StateGlyph";
 import { StatusPill } from "@/components/ui/StatusPill";
 import {
@@ -863,7 +863,7 @@ export function ReliquaryView({
         data-ui-element="reliquary-view"
         data-ui-state="loading"
       >
-        <div className="inline-block w-6 h-6 border-2 border-emerald-500/30 border-t-emerald-400 rounded-full animate-spin" />
+        <div className="inline-block w-6 h-6 border-2 border-[var(--kiro-purple)]/30 border-t-[var(--kiro-purple)] rounded-full animate-spin" />
         <p className="text-sm text-parchment">
           Loading relics for run {runId}...
         </p>
@@ -880,7 +880,7 @@ export function ReliquaryView({
         data-ui-element="reliquary-view"
         data-ui-state="error"
       >
-        <CryptOrnament kind="wax-seal" sealed={false} className="w-10 h-10 text-ash mx-auto" />
+        <StateGlyph family="idle" variant="lock" className="w-8 h-8 mx-auto" />
         <h2 className="text-lg font-semibold text-bone">
           Removed by the owner
         </h2>
@@ -900,7 +900,7 @@ export function ReliquaryView({
         data-ui-element="reliquary-view"
         data-ui-state="error"
       >
-        <CryptOrnament kind="wax-seal" sealed={false} className="w-10 h-10 text-[var(--crimson-seal-bright)] mx-auto" />
+        <StateGlyph family="fail" variant="seal-broken" className="w-8 h-8 mx-auto" />
         <h2 className="text-lg font-semibold text-[var(--state-fail-fg)]">
           {errorMessage}
         </h2>
@@ -1039,7 +1039,7 @@ export function ReliquaryView({
           <div
             className={`crypt-panel-engraved rounded-2xl p-6 sm:p-8 ${
               isResurrectedTone
-                ? "border-[var(--necromancy-emerald-border)] shadow-[var(--glow-emerald)] bg-[radial-gradient(80%_120%_at_0%_50%,rgba(16,185,129,0.14),transparent_65%)]"
+                ? "border-[var(--state-risen-border)] shadow-[var(--shadow-slab)] bg-[radial-gradient(80%_120%_at_0%_50%,rgba(16,185,129,0.14),transparent_65%)]"
                 : isAmberTone
                 ? "border-[var(--arcane-amber-border)] shadow-[var(--glow-amber)] bg-[radial-gradient(80%_120%_at_0%_50%,rgba(245,158,11,0.12),transparent_65%)]"
                 : "border-[var(--crimson-seal-border)] shadow-[var(--glow-crimson)] bg-[radial-gradient(80%_120%_at_0%_50%,rgba(244,63,94,0.14),transparent_65%)]"
@@ -1051,22 +1051,15 @@ export function ReliquaryView({
                 <div
                   className={`crypt-well rounded-2xl p-3.5 shrink-0 border ${
                     isResurrectedTone
-                      ? "border-[var(--necromancy-emerald-border)] bg-emerald-950/35"
+                      ? "border-[var(--state-risen-border)] bg-[var(--state-risen-bg)]"
                       : isAmberTone
                       ? "border-[var(--arcane-amber-border)] bg-amber-950/30"
                       : "border-[var(--crimson-seal-border)] bg-rose-950/35"
                   }`}
                 >
-                  <CryptOrnament
-                    kind="wax-seal"
-                    sealed={isResurrectedTone || isAmberTone}
-                    className={`w-14 h-14 sm:w-16 sm:h-16 ${
-                      isResurrectedTone
-                        ? "text-[var(--necromancy-emerald-bright)]"
-                        : isAmberTone
-                        ? "text-[var(--arcane-amber-bright)]"
-                        : "text-[var(--crimson-seal-bright)]"
-                    }`}
+                  <SealBadge
+                    variant={isResurrectedTone || isAmberTone ? "check" : "shield"}
+                    size={48}
                   />
                 </div>
                 <div className="space-y-2">
@@ -1247,7 +1240,7 @@ export function ReliquaryView({
         <ReliquaryBeforeAfterTable rows={beforeAfterRows} />
       </section>
 
-      <CryptOrnament kind="divider" />
+      <hr aria-hidden="true" className="border-0 border-t border-[var(--border-hairline)] my-0" />
 
       {/* 3. Diff Browser (Requirement 38.6 & 38.11) */}
       <section className="space-y-3 crypt-reveal" data-testid="section-diff">
@@ -1278,7 +1271,7 @@ export function ReliquaryView({
         />
       </section>
 
-      <CryptOrnament kind="divider" />
+      <hr aria-hidden="true" className="border-0 border-t border-[var(--border-hairline)] my-0" />
 
       {/* 4. Task Ledger (Requirement 38.7) */}
       <section className="space-y-3 crypt-reveal" data-testid="section-task-ledger">
@@ -1288,7 +1281,7 @@ export function ReliquaryView({
         <ReliquaryTaskLedger tasks={tasks} />
       </section>
 
-      <CryptOrnament kind="divider" />
+      <hr aria-hidden="true" className="border-0 border-t border-[var(--border-hairline)] my-0" />
 
       {/* 5. Artifact Downloads (Requirements 38.8, 38.10, 38.11, 38.12) */}
       <section className="space-y-3 crypt-reveal" data-testid="section-downloads">
@@ -1327,7 +1320,7 @@ export function ReliquaryView({
         </p>
       )}
 
-      <CryptOrnament kind="divider" />
+      <hr aria-hidden="true" className="border-0 border-t border-[var(--border-hairline)] my-0" />
 
       {/* Footer */}
       <footer className="pt-2 pb-4 text-center text-xs text-dust font-mono">

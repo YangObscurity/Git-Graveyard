@@ -198,8 +198,10 @@ export function ExhumeView({
       : "locked";
 
   const panelAccentClass =
-    exhumeUiState === "completed" || exhumeUiState === "ready"
-      ? "border-[var(--necromancy-emerald-border)]"
+    exhumeUiState === "completed"
+      ? "border-[var(--state-risen-border)]"
+      : exhumeUiState === "ready"
+      ? "border-[var(--spectral-violet-border)]"
       : exhumeUiState === "exhuming"
       ? "border-[var(--arcane-amber-border)]"
       : exhumeUiState === "error"

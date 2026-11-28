@@ -7,7 +7,7 @@ import { summarizeEvent } from "@/lib/ui/event-summary";
 import { routes } from "@/lib/ui/run-routes";
 import { StateGlyph } from "@/components/ui/StateGlyph";
 import { StatusPill } from "@/components/ui/StatusPill";
-import { CryptOrnament } from "@/components/ui/CryptOrnament";
+import { SealBadge } from "@/components/ui/SealBadge";
 import {
   isShortcutsDisabled,
   subscribeShortcutsPreference,
@@ -122,7 +122,7 @@ function getEventKindBadgeClass(kind: string): string {
     return "bg-rose-950/60 text-[var(--state-fail-fg)] border-[var(--crimson-seal-border)]";
   }
   if (k.startsWith("skeleton.") || k.startsWith("gate.") || k.startsWith("verdict")) {
-    return "bg-emerald-950/50 text-[var(--state-risen-fg)] border-[var(--necromancy-emerald-border)]";
+    return "bg-[var(--state-risen-bg)] text-[var(--state-risen-fg)] border-[var(--state-risen-border)]";
   }
   if (k.startsWith("pact.") || k.startsWith("necromancer.")) {
     return "bg-[var(--spectral-violet-dim)] text-bone border-[var(--spectral-violet-border)]";
@@ -545,7 +545,7 @@ export function ReplayPlayer({
             <div className="relative h-6 flex items-center">
               <div className="w-full h-2 rounded-full bg-[var(--bg-recessed)] border border-[var(--border-hairline)] overflow-hidden">
                 <div
-                  className={`h-full bg-gradient-to-r from-emerald-600 to-emerald-400 ${
+                  className={`h-full bg-gradient-to-r from-[var(--kiro-purple)] to-[#c49bff] ${
                     reducedMotion ? "transition-none" : "transition-all duration-150"
                   }`}
                   style={{ width: `${progressPct}%` }}
@@ -578,7 +578,7 @@ export function ReplayPlayer({
                     setIsPlaying(false);
                     setPlaybackIndex(marker.index);
                   }}
-                  className="px-2.5 py-0.5 rounded-lg text-xs border border-[var(--border-hairline)] bg-[var(--bg-recessed)] text-ash hover:text-[var(--state-risen-fg)] hover:border-[var(--necromancy-emerald-border)] transition-colors cursor-pointer"
+                  className="px-2.5 py-0.5 rounded-lg text-xs border border-[var(--border-hairline)] bg-[var(--bg-recessed)] text-ash hover:text-[var(--fg-bone)] hover:border-[var(--kiro-purple)] transition-colors cursor-pointer"
                 >
                   {marker.label}
                 </button>
@@ -649,7 +649,7 @@ export function ReplayPlayer({
                     onClick={() => setPlaybackSpeed(speed)}
                     className={`px-2.5 py-1 rounded-lg text-xs border transition-colors cursor-pointer ${
                       playbackSpeed === speed
-                        ? "bg-emerald-950/60 text-[var(--state-risen-fg)] border-[var(--necromancy-emerald-border)] font-semibold"
+                        ? "bg-[var(--kiro-purple-soft)] text-[var(--fg-bone)] border-[var(--kiro-purple)] font-semibold"
                         : "bg-[var(--bg-recessed)] text-ash border-[var(--border-hairline)] hover:text-bone"
                     }`}
                   >
@@ -695,7 +695,7 @@ export function ReplayPlayer({
             data-testid="replay-loading"
             className="crypt-panel rounded-2xl p-6 text-ash text-sm flex items-center gap-3"
           >
-            <span className="w-2 h-2 rounded-full bg-emerald-400 crypt-pulse-emerald" aria-hidden="true" />
+            <span className="w-2 h-2 rounded-full bg-[var(--kiro-purple)] crypt-pulse" aria-hidden="true" />
             <span>Loading replay events...</span>
           </div>
         </div>
@@ -912,8 +912,8 @@ export function ReplayPlayer({
             data-testid="replay-ended-state"
             className="crypt-panel-engraved rounded-2xl p-8 text-center space-y-4 mt-6"
           >
-            <div className="flex justify-center text-[var(--necromancy-emerald-bright)]">
-              <CryptOrnament kind="wax-seal" className="w-10 h-10" />
+            <div className="flex justify-center">
+              <SealBadge variant="check" size={40} />
             </div>
             <div className="font-serif-ritual text-xl font-bold text-bone">
               Run ended

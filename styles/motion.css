@@ -138,8 +138,8 @@
 }
 
 .crypt-node[data-state="running"]::after {
-  border-color: var(--necromancy-emerald);
-  box-shadow: var(--glow-emerald);
+  border-color: var(--kiro-purple);
+  box-shadow: 0 0 24px -6px rgba(144, 70, 255, 0.55);
   opacity: 0.85;
 }
 
@@ -176,7 +176,7 @@
 
 .crypt-skel.is-complete::before {
   transform: scaleX(1);
-  background: var(--necromancy-emerald);
+  background: var(--state-risen);
 }
 
 .crypt-skel__rim {
@@ -184,7 +184,7 @@
   inset: 0;
   border-radius: inherit;
   pointer-events: none;
-  box-shadow: inset 0 0 0 1px var(--necromancy-emerald), var(--glow-emerald);
+  box-shadow: inset 0 0 0 1px var(--kiro-purple), 0 0 24px -6px rgba(144, 70, 255, 0.45);
   opacity: 0;
 }
 
