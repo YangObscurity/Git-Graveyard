@@ -13,6 +13,7 @@ import {
   registerRunNetworkPolicy,
 } from "../backend/network-policy";
 import { BOX_COMMAND_ENV } from "../backend/box-env";
+import { redactText } from "../security/redactor";
 import {
   inspectRepositoryManifests,
   isPytestCollectExitCode5,
@@ -288,6 +289,15 @@ export class TaskDispatcher {
   readonly options: TaskDispatcherOptions;
   /** True once an audited candidate's repository tests passed in the auditbox. */
   private testsPassedSinceBaseline = false;
+  /**
+   * Why the Warden last rejected each task, with the tail of the failing
+   * command's output, so the next attempt fixes the real failure instead of
+   * starting blind.
+   */
+  private readonly lastAuditFailure = new Map<
+    string,
+    { reasons: string[]; output: string }
+  >();
 
   private isStoppedState = false;
   private isPausedState = false;
@@ -1799,6 +1809,16 @@ export class TaskDispatcher {
             ? `Acceptance command: ${task.acceptanceCommand ?? task.accept}`
             : "",
           "Work strictly inside your worktree (/workspace inside sandbox_exec). Make minimal, verified fixes using read/write and sandbox_exec, verify your Acceptance command (and npm test when applicable) exits 0 via sandbox_exec BEFORE calling report_task_result, and NEVER weaken or skip existing tests.",
+          ...(() => {
+            const prev = this.lastAuditFailure.get(task.id);
+            if (!prev) return [] as string[];
+            return [
+              `Your previous attempt was rejected by the Warden: ${prev.reasons.join("; ") || "no reason recorded"}.`,
+              prev.output
+                ? `Output of the failing checks (last lines):\n${"```"}\n${prev.output}\n${"```"}\nFix these exact failures; do not weaken or skip tests.`
+                : "",
+            ];
+          })(),
           'IMPORTANT SANDBOX EXEC RULE: sandbox_exec runs directly in /workspace without a shell. Pass direct argv arrays such as ["npm", "install", "--ignore-scripts"], ["npm", "test"], ["npm", "run", "build"], ["node", "--version"], or ["ls"]. NEVER wrap commands in "sh -c", "bash -c", "cd", or "&&" (shell wrappers trigger approval_pending and do not auto-run). Run one command per sandbox_exec call.',
         ]
           .filter(Boolean)
@@ -2374,6 +2394,7 @@ export class TaskDispatcher {
         const containerEnv = {
           ...BOX_COMMAND_ENV,
         };
+        const auditOutputs: string[] = [];
         const runAuditCmd = async (argv: string[], tag: string) => {
           const res = await auditbox.run({
             argv,
@@ -2384,6 +2405,12 @@ export class TaskDispatcher {
           });
           const exitCode = typeof res.exitCode === "number" ? res.exitCode : 1;
           const ref = `cmd:${res.logRef || `${tag}-${Date.now()}`}`;
+          if (exitCode !== 0) {
+            const out = [res.stdoutTail, res.stderrTail]
+              .filter((x: unknown) => typeof x === "string" && x.length > 0)
+              .join("\n");
+            auditOutputs.push(`$ ${argv.join(" ")}  (exit ${exitCode})\n${out}`);
+          }
           return {
             ok: exitCode === 0,
             exitCode,
@@ -2503,7 +2530,7 @@ export class TaskDispatcher {
               }
             : rawTestsCheck;
 
-        return buildVerdictRecord(candidate.candidateSha, {
+        const verdictRecord = buildVerdictRecord(candidate.candidateSha, {
           diff: candidate.diff,
           candidateSha256: candidate.candidateSha256,
           tree: candidate.tree,
@@ -2513,6 +2540,16 @@ export class TaskDispatcher {
           tests: testsCheck,
           noTestWeakening: true,
         });
+        if (!verdictRecord.approved) {
+          const reasons = (verdictRecord.reasons ?? [])
+            .map((r: any) => (typeof r === "string" ? r : r?.text))
+            .filter((r: unknown): r is string => typeof r === "string" && r.length > 0);
+          const output = redactText(auditOutputs.join("\n\n").split("\n").slice(-80).join("\n"));
+          this.lastAuditFailure.set(task.id, { reasons, output });
+        } else {
+          this.lastAuditFailure.delete(task.id);
+        }
+        return verdictRecord;
       } finally {
         if (auditbox && typeof auditbox.destroy === "function") {
           try {
