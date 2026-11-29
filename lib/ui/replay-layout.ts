@@ -76,6 +76,14 @@ export interface ChannelLayoutResult<T extends ChannelLayoutNodeInput = ChannelL
 export interface RouteEdgeOptions {
   parallelIndex: number;
   parallelCount: number;
+  /**
+   * Optional hub routing. `cx`/`cy` is the ellipse centre and `rx`/`ry` its
+   * radii; `hub` marks the endpoint ("from" or "to") that sits on the ellipse
+   * at the top (Necromancer) or bottom (You). Hub edges bend outward around the
+   * ellipse instead of cutting through the centre.
+   */
+  ellipse?: { cx: number; cy: number; rx: number; ry: number };
+  hub?: "from" | "to" | null;
 }
 
 export interface EdgeRoute {
@@ -1030,10 +1038,27 @@ export function routeEdge(
   const bendMag = count === 1 ? clamp(dist * 0.1, 14, 28) : baseBend + tier * 26;
   const bend = side * bendMag;
 
-  const ctrl: Point2D = {
+  let ctrl: Point2D = {
     x: (c1.x + c2.x) / 2 + nx * bend,
     y: (c1.y + c2.y) / 2 + ny * bend,
   };
+
+  // Hub routing: edges touching the top (Necromancer) or bottom (You) hub bend
+  // outward around the ellipse instead of cutting through the centre.
+  const ellipse = options.ellipse;
+  const hub = options.hub ?? null;
+  if (ellipse && hub && ellipse.rx > 0 && ellipse.ry > 0) {
+    const hubCenter = hub === "from" ? c1 : c2;
+    const otherCenter = hub === "from" ? c2 : c1;
+    const hubIsTop = hubCenter.y <= ellipse.cy;
+    const sign = hubIsTop ? -1 : 1;
+    const dxo = otherCenter.x - hubCenter.x;
+    const reach = clamp(Math.hypot(dxo, otherCenter.y - hubCenter.y) * 0.5, 60, 150);
+    ctrl = {
+      x: hubCenter.x + dxo * 0.5 + sign * reach * 0.35,
+      y: hubCenter.y + sign * (ellipse.ry + reach),
+    };
+  }
 
   const start = intersectRectBorder(fromRect, ctrl);
   const end = intersectRectBorder(toRect, ctrl);

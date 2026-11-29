@@ -31,6 +31,9 @@ export interface ChannelGraphProps {
   showCc?: boolean;
   defaultShowCc?: boolean;
   onShowCcChange?: (show: boolean) => void;
+  showAllCounts?: boolean;
+  defaultShowAllCounts?: boolean;
+  onShowAllCountsChange?: (show: boolean) => void;
 }
 
 const DEFAULT_CHANNEL_WIDTH = 620;
@@ -176,10 +179,15 @@ export function ChannelGraph({
   showCc: controlledShowCc,
   defaultShowCc = true,
   onShowCcChange,
+  showAllCounts: controlledShowAllCounts,
+  defaultShowAllCounts = false,
+  onShowAllCountsChange,
 }: ChannelGraphProps) {
   const [internalHideRetired, setInternalHideRetired] =
     useState(defaultHideRetired);
   const [internalShowCc, setInternalShowCc] = useState(defaultShowCc);
+  const [internalShowAllCounts, setInternalShowAllCounts] =
+    useState(defaultShowAllCounts);
   const [pulseProgress, setPulseProgress] = useState<number | null>(null);
   const [measuredWidth, setMeasuredWidth] = useState<number>(DEFAULT_CHANNEL_WIDTH);
   const wellRef = useRef<HTMLDivElement | null>(null);
@@ -202,6 +210,7 @@ export function ChannelGraph({
 
   const hideRetired = controlledHideRetired ?? internalHideRetired;
   const showCc = controlledShowCc ?? internalShowCc;
+  const showAllCounts = controlledShowAllCounts ?? internalShowAllCounts;
 
   const setHideRetired = (next: boolean) => {
     setInternalHideRetired(next);
@@ -211,6 +220,11 @@ export function ChannelGraph({
   const setShowCc = (next: boolean) => {
     setInternalShowCc(next);
     onShowCcChange?.(next);
+  };
+
+  const setShowAllCounts = (next: boolean) => {
+    setInternalShowAllCounts(next);
+    onShowAllCountsChange?.(next);
   };
 
   const filtered = useMemo(
@@ -236,70 +250,163 @@ export function ChannelGraph({
   }, [layout.nodes]);
 
   const renderedEdges = useMemo(() => {
-    const resolved: Array<{
+    interface UnderlyingEdge {
       edge: ChannelEdge;
-      fromRect: Rect;
-      toRect: Rect;
-      pairKey: string;
-    }> = [];
-
-    for (const edge of filtered.edges) {
-      const fromRect = nodeRects.get(edge.from);
-      const toRect = nodeRects.get(edge.to);
-      if (!fromRect || !toRect) continue;
-      const pairKey = [edge.from, edge.to].sort().join("\u0000");
-      resolved.push({ edge, fromRect, toRect, pairKey });
+      geom: ReturnType<typeof routeEdge>;
+      isCurrent: boolean;
+      labelRect: Rect;
+    }
+    interface AggregatedEdge {
+      from: string;
+      to: string;
+      total: number;
+      kinds: ChannelEdgeKind[];
+      firstSeq: number;
+      lastSeq: number;
+      isCurrent: boolean;
+      geom: ReturnType<typeof routeEdge>;
+      labelRect: Rect;
+      underlying: UnderlyingEdge[];
     }
 
-    const pairTotals = new Map<string, number>();
-    for (const item of resolved) {
-      pairTotals.set(item.pairKey, (pairTotals.get(item.pairKey) ?? 0) + 1);
+    const ellipse = {
+      cx: layout.cx,
+      cy: layout.cy,
+      rx: layout.rx,
+      ry: layout.ry,
+    };
+
+    const isHubNode = (id: string): boolean =>
+      id === "necromancer" || id === "owner";
+
+    const hubFor = (from: string, to: string): "from" | "to" | null => {
+      if (isHubNode(from) && from !== to) return "from";
+      if (isHubNode(to) && from !== to) return "to";
+      return null;
+    };
+
+    const groups = new Map<string, ChannelEdge[]>();
+    for (const edge of filtered.edges) {
+      if (!nodeRects.has(edge.from) || !nodeRects.has(edge.to)) continue;
+      const key = `${edge.from}\u0000${edge.to}`;
+      const list = groups.get(key);
+      if (list) list.push(edge);
+      else groups.set(key, [edge]);
+    }
+
+    const undirectedTotals = new Map<string, number>();
+    for (const [key, list] of groups) {
+      const [from, to] = key.split("\u0000");
+      const pairKey = [from, to].sort().join("\u0000");
+      undirectedTotals.set(pairKey, (undirectedTotals.get(pairKey) ?? 0) + 1);
     }
 
     const pairIndices = new Map<string, number>();
-    const routed = resolved.map((item) => {
-      const parallelIndex = pairIndices.get(item.pairKey) ?? 0;
-      pairIndices.set(item.pairKey, parallelIndex + 1);
-      const parallelCount = pairTotals.get(item.pairKey) ?? 1;
-      const geom = routeEdge(item.fromRect, item.toRect, {
+    const aggregated: AggregatedEdge[] = [];
+
+    for (const [key, list] of groups) {
+      const [from, to] = key.split("\u0000");
+      const fromRect = nodeRects.get(from)!;
+      const toRect = nodeRects.get(to)!;
+
+      const pairKey = [from, to].sort().join("\u0000");
+      const parallelIndex = pairIndices.get(pairKey) ?? 0;
+      pairIndices.set(pairKey, parallelIndex + 1);
+      const parallelCount = undirectedTotals.get(pairKey) ?? 1;
+
+      const hub = hubFor(from, to);
+      const geom = routeEdge(fromRect, toRect, {
         parallelIndex,
         parallelCount,
+        ellipse,
+        hub,
       });
-      const isCurrent =
-        graph.current !== null &&
-        graph.current.from === item.edge.from &&
-        graph.current.to === item.edge.to &&
-        graph.current.kind === item.edge.kind;
 
-      return { edge: item.edge, geom, isCurrent };
-    });
+      const underlying: UnderlyingEdge[] = list.map((edge) => {
+        const isCurrent =
+          graph.current !== null &&
+          graph.current.from === edge.from &&
+          graph.current.to === edge.to &&
+          graph.current.kind === edge.kind;
+        const digits = String(edge.count).length;
+        const size = { width: Math.max(24, digits * 8 + 12), height: 20 };
+        return {
+          edge,
+          geom,
+          isCurrent,
+          labelRect: { x: 0, y: 0, ...size },
+        };
+      });
 
-    const anchors = routed.map((r) => r.geom.labelAnchor);
-    const sizes = routed.map((r) => {
-      const digits = String(r.edge.count).length;
-      return { width: Math.max(24, digits * 8 + 12), height: 20 };
-    });
+      const total = list.reduce((sum, edge) => sum + edge.count, 0);
+      const firstSeq = Math.min(...list.map((edge) => edge.firstSeq));
+      const lastSeq = Math.max(...list.map((edge) => edge.lastSeq));
+      const isCurrent = underlying.some((u) => u.isCurrent);
+      const digits = String(total).length;
+      const chipWidth = Math.max(28, digits * 8 + 20 + list.length * 8);
+
+      aggregated.push({
+        from,
+        to,
+        total,
+        kinds: list.map((edge) => edge.kind),
+        firstSeq,
+        lastSeq,
+        isCurrent,
+        geom,
+        labelRect: { x: 0, y: 0, width: chipWidth, height: 20 },
+        underlying,
+      });
+    }
+
     const obstacleRects = layout.nodes.map((n) => n.rect);
-    const labelRects = placeLabels(anchors, sizes, obstacleRects, {
-      width: layout.width,
-      height: layout.height,
-    });
+    const labelRects = placeLabels(
+      aggregated.map((edge) => edge.geom.labelAnchor),
+      aggregated.map((edge) => ({
+        width: edge.labelRect.width,
+        height: edge.labelRect.height,
+      })),
+      obstacleRects,
+      { width: layout.width, height: layout.height }
+    );
 
-    return routed.map((item, idx) => ({
-      ...item,
+    return aggregated.map((edge, idx) => ({
+      ...edge,
       labelRect: labelRects[idx],
+      underlying: edge.underlying.map((u) => ({
+        ...u,
+        labelRect: labelRects[idx],
+      })),
     }));
   }, [filtered.edges, nodeRects, layout, graph.current]);
 
+  const currentHop = graph.current;
+  const focusedNodeId =
+    hoveredSkeletonId !== null && hoveredSkeletonId !== undefined
+      ? hoveredSkeletonId
+      : null;
+
+  function isEdgeFocused(from: string, to: string): boolean {
+    if (focusedNodeId !== null) {
+      return from === focusedNodeId || to === focusedNodeId;
+    }
+    if (currentHop !== null) {
+      return from === currentHop.from && to === currentHop.to;
+    }
+    return true;
+  }
+
   const pulseGeom = useMemo(() => {
     if (!pulse) return null;
-    const match = renderedEdges.find(
-      (re) =>
-        re.edge.from === pulse.channel.from &&
-        re.edge.to === pulse.channel.to &&
-        re.edge.kind === pulse.channel.kind
-    );
-    if (match) return match.geom;
+    for (const re of renderedEdges) {
+      const match = re.underlying.find(
+        (u) =>
+          u.edge.from === pulse.channel.from &&
+          u.edge.to === pulse.channel.to &&
+          u.edge.kind === pulse.channel.kind
+      );
+      if (match) return match.geom;
+    }
     const fromRect = nodeRects.get(pulse.channel.from);
     const toRect = nodeRects.get(pulse.channel.to);
     if (!fromRect || !toRect) return null;
@@ -423,6 +530,20 @@ export function ChannelGraph({
 
           <button
             type="button"
+            data-testid="channel-toggle-show-all-counts"
+            aria-pressed={showAllCounts}
+            onClick={() => setShowAllCounts(!showAllCounts)}
+            className={`px-2.5 py-1 rounded-md text-xs font-semibold border cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] ${
+              showAllCounts
+                ? "bg-[var(--kiro-purple-soft)] border-[var(--kiro-purple)] text-bone"
+                : "bg-[var(--bg-recessed)] border-white/15 text-ash hover:text-bone"
+            }`}
+          >
+            Show all counts
+          </button>
+
+          <button
+            type="button"
             data-testid="channel-export-svg"
             onClick={handleExportSvg}
             className="crypt-btn-ghost crypt-btn-sm"
@@ -501,28 +622,38 @@ export function ChannelGraph({
             />
           )}
 
-          {/* Directed curved edges (drawn below labels and pill nodes) */}
-          {renderedEdges.map(({ edge, geom, isCurrent }) => {
-            const width = edgeStrokeWidth(edge.count, edge.kind);
-            const stroke = isCurrent ? "#f1ece2" : edgeColor(edge.kind);
-            const markerId = edgeMarkerUrl(edge.kind, isCurrent);
+          {/* Aggregated directed curves: one per (from, to) with per-kind markers */}
+          {renderedEdges.map((agg) => {
+            const focused = isEdgeFocused(agg.from, agg.to);
+            const opacity = focused ? 1 : 0.25;
+            const width = edgeStrokeWidth(agg.total);
+            const primaryKind = agg.underlying.find((u) => u.isCurrent)?.edge.kind ??
+              agg.underlying[0]?.edge.kind ??
+              "message";
+            const stroke = agg.isCurrent ? "#f1ece2" : edgeColor(primaryKind);
+            const markerId = edgeMarkerUrl(primaryKind, agg.isCurrent);
+            const titleText = `${agg.from} -> ${agg.to}: ${agg.underlying
+              .map(
+                (u) =>
+                  `${u.edge.kind} x${u.edge.count} (#${u.edge.firstSeq}..#${u.edge.lastSeq})`
+              )
+              .join(", ")}`;
 
             return (
               <g
-                key={`${edge.from}-${edge.to}-${edge.kind}`}
-                data-testid={`channel-edge-${edge.from}-${edge.to}-${edge.kind}`}
-                data-edge-kind={edge.kind}
-                data-edge-count={edge.count}
-                data-edge-width={width}
-                data-current-edge={isCurrent ? "true" : "false"}
+                key={`agg-${agg.from}-${agg.to}`}
+                data-testid={`channel-edge-agg-${agg.from}-${agg.to}`}
+                data-edge-total={agg.total}
+                data-edge-from={agg.from}
+                data-edge-to={agg.to}
+                data-focused={focused ? "true" : "false"}
+                opacity={opacity}
               >
-                <title>
-                  {`${edge.from} -> ${edge.to} (${edge.kind}, count ${edge.count}, #${edge.firstSeq}..#${edge.lastSeq})`}
-                </title>
+                <title>{titleText}</title>
 
-                {isCurrent && (
+                {agg.isCurrent && (
                   <path
-                    d={geom.d}
+                    d={agg.geom.d}
                     fill="none"
                     stroke="#060608"
                     strokeWidth={Math.max(width + 4, 6)}
@@ -531,28 +662,38 @@ export function ChannelGraph({
                 )}
 
                 <path
-                  d={geom.d}
+                  d={agg.geom.d}
                   fill="none"
                   stroke={stroke}
-                  strokeWidth={isCurrent ? Math.max(width + 1.5, 3.2) : width}
-                  strokeDasharray={edge.kind === "cc" ? "5 4" : undefined}
+                  strokeWidth={agg.isCurrent ? Math.max(width + 1.5, 3.2) : width}
                   strokeLinecap="round"
                   markerEnd={markerId}
                 />
 
-                {isCurrent && (
+                {agg.underlying.map((u) => (
+                  <g
+                    key={`under-${u.edge.from}-${u.edge.to}-${u.edge.kind}`}
+                    data-testid={`channel-edge-${u.edge.from}-${u.edge.to}-${u.edge.kind}`}
+                    data-edge-kind={u.edge.kind}
+                    data-edge-count={u.edge.count}
+                    data-edge-width={edgeStrokeWidth(u.edge.count, u.edge.kind)}
+                    data-current-edge={u.isCurrent ? "true" : "false"}
+                  />
+                ))}
+
+                {agg.isCurrent && (
                   <>
                     <circle
-                      cx={geom.start.x}
-                      cy={geom.start.y}
+                      cx={agg.geom.start.x}
+                      cy={agg.geom.start.y}
                       r={4}
                       fill="#060608"
                       stroke="#f1ece2"
                       strokeWidth={2}
                     />
                     <circle
-                      cx={geom.end.x}
-                      cy={geom.end.y}
+                      cx={agg.geom.end.x}
+                      cy={agg.geom.end.y}
                       r={4}
                       fill="#060608"
                       stroke="#f1ece2"
@@ -564,40 +705,75 @@ export function ChannelGraph({
             );
           })}
 
-          {/* Count labels (rendered above all edge paths so curves stay behind labels) */}
-          {renderedEdges.map(({ edge, isCurrent, labelRect }) => (
-            <g
-              key={`label-${edge.from}-${edge.to}-${edge.kind}`}
-              data-testid={`channel-edge-label-${edge.from}-${edge.to}-${edge.kind}`}
-              data-label-x={labelRect.x}
-              data-label-y={labelRect.y}
-              data-label-width={labelRect.width}
-              data-label-height={labelRect.height}
-              transform={`translate(${labelRect.x}, ${labelRect.y})`}
-            >
-              <rect
-                x={0}
-                y={0}
-                width={labelRect.width}
-                height={labelRect.height}
-                rx={6}
-                fill="var(--bg-slab)"
-                stroke={isCurrent ? "#f1ece2" : "rgba(241,236,226,0.28)"}
-                strokeWidth={1}
-              />
-              <text
-                x={labelRect.width / 2}
-                y={14}
-                textAnchor="middle"
-                fontSize={12}
-                fontWeight={700}
-                fontFamily="var(--font-mono-stack)"
-                fill="#f1ece2"
+          {/* Count chips (one per aggregated edge, drawn above the curves) */}
+          {renderedEdges.map((agg) => {
+            const focused = isEdgeFocused(agg.from, agg.to);
+            const showChip = focused && (showAllCounts || agg.total > 1);
+            const labelRect = agg.labelRect;
+            const dots = agg.kinds.slice(0, 4);
+            const extra = agg.kinds.length - dots.length;
+
+            return (
+              <g
+                key={`label-${agg.from}-${agg.to}`}
+                data-testid={`channel-edge-label-${agg.from}-${agg.to}`}
+                data-label-x={labelRect.x}
+                data-label-y={labelRect.y}
+                data-label-width={labelRect.width}
+                data-label-height={labelRect.height}
+                data-label-total={agg.total}
+                data-label-shown={showChip ? "true" : "false"}
+                transform={`translate(${labelRect.x}, ${labelRect.y})`}
+                opacity={showChip ? 1 : 0}
+                style={{ pointerEvents: "none" }}
+                aria-hidden={showChip ? undefined : "true"}
               >
-                {edge.count}
-              </text>
-            </g>
-          ))}
+                <rect
+                  x={0}
+                  y={0}
+                  width={labelRect.width}
+                  height={labelRect.height}
+                  rx={6}
+                  fill="var(--bg-slab)"
+                  stroke={agg.isCurrent ? "#f1ece2" : "rgba(241,236,226,0.28)"}
+                  strokeWidth={1}
+                />
+                <text
+                  x={10}
+                  y={14}
+                  textAnchor="start"
+                  fontSize={12}
+                  fontWeight={700}
+                  fontFamily="var(--font-mono-stack)"
+                  fill="#f1ece2"
+                >
+                  {agg.total}
+                </text>
+                {dots.map((kind, dotIdx) => (
+                  <circle
+                    key={`dot-${kind}-${dotIdx}`}
+                    cx={labelRect.width - 10 - (dots.length - 1 - dotIdx) * 8}
+                    cy={labelRect.height / 2}
+                    r={3}
+                    fill={edgeColor(kind)}
+                  />
+                ))}
+                {extra > 0 && (
+                  <text
+                    x={labelRect.width - 4}
+                    y={14}
+                    textAnchor="end"
+                    fontSize={9}
+                    fontWeight={700}
+                    fontFamily="var(--font-mono-stack)"
+                    fill="#aea89e"
+                  >
+                    {`+${extra}`}
+                  </text>
+                )}
+              </g>
+            );
+          })}
 
           {/* Pulse dot along current channel hop */}
           {pulsePoint && !reducedMotion && (
