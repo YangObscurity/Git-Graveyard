@@ -276,6 +276,52 @@ describe("property: replay-layout pure geometry invariants", () => {
     );
   });
 
+  it("routeEdge bends hub edges outside the node ellipse while leaving other edges unchanged", () => {
+    const ellipse = { cx: 300, cy: 240, rx: 150, ry: 120 };
+
+    // Necromancer (top hub) -> a worker on the right flank.
+    const necromancer: Rect = { x: 240, y: 80, width: 120, height: 40 };
+    const worker: Rect = { x: 430, y: 220, width: 120, height: 40 };
+    const plain = routeEdge(necromancer, worker, {
+      parallelIndex: 0,
+      parallelCount: 1,
+    });
+    const hubRoute = routeEdge(necromancer, worker, {
+      parallelIndex: 0,
+      parallelCount: 1,
+      ellipse,
+      hub: "from",
+    });
+
+    const outside = (p: Point2D): boolean =>
+      ((p.x - ellipse.cx) / ellipse.rx) ** 2 +
+        ((p.y - ellipse.cy) / ellipse.ry) ** 2 >
+      1;
+
+    assert.ok(
+      outside(hubRoute.ctrl),
+      `hub control point ${JSON.stringify(hubRoute.ctrl)} must lie outside the ellipse`
+    );
+    assert.ok(
+      !outside(plain.ctrl),
+      `non-hub control point ${JSON.stringify(plain.ctrl)} should stay inside the ellipse`
+    );
+
+    // Hub "to" (You at the bottom) also bends outward.
+    const owner: Rect = { x: 240, y: 360, width: 120, height: 40 };
+    const workerLeft: Rect = { x: 40, y: 220, width: 120, height: 40 };
+    const toHub = routeEdge(workerLeft, owner, {
+      parallelIndex: 0,
+      parallelCount: 1,
+      ellipse,
+      hub: "to",
+    });
+    assert.ok(
+      outside(toHub.ctrl),
+      `bottom-hub control point ${JSON.stringify(toHub.ctrl)} must lie outside the ellipse`
+    );
+  });
+
   it("placeLabels separates overlapping anchors and avoids node obstacles", () => {
     const obstacles: Rect[] = [
       { x: 240, y: 180, width: 140, height: 40 },
