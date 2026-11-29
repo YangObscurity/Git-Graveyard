@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { describe, it } from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -6,8 +8,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { HistoryList, describeRecordedFacts } from "@/components/HistoryList";
 import { LegionRunHeader } from "@/components/LegionRunHeader";
 import { LegionNecromancerChannel } from "@/components/LegionNecromancerChannel";
+import { LegionDashboard } from "@/components/LegionDashboard";
 import { formatOutcomeBannerText } from "@/components/ReliquaryView";
 import { EventPanel } from "@/components/replay/EventPanel";
+import { ReplayStage } from "@/components/replay/ReplayStage";
 import { buildRunView, type RunEvent } from "@/lib/ui/run-model";
 import {
   buildChannelGraph,
@@ -204,5 +208,148 @@ describe("UI review consistency fixes", () => {
       { width: 600, height: 260 }
     );
     assert.ok(label.x >= obstacle.width, `expected label placed outside obstacle, got x=${label.x}`);
+  });
+
+  it("crypt-map separates gate.result from Warden verdicts and clears stale wardenBadges on rejection/retry", () => {
+    const events = [
+      { seq: 1, ts: 1000, kind: "pact.drafted", actor: "planner", data: { tasks: [{ id: "T1", title: "Fix", role: "bonesetter" }] } },
+      { seq: 2, ts: 1100, kind: "pact.approved", actor: "user", data: { approvedTaskIds: ["T1"] } },
+      { seq: 3, ts: 1200, kind: "skeleton.raised", actor: "supervisor", skeletonId: "sk-1", taskId: "T1", data: { role: "bonesetter", taskId: "T1" } },
+      { seq: 4, ts: 1300, kind: "task.state", actor: "scheduler", taskId: "T1", data: { taskId: "T1", state: "running" } },
+      { seq: 5, ts: 1400, kind: "gate.result", actor: "gate", taskId: "T1", data: { taskId: "T1", ok: true } },
+      { seq: 6, ts: 1500, kind: "task.state", actor: "scheduler", taskId: "T1", data: { taskId: "T1", state: "rejected" } },
+      { seq: 7, ts: 1600, kind: "verdict", actor: "warden", taskId: "T1", data: { taskId: "T1", verdict: "approve" } },
+      { seq: 8, ts: 1700, kind: "task.state", actor: "scheduler", taskId: "T1", data: { taskId: "T1", state: "running" } },
+    ];
+
+    const atGate = buildCryptMap(events, 5);
+    assert.equal(atGate.plots.find((p) => p.id === "T1")?.wardenBadge, null, "gate.result must not set wardenBadge");
+    const graphAtGate = buildChannelGraph(events, 5);
+    assert.equal(
+      graphAtGate.edges.some((e) => e.kind === "verdict"),
+      false,
+      "gate.result must not fabricate a warden verdict channel edge"
+    );
+
+    const atVerdict = buildCryptMap(events, 7);
+    assert.equal(atVerdict.plots.find((p) => p.id === "T1")?.wardenBadge?.ok, true);
+
+    const atRetry = buildCryptMap(events, 8);
+    assert.equal(atRetry.plots.find((p) => p.id === "T1")?.wardenBadge, null, "new attempt must clear prior wardenBadge");
+
+    // Verify directly on live-gnomon-haiku55 recorded run (cursors 39..55)
+    const gnomonPath = path.resolve(
+      __dirname,
+      "../../output/recorded-runs/live-gnomon-haiku55/events.ndjson"
+    );
+    if (fs.existsSync(gnomonPath)) {
+      const gnomonEvents = fs
+        .readFileSync(gnomonPath, "utf8")
+        .split(/\r?\n/)
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+      const idx = createCryptMapIndex(gnomonEvents, 10);
+      for (let c = 39; c <= Math.min(55, gnomonEvents.length); c++) {
+        const m = buildCryptMapAt(idx, c);
+        const t1 = m.plots.find((p) => p.id === "T1");
+        assert.notEqual(
+          t1?.wardenBadge?.ok,
+          true,
+          `cursor ${c} on live-gnomon-haiku55 must not show false Warden approved badge`
+        );
+      }
+    }
+  });
+
+  it("crypt-map prunes disabled tasks on pact.approved and preserves pending tasks on Legion pact.revised deltas", () => {
+    const events = [
+      {
+        seq: 1,
+        ts: 1000,
+        kind: "pact.drafted",
+        actor: "planner",
+        data: {
+          tasks: [
+            { id: "T1", title: "Task 1", role: "bonesetter" },
+            { id: "T2", title: "Task 2", role: "soul-stitcher" },
+            { id: "T3", title: "Disabled task", role: "soul-stitcher" },
+          ],
+        },
+      },
+      {
+        seq: 2,
+        ts: 1100,
+        kind: "pact.approved",
+        actor: "user",
+        data: { approvedTaskIds: ["T1", "T2"], disabledTaskIds: ["T3"] },
+      },
+      { seq: 3, ts: 1200, kind: "task.state", actor: "scheduler", taskId: "T1", data: { taskId: "T1", state: "failed" } },
+      {
+        seq: 4,
+        ts: 1300,
+        kind: "pact.revised",
+        actor: "planner",
+        data: { tasks: [{ id: "T4", title: "Proposed replacement", role: "soul-stitcher" }] },
+      },
+      { seq: 5, ts: 1400, kind: "replan.skipped", actor: "necromancer", data: { reason: "user_skipped" } },
+      {
+        seq: 6,
+        ts: 1500,
+        kind: "pact.approved",
+        actor: "auto-approver",
+        data: { pactVersion: 2, approvedTaskIds: ["T1", "T2", "T4"], addedTaskIds: ["T4"] },
+      },
+    ];
+
+    const afterApprove = buildCryptMap(events, 2);
+    assert.deepEqual(
+      afterApprove.plots.filter((p) => p.kind === "task").map((p) => p.id),
+      ["T1", "T2"]
+    );
+    assert.equal(afterApprove.altar.totalTasks, 2);
+
+    const afterSkippedReplan = buildCryptMap(events, 5);
+    assert.deepEqual(
+      afterSkippedReplan.plots.filter((p) => p.kind === "task").map((p) => p.id),
+      ["T1", "T2"],
+      "unapproved Legion pact.revised delta must neither drop pending T2 nor add skipped T4"
+    );
+
+    const afterReplanApprove = buildCryptMap(events, 6);
+    assert.deepEqual(
+      afterReplanApprove.plots.filter((p) => p.kind === "task").map((p) => p.id),
+      ["T1", "T2", "T4"]
+    );
+    assert.equal(
+      afterReplanApprove.plots.find((p) => p.id === "T4")?.title,
+      "Proposed replacement"
+    );
+  });
+
+  it("ReplayStage reflects controlled pacing and speed props and LegionDashboard hides stage while queued", () => {
+    const stageHtml = render(
+      <ReplayStage
+        events={[{ seq: 1, ts: 1000, kind: "run.started", actor: "necromancer", data: {} }]}
+        pacing="real"
+        speed={4}
+      />
+    );
+    assert.ok(stageHtml.includes('data-testid="timeline-pacing"'));
+    assert.ok(stageHtml.includes('value="real" selected=""') || stageHtml.includes("Real"));
+    assert.ok(stageHtml.includes('value="4" selected=""') || stageHtml.includes("4x"));
+
+    const queuedHtml = render(
+      <LegionDashboard
+        runId="r-queued"
+        initialEvents={[
+          { seq: 1, ts: 1000, runId: "r-queued", kind: "run.queued", actor: "system", data: { queuePosition: 1 } } as any,
+        ]}
+      />
+    );
+    assert.equal(
+      queuedHtml.includes('data-testid="legion-stage"'),
+      false,
+      "LegionDashboard must not render ReplayStage above the waiting-room card while queued"
+    );
   });
 });

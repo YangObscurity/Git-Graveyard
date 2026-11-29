@@ -17,6 +17,7 @@ import { redactText } from "../security/redactor";
 import {
   inspectRepositoryManifests,
   isPytestCollectExitCode5,
+  isPythonRequirementsFilename,
 } from "../exhume/script-detector";
 import type { FileEntry } from "../exhume/types";
 import { neutralizeUntrustedContent } from "../security/untrusted-content";
@@ -24,7 +25,7 @@ import { redactEvent } from "../security/redactor";
 import type { EventEnvelope, EventInput, EventStore } from "../events/event-store";
 import { getDefaultEventStore } from "../events/event-store";
 import { GitService, TaskWorktreeResult } from "../git/git-service";
-import type { PactRole } from "../pact/pact-parser";
+import { isCommandBlocked, type PactRole } from "../pact/pact-parser";
 import type { RuntimeHost } from "../runtime/runtime-host";
 import type { HeadlessAskRequest } from "../acp/stream-parser";
 import { buildAskAutoDeniedEventData } from "../acp/headless-fallback";
@@ -287,8 +288,10 @@ export class TaskDispatcher {
   readonly maxSteps?: number;
   readonly stallThreshold: number;
   readonly options: TaskDispatcherOptions;
-  /** True once an audited candidate's repository tests passed in the auditbox. */
+  /** True once a merged candidate's repository tests passed in the auditbox. */
   private testsPassedSinceBaseline = false;
+  /** Candidate SHAs whose raw repository tests passed during Warden audit. */
+  private readonly candidateRawTestsPassed = new Set<string>();
   /**
    * Why the Warden last rejected each task, with the tail of the failing
    * command's output, so the next attempt fixes the real failure instead of
@@ -2063,11 +2066,16 @@ export class TaskDispatcher {
         }
       };
 
+      let lastAuditedCandidateSha: string | undefined;
+
       const wrappedWardenReviewer = async (
         run: any,
         candidate: any,
         acceptanceCommand: string
       ): Promise<WardenVerdictRecord> => {
+        if (typeof candidate?.candidateSha === "string" && candidate.candidateSha) {
+          lastAuditedCandidateSha = candidate.candidateSha;
+        }
         // A cancellation or a graceful stop must fail closed before the reviewer runs.
         assertWardenReviewable("before");
         const wardenSkeletonId = `warden-${cleanTaskId}-${Date.now()}`;
@@ -2214,6 +2222,12 @@ export class TaskDispatcher {
       }
 
       if (submitResult.merged) {
+        if (lastAuditedCandidateSha && this.candidateRawTestsPassed.has(lastAuditedCandidateSha)) {
+          this.testsPassedSinceBaseline = true;
+        }
+        if (lastAuditedCandidateSha) {
+          this.candidateRawTestsPassed.delete(lastAuditedCandidateSha);
+        }
         this.tasksMerged++;
         await this.cleanupWorktree(worktreeRes.worktreeDir, task.id);
 
@@ -2495,10 +2509,14 @@ export class TaskDispatcher {
             };
 
         const trimmedAccept = (acceptanceCommand ?? "").trim();
+        const blockedAccept =
+          trimmedAccept.length > 0 ? isCommandBlocked(trimmedAccept) : { blocked: false };
         const parsedAccept =
-          trimmedAccept && /[;&|<>`]|\|\||&&|\$\(/.test(trimmedAccept)
+          trimmedAccept && !blockedAccept.blocked && /[;&|<>`]|\|\||&&|\$\(/.test(trimmedAccept)
             ? ["sh", "-c", trimmedAccept]
-            : this.splitCommandArgv(acceptanceCommand);
+            : !blockedAccept.blocked
+            ? this.splitCommandArgv(acceptanceCommand)
+            : [];
         const acceptCheck: ReviewCheckResult = !installCheck.ok
           ? {
               ok: false,
@@ -2507,6 +2525,14 @@ export class TaskDispatcher {
                 : {}),
               ref: installCheck.ref,
               reason: "Skipped acceptance after install failure",
+            }
+          : blockedAccept.blocked
+          ? {
+              ok: false,
+              ref: "cmd:blocked-accept",
+              reason: `Acceptance command blocked by CommandPolicy: ${
+                blockedAccept.reason ?? trimmedAccept
+              }`,
             }
           : parsedAccept.length > 0
           ? await runAuditCmd(parsedAccept, "accept")
@@ -2534,11 +2560,13 @@ export class TaskDispatcher {
           : { ok: true, exitCode: 0, ref: "cmd:no-test-script", reason: undefined };
 
         // Not worse than before: a repository whose own tests never passed (at
-        // the baseline, nor for any audited candidate since) cannot be asked to
+        // the baseline, nor for any merged candidate since) cannot be asked to
         // pass them in one intermediate task. Install failures still reject.
+        // Record per-candidate test success here; only latch testsPassedSinceBaseline
+        // once this candidate is actually merged into integrationHead.
         const ranTests = installCheck.ok && hasManifest && hasTests && testCmd.length > 0;
         if (ranTests && rawTestsCheck.ok && rawTestsCheck.reason !== "no tests found") {
-          this.testsPassedSinceBaseline = true;
+          this.candidateRawTestsPassed.add(candidate.candidateSha);
         }
         const testsCheck: ReviewCheckResult =
           ranTests &&
@@ -2903,7 +2931,6 @@ export class TaskDispatcher {
           walk(full, rel);
         } else if (entry.isFile()) {
           const base = entry.name;
-          const lower = base.toLowerCase();
           const shouldRead =
             base === "package.json" ||
             base === "pyproject.toml" ||
@@ -2911,7 +2938,7 @@ export class TaskDispatcher {
             base === "setup.cfg" ||
             base === "tox.ini" ||
             base === "Pipfile" ||
-            (lower.startsWith("requirements") && lower.endsWith(".txt"));
+            isPythonRequirementsFilename(base);
           let content: string | undefined;
           if (shouldRead) {
             try {

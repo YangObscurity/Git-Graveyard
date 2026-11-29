@@ -89,28 +89,27 @@ function parseCliArgs(argv: string[]): CliArgs {
 
 /**
  * Run-scoped approvals (Requirement 20.9) the Owner grants in advance for an
- * unattended recording, so routine read-only and build/test commands do not
- * wait for an answer nobody is there to give. Hard blocks, the egress
- * allowlist and box isolation are unchanged. Commands that would edit files
- * outside the write tool (python -c, sed, tee, echo >) are deliberately absent.
+ * unattended recording, so routine package/build/test commands do not wait for
+ * an answer nobody is there to give. Hard blocks, the egress allowlist and box
+ * isolation are unchanged. Commands that read arbitrary files outside the
+ * `read` tool or execute arbitrary inline code (`cat`, `node -e`, `npx`,
+ * `python -c`, `sed`, `tee`, `echo >`) are deliberately absent.
  */
 export const UNATTENDED_PRESET_APPROVALS: ReadonlyArray<{ pattern: string; description: string }> = [
-  { pattern: "ls *", description: "list files (read-only)" },
-  { pattern: "cat *", description: "read a file (read-only)" },
-  { pattern: "head *", description: "read a file (read-only)" },
-  { pattern: "tail *", description: "read a file (read-only)" },
-  { pattern: "wc *", description: "count lines (read-only)" },
-  { pattern: "grep *", description: "search files (read-only)" },
   { pattern: "pip install", description: "install Python packages from PyPI" },
   { pattern: "pip3 install", description: "install Python packages from PyPI" },
   { pattern: "python -m pip", description: "install Python packages from PyPI" },
   { pattern: "python3 -m pip", description: "install Python packages from PyPI" },
   { pattern: "python setup.py", description: "build or test a Python package" },
   { pattern: "python3 setup.py", description: "build or test a Python package" },
+  { pattern: "python -m unittest", description: "run Python unittest suite" },
+  { pattern: "python3 -m unittest", description: "run Python unittest suite" },
+  { pattern: "python -m pytest", description: "run Python pytest suite" },
+  { pattern: "python3 -m pytest", description: "run Python pytest suite" },
   { pattern: "npm install", description: "install npm packages" },
+  { pattern: "npm ci", description: "clean-install npm packages" },
   { pattern: "npm run", description: "run a package.json script" },
-  { pattern: "npx *", description: "run a package binary from the registry" },
-  { pattern: "node *", description: "run a repository script with Node" },
+  { pattern: "npm test", description: "run the repository npm test script" },
 ];
 
 function resolvePinnedBoxImage(explicit?: string): string {

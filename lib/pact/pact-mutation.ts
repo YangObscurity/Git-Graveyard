@@ -169,6 +169,7 @@ export function extractPactState(
     kinds: [
       "pact.drafted",
       "pact.edited",
+      "pact.revised",
       "pact.revision",
       "pact.approved",
     ],
@@ -195,7 +196,11 @@ export function extractPactState(
   for (const ev of events) {
     const d = (ev.data ?? {}) as Record<string, unknown>;
 
-    if (ev.kind === "pact.drafted" || ev.kind === "pact.edited") {
+    if (
+      ev.kind === "pact.drafted" ||
+      ev.kind === "pact.edited" ||
+      (ev.kind === "pact.revised" && !isApproved)
+    ) {
       const v =
         typeof d.pactVersion === "number"
           ? d.pactVersion

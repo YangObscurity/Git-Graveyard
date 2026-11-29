@@ -4,6 +4,11 @@ import React, { useEffect, useState, useMemo, useCallback } from "react";
 import Link from "next/link";
 import type { EventEnvelope } from "@/lib/events/types";
 import { ReplayStage } from "@/components/replay/ReplayStage";
+import {
+  nextDelayMs,
+  type ReplayPacing,
+  type ReplaySpeed,
+} from "@/lib/ui/replay-clock";
 import { summarizeEvent } from "@/lib/ui/event-summary";
 import { routes } from "@/lib/ui/run-routes";
 import { StateGlyph } from "@/components/ui/StateGlyph";
@@ -197,6 +202,7 @@ export function ReplayPlayer({
   });
   const [isPlaying, setIsPlaying] = useState<boolean>(autoPlay);
   const [playbackSpeed, setPlaybackSpeed] = useState<number>(1);
+  const [pacing, setPacing] = useState<ReplayPacing>("even");
   const [elapsedReplayMs, setElapsedReplayMs] = useState<number>(0);
   const [shortcutsDisabled, setShortcutsDisabled] = useState<boolean>(false);
   const [reducedMotion, setReducedMotion] = useState<boolean>(false);
@@ -311,28 +317,6 @@ export function ReplayPlayer({
     );
   }, [events]);
 
-  // Autoplay ticker
-  useEffect(() => {
-    if (!isPlaying) {
-      return;
-    }
-    const intervalMs = Math.max(100, Math.floor(1000 / playbackSpeed));
-    const timer = setInterval(() => {
-      setPlaybackIndex((prev) => {
-        if (prev >= timeline.length) {
-          setIsPlaying(false);
-          return prev;
-        }
-        return prev + 1;
-      });
-      setElapsedReplayMs((prev) => prev + intervalMs * playbackSpeed);
-    }, intervalMs);
-
-    return () => {
-      clearInterval(timer);
-    };
-  }, [isPlaying, playbackSpeed, timeline.length]);
-
   // Visible items based on playback index
   const visibleItems = useMemo(() => {
     const count = Math.min(playbackIndex, timeline.length);
@@ -351,6 +335,43 @@ export function ReplayPlayer({
     () => visibleItems.filter((item) => item.type === "event").length,
     [visibleItems]
   );
+
+  // Autoplay ticker driven by shared replay-clock pacing & speed
+  useEffect(() => {
+    if (!isPlaying) {
+      return;
+    }
+    if (playbackIndex >= timeline.length) {
+      setIsPlaying(false);
+      return;
+    }
+    const nextItem = timeline[playbackIndex];
+    const delayMs =
+      nextItem?.type === "event"
+        ? Math.max(
+            16,
+            nextDelayMs(stageEvents, stageCursor, {
+              pacing,
+              speed: playbackSpeed,
+            })
+          )
+        : Math.max(100, Math.floor(1000 / Math.max(1, playbackSpeed)));
+
+    const timer = setTimeout(() => {
+      setPlaybackIndex((prev) => {
+        if (prev >= timeline.length) {
+          setIsPlaying(false);
+          return prev;
+        }
+        return prev + 1;
+      });
+      setElapsedReplayMs((prev) => prev + delayMs * playbackSpeed);
+    }, delayMs);
+
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [isPlaying, playbackIndex, timeline, stageEvents, stageCursor, pacing, playbackSpeed]);
   const handleStageCursorChange = useCallback(
     (nextCursor: number) => {
       const target = Math.max(0, Math.min(stageEvents.length, Math.floor(nextCursor)));
@@ -853,6 +874,12 @@ export function ReplayPlayer({
             onCursorChange={handleStageCursorChange}
             playing={isPlaying}
             onPlayingChange={setIsPlaying}
+            pacing={pacing}
+            onPacingChange={setPacing}
+            speed={
+              (playbackSpeed >= 4 ? 4 : playbackSpeed === 2 ? 2 : 1) as ReplaySpeed
+            }
+            onSpeedChange={(nextSpeed) => setPlaybackSpeed(nextSpeed)}
             introTrigger={introTrigger}
           />
         </section>

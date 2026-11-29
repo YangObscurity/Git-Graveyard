@@ -41,6 +41,14 @@ export interface ReplayStageProps {
    */
   playing?: boolean;
   onPlayingChange?: (nextPlaying: boolean) => void;
+  /**
+   * Optional controlled pacing and speed so Timeline controls stay wired to
+   * parent playback timers (e.g., ReplayPlayer).
+   */
+  pacing?: ReplayPacing;
+  onPacingChange?: (nextPacing: ReplayPacing) => void;
+  speed?: ReplaySpeed;
+  onSpeedChange?: (nextSpeed: ReplaySpeed) => void;
 }
 
 const INTRO_DURATION_MS = 10_000;
@@ -62,6 +70,10 @@ export function ReplayStage({
   onCursorChange,
   playing: controlledPlaying,
   onPlayingChange,
+  pacing: controlledPacing,
+  onPacingChange,
+  speed: controlledSpeed,
+  onSpeedChange,
 }: ReplayStageProps) {
   const total = events.length;
   const resolvedInitialCursor =
@@ -118,8 +130,43 @@ export function ReplayStage({
     },
     []
   );
-  const [pacing, setPacing] = useState<ReplayPacing>("even");
-  const [speed, setSpeed] = useState<ReplaySpeed>(autoplayIntro ? 2 : 1);
+  const [internalPacing, setInternalPacing] = useState<ReplayPacing>("even");
+  const isPacingControlled = controlledPacing !== undefined;
+  const pacing: ReplayPacing = isPacingControlled
+    ? (controlledPacing as ReplayPacing)
+    : internalPacing;
+  const onPacingChangeRef = useRef(onPacingChange);
+  onPacingChangeRef.current = onPacingChange;
+  const setPacing = useCallback((next: ReplayPacing) => {
+    setInternalPacing(next);
+    onPacingChangeRef.current?.(next);
+  }, []);
+
+  const [internalSpeed, setInternalSpeed] = useState<ReplaySpeed>(
+    autoplayIntro ? 2 : 1
+  );
+  const isSpeedControlled = controlledSpeed !== undefined;
+  const speed: ReplaySpeed = isSpeedControlled
+    ? (controlledSpeed as ReplaySpeed)
+    : internalSpeed;
+  const speedRef = useRef<ReplaySpeed>(speed);
+  speedRef.current = speed;
+  const preIntroSpeedRef = useRef<ReplaySpeed | null>(null);
+  const onSpeedChangeRef = useRef(onSpeedChange);
+  onSpeedChangeRef.current = onSpeedChange;
+  const setSpeed = useCallback((next: ReplaySpeed) => {
+    speedRef.current = next;
+    setInternalSpeed(next);
+    onSpeedChangeRef.current?.(next);
+  }, []);
+
+  const restorePreIntroSpeed = useCallback(() => {
+    if (preIntroSpeedRef.current !== null) {
+      const saved = preIntroSpeedRef.current;
+      preIntroSpeedRef.current = null;
+      setSpeed(saved);
+    }
+  }, [setSpeed]);
   const [isFollowingLive, setIsFollowingLive] = useState<boolean>(
     Boolean(live && !autoplayIntro && initialCursor === undefined)
   );
@@ -220,28 +267,33 @@ export function ReplayStage({
     consumedIntroTriggerRef.current = introTrigger;
     setIsFollowingLive(false);
     setCursor(0);
+    if (preIntroSpeedRef.current === null) {
+      preIntroSpeedRef.current = speedRef.current;
+    }
     setSpeed(2);
     setIntroActive(true);
     setInternalPlaying(true);
     onPlayingChangeRef.current?.(false);
-  }, [introTrigger, total, setCursor]);
+  }, [introTrigger, total, setCursor, setSpeed]);
 
   const stopIntro = useCallback(() => {
     setIntroActive((wasIntro) => {
       if (wasIntro) {
         setInternalPlaying(false);
+        restorePreIntroSpeed();
       }
       return false;
     });
-  }, []);
+  }, [restorePreIntroSpeed]);
 
   // Cancel intro automatically if parent starts playback so two timers never race
   useEffect(() => {
     if (controlledPlaying === true && introActive) {
       setIntroActive(false);
       setInternalPlaying(false);
+      restorePreIntroSpeed();
     }
-  }, [controlledPlaying, introActive]);
+  }, [controlledPlaying, introActive, restorePreIntroSpeed]);
 
   // Intro 10-second timer + cancel on any pointer / key / wheel input
   useEffect(() => {
@@ -250,6 +302,7 @@ export function ReplayStage({
     const timer = setTimeout(() => {
       setIntroActive(false);
       setInternalPlaying(false);
+      restorePreIntroSpeed();
     }, INTRO_DURATION_MS);
 
     let armed = false;
@@ -261,6 +314,7 @@ export function ReplayStage({
       if (!armed) return;
       setIntroActive(false);
       setInternalPlaying(false);
+      restorePreIntroSpeed();
     };
 
     window.addEventListener("pointerdown", onInput, { capture: true });
@@ -274,7 +328,7 @@ export function ReplayStage({
       window.removeEventListener("keydown", onInput, { capture: true });
       window.removeEventListener("wheel", onInput, { capture: true });
     };
-  }, [introActive]);
+  }, [introActive, restorePreIntroSpeed]);
 
   // Playback timer driven by replay-clock nextDelayMs.
   // When parent owns playback (isPlayingControlled && !introActive), parent drives the cursor.
@@ -283,7 +337,10 @@ export function ReplayStage({
     if (!stageDrivesTimer) return;
     if (cursor >= total) {
       setInternalPlaying(false);
-      setIntroActive(false);
+      if (introActive) {
+        setIntroActive(false);
+        restorePreIntroSpeed();
+      }
       if (!isPlayingControlled) {
         onPlayingChangeRef.current?.(false);
       }
@@ -299,7 +356,18 @@ export function ReplayStage({
     }, delay);
 
     return () => clearTimeout(timer);
-  }, [stageDrivesTimer, isPlayingControlled, cursor, total, events, pacing, speed, setCursor]);
+  }, [
+    stageDrivesTimer,
+    introActive,
+    isPlayingControlled,
+    cursor,
+    total,
+    events,
+    pacing,
+    speed,
+    setCursor,
+    restorePreIntroSpeed,
+  ]);
 
   // Step pulse + brief working target + merge draw/bump (skipped under reducedMotion)
   useEffect(() => {

@@ -175,7 +175,7 @@ Live resurrections need a host with Docker and `kiro-cli` signed in (`kiro-cli l
 ## ✦ Known limits
 
 - The live crew is tuned for **Node** and **Python** repositories; other ecosystems are diagnosed but not repaired.
-- A run re-plans at most once by default; a repository that needs deeper surgery ends `partial`, and says why.
+- Web live runs re-plan at most twice by default (`GG_MAX_REPLANS=2`, configurable `0..3`; CLI runs default to once); a repository that needs deeper surgery ends `partial`, and says why.
 - The demo video is still being recorded.
 
 ---

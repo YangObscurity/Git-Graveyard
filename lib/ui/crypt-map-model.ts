@@ -214,6 +214,7 @@ interface CryptFoldState {
   runView: RunView;
   appliedCount: number;
   lastEventSeq: number | null;
+  pactApprovedOnce: boolean;
   taskOrder: string[];
   taskMeta: Map<string, PactTaskMeta>;
   taskStateAtSeq: Map<string, { state: string; seq: number }>;
@@ -358,6 +359,7 @@ function createInitialCryptFoldState(): CryptFoldState {
     runView: createRunView(),
     appliedCount: 0,
     lastEventSeq: null,
+    pactApprovedOnce: false,
     taskOrder: [],
     taskMeta: new Map(),
     taskStateAtSeq: new Map(),
@@ -413,6 +415,7 @@ function cloneCryptFoldState(state: CryptFoldState): CryptFoldState {
     runView: cloneRunView(state.runView),
     appliedCount: state.appliedCount,
     lastEventSeq: state.lastEventSeq,
+    pactApprovedOnce: state.pactApprovedOnce,
     taskOrder: [...state.taskOrder],
     taskMeta,
     taskStateAtSeq,
@@ -453,9 +456,14 @@ function ensureTask(
   role: MascotRole | null = null
 ): void {
   if (!state.taskMeta.has(taskId)) {
-    state.taskOrder.push(taskId);
+    if (!state.taskOrder.includes(taskId)) {
+      state.taskOrder.push(taskId);
+    }
     state.taskMeta.set(taskId, { taskId, title, role });
     return;
+  }
+  if (!state.taskOrder.includes(taskId)) {
+    state.taskOrder.push(taskId);
   }
   const existing = state.taskMeta.get(taskId)!;
   if (title !== null && existing.title === null) existing.title = title;
@@ -729,7 +737,9 @@ function stepCryptFold(state: CryptFoldState, rawEvent: unknown): void {
 
   // Track Pact tasks and their order.
   if (
-    (kind === "pact.drafted" || kind === "pact.edited" || kind === "pact.revised") &&
+    (kind === "pact.drafted" ||
+      kind === "pact.edited" ||
+      (kind === "pact.revised" && !state.pactApprovedOnce)) &&
     Array.isArray(data.tasks)
   ) {
     const newOrder: string[] = [];
@@ -755,8 +765,61 @@ function stepCryptFold(state: CryptFoldState, rawEvent: unknown): void {
     if (newOrder.length > 0) {
       state.taskOrder = newOrder;
     }
-  } else if (kind === "pact.approved" && Array.isArray(data.approvedTaskIds)) {
-    for (const rawId of data.approvedTaskIds) {
+  } else if (kind === "pact.revised" && state.pactApprovedOnce && Array.isArray(data.tasks)) {
+    // Legion re-plan `pact.revised` carries proposed delta tasks before approval;
+    // cache their titles/roles without dropping pending tasks or adding unapproved
+    // proposals to `taskOrder` until accepted (`pact.approved` / `replan.applied` / `task.state`).
+    for (const rawTask of data.tasks) {
+      const rec = asRecord(rawTask);
+      const tId = str(rec.id) ?? str(rec.taskId);
+      if (!tId) continue;
+      const title = str(rec.title) ?? str(rec.description) ?? null;
+      const role = normalizeMascotRole(rec.role);
+      const existing = state.taskMeta.get(tId);
+      state.taskMeta.set(tId, {
+        taskId: tId,
+        title: title ?? existing?.title ?? null,
+        role: role ?? existing?.role ?? null,
+      });
+    }
+  } else if (kind === "pact.approved") {
+    const approvedIds: string[] = [];
+    if (Array.isArray(data.approvedTaskIds)) {
+      for (const rawId of data.approvedTaskIds) {
+        const tId = str(rawId);
+        if (tId) approvedIds.push(tId);
+      }
+    }
+    const addedIds: string[] = [];
+    if (Array.isArray(data.addedTaskIds)) {
+      for (const rawId of data.addedTaskIds) {
+        const tId = str(rawId);
+        if (tId) addedIds.push(tId);
+      }
+    }
+    if (!state.pactApprovedOnce) {
+      state.pactApprovedOnce = true;
+      for (const tId of approvedIds) {
+        ensureTask(state, tId);
+      }
+      if (approvedIds.length > 0) {
+        const approvedSet = new Set(approvedIds);
+        state.taskOrder = state.taskOrder.filter(
+          (id) => approvedSet.has(id) || state.taskStateAtSeq.has(id)
+        );
+      }
+    } else {
+      for (const tId of [...addedIds, ...approvedIds]) {
+        ensureTask(state, tId);
+      }
+    }
+  } else if (kind === "replan.applied") {
+    const appliedIds = Array.isArray(data.addedTaskIds)
+      ? data.addedTaskIds
+      : Array.isArray(data.approvedTaskIds)
+      ? data.approvedTaskIds
+      : [];
+    for (const rawId of appliedIds) {
       const tId = str(rawId);
       if (tId) ensureTask(state, tId);
     }
@@ -830,6 +893,9 @@ function stepCryptFold(state: CryptFoldState, rawEvent: unknown): void {
       state.taskStateAtSeq.set(explicitTaskId, { state: nextState, seq: event.seq });
 
       if (nextState === "rejected" || nextState === "failed") {
+        if (state.wardenBadges.get(explicitTaskId)?.ok === true) {
+          state.wardenBadges.delete(explicitTaskId);
+        }
         state.persistentPlotEdges.set(explicitTaskId, {
           kind: "rejected",
           from: explicitTaskId,
@@ -837,6 +903,7 @@ function stepCryptFold(state: CryptFoldState, rawEvent: unknown): void {
           seq: event.seq,
         });
       } else if (nextState === "ready" || nextState === "running") {
+        state.wardenBadges.delete(explicitTaskId);
         const prev = state.persistentPlotEdges.get(explicitTaskId);
         if (prev?.kind === "rejected") {
           state.persistentPlotEdges.delete(explicitTaskId);
@@ -925,7 +992,12 @@ function stepCryptFold(state: CryptFoldState, rawEvent: unknown): void {
       break;
     }
 
-    case "gate.result":
+    case "gate.result": {
+      // Deterministic Grimoire AST syntax gate (Requirement 9.13): do not
+      // impersonate Warden presence, Warden verdict edges, or Warden seal badges.
+      break;
+    }
+
     case "verdict": {
       markWardenPresent(state);
       const targetTaskId = explicitTaskId ?? str(data.target);

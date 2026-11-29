@@ -14,6 +14,8 @@ import {
   parsePact,
   parsePactOrThrow,
   ALLOWED_ROLES,
+  ALLOWED_RULES,
+  isCommandBlocked,
   isPathOutsideRepo,
   type PactTask,
   type PactRole,
@@ -437,9 +439,37 @@ export class Scheduler {
       }
 
       const files = raw.files ?? raw.filesInScope ?? [];
+      if (files.length === 0) {
+        reject(`Task ${id} must list at least one file in scope`);
+        continue;
+      }
       const outside = files.find((filePath) => isPathOutsideRepo(filePath));
       if (outside) {
         reject(`Task ${id} lists file outside the repository: '${outside}'`);
+        continue;
+      }
+
+      const rawRules = raw.rules ?? raw.ruleIds ?? [];
+      const badRule = rawRules.find(
+        (r) => !(ALLOWED_RULES as readonly string[]).includes(String(r).trim())
+      );
+      if (badRule !== undefined) {
+        reject(`Task ${id} cites invalid rule '${String(badRule)}' (expected M1..M6)`);
+        continue;
+      }
+
+      const acceptCmd = String(raw.acceptanceCommand ?? raw.accept ?? "").trim();
+      if (!acceptCmd) {
+        reject(`Task ${id} acceptance command is empty`);
+        continue;
+      }
+      const blockedCheck = isCommandBlocked(acceptCmd);
+      if (blockedCheck.blocked) {
+        reject(
+          `Task ${id} acceptance command is blocked under CommandPolicy: '${acceptCmd}'${
+            blockedCheck.reason ? ` (${blockedCheck.reason})` : ""
+          }`
+        );
         continue;
       }
 
@@ -612,7 +642,9 @@ export class Scheduler {
     const isTaskSupersededByMerged = (candidate: ScheduledTask): boolean => {
       if (candidate.state === "skipped") return true;
       if (
-        (candidate.state === "failed" || candidate.state === "blocked") &&
+        (candidate.state === "failed" ||
+          candidate.state === "blocked" ||
+          candidate.state === "rejected") &&
         mergedSupersedesSet.has(candidate.id)
       ) {
         return true;
@@ -628,7 +660,12 @@ export class Scheduler {
 
     for (const id of ids) {
       const target = this._taskMap.get(id);
-      if (!target || (target.state !== "failed" && target.state !== "blocked")) {
+      if (
+        !target ||
+        (target.state !== "failed" &&
+          target.state !== "blocked" &&
+          target.state !== "rejected")
+      ) {
         continue;
       }
       const allReplacements = this._tasks.filter((t) =>
@@ -657,12 +694,16 @@ export class Scheduler {
         reason,
       });
 
-      // Tasks that were blocked only because the replaced task failed now
+      // Tasks that were blocked or still pending on the replaced task now
       // depend on its merged replacements instead (Req 23.10).
       const replacementIds = activeReplacements.map((t) => t.id);
       for (const depId of [...target.dependents]) {
         const dep = this._taskMap.get(depId);
-        if (!dep || dep.state !== "blocked" || ids.includes(depId)) {
+        if (
+          !dep ||
+          (dep.state !== "blocked" && dep.state !== "pending") ||
+          ids.includes(depId)
+        ) {
           continue;
         }
         const rewired = [...new Set(dep.dependencies.flatMap((d) => (d === id ? replacementIds : [d])))];
@@ -1645,7 +1686,12 @@ export class Scheduler {
 
   private evaluateAllDependencies(): void {
     for (const task of this._tasks) {
-      if (this.isTerminalState(task.state)) {
+      if (
+        this.isTerminalState(task.state) ||
+        task.state === "running" ||
+        task.state === "in_review" ||
+        task.state === "rejected"
+      ) {
         continue;
       }
 

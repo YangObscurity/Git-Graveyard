@@ -42,7 +42,10 @@ import type {
   WorkerContext,
 } from "../../lib/scheduler/dispatcher";
 import { buildVerdictRecord } from "../../lib/warden/warden-review";
-import { POST as pactRoute } from "../../app/api/runs/[runId]/pact/route";
+import {
+  GET as getPactRoute,
+  POST as pactRoute,
+} from "../../app/api/runs/[runId]/pact/route";
 
 interface TestRepoContext {
   tmpDir: string;
@@ -447,7 +450,7 @@ describe("WP-WEBLIVE: web live-run backend timeouts, manual Pact approval, and r
     assert.equal(approvedEvents[0].actor, "user");
   });
 
-  it("Item 2: unattended pact_review ends cleanly when pactIdleLimitMs expires", async () => {
+  it("Item 2: unattended pact_review parks cleanly when pactIdleLimitMs expires and supports resume", async () => {
     const runId = "run-weblive-pact-idle";
     const repoCtx = createTestRepo(runId);
     tmpDirs.push(repoCtx.tmpDir);
@@ -465,45 +468,146 @@ describe("WP-WEBLIVE: web live-run backend timeouts, manual Pact approval, and r
     activeHosts.push(host);
     const gitService = new GitService({ runsDir: repoCtx.runsDir });
 
+    const invite = runStore.createInviteCode({
+      code: "weblive-park-invite",
+      allowedRunCount: 5,
+      caps: { maxMinutes: 30, maxParallel: 2 },
+    });
     runStore.createRun({
       runId,
       url: "https://github.com/git-graveyard/demo",
       sha: repoCtx.baseSha,
       phase: "queued",
+      inviteCodeHash: invite.codeHash,
+      caps: { maxMinutes: 30, maxParallel: 2 },
       createdAt: Date.now(),
       updatedAt: Date.now(),
     });
 
     const parsedInitial = parsePact(SINGLE_TASK_PACT);
+    let planCalls = 0;
     const orchestrator = getRunOrchestrator({
       host,
       gitService,
       runsDir: repoCtx.runsDir,
       pactIdleLimitMs: 40,
       exhumeRunner: makeExhumeRunner(),
-      planRunner: async (ctx) => ({
-        ok: true as const,
-        draftId: `pact-${ctx.runId}-v1`,
-        sha256: "1".repeat(64),
-        markdown: SINGLE_TASK_PACT,
-        tasks: parsedInitial.tasks,
-        version: 1,
-        coverage: {
-          ok: true,
-          covered: true,
-          coveredFailures: [],
-          uncoveredFailures: [],
-          missingFailures: [],
-        },
-      }),
+      planRunner: async (ctx) => {
+        planCalls += 1;
+        eventStore.append({
+          runId: ctx.runId,
+          kind: "pact.drafted",
+          actor: "planner",
+          data: {
+            pactVersion: 1,
+            tasks: parsedInitial.tasks,
+            markdown: renderPact(parsedInitial.tasks),
+            refs: [],
+          },
+        });
+        return {
+          ok: true as const,
+          draftId: `pact-${ctx.runId}-v1`,
+          sha256: "1".repeat(64),
+          markdown: SINGLE_TASK_PACT,
+          tasks: parsedInitial.tasks,
+          version: 1,
+          coverage: {
+            ok: true,
+            coveredFailures: [],
+            uncoveredFailures: [],
+          },
+        };
+      },
+      workerRunner: async (ctx) => {
+        const target = path.join(ctx.worktreeDir, "setup.py");
+        fs.writeFileSync(target, "VERSION = '2.0'\n", "utf8");
+        childProcess.execFileSync("git", ["add", "setup.py"], {
+          cwd: ctx.worktreeDir,
+        });
+        childProcess.execFileSync(
+          "git",
+          ["-c", "commit.gpgsign=false", "commit", "-m", "T1"],
+          { cwd: ctx.worktreeDir }
+        );
+        return { ok: true, taskId: ctx.taskId, worktreeDir: ctx.worktreeDir };
+      },
+      wardenRunner: makeWardenRunner(),
+      finalCheckRunner: makeFinalCheckRunner(),
     });
     activeOrchestrators.push(orchestrator);
 
     const handle = orchestrator.startRun(runId);
     const result = await handle.promise;
-    assert.equal(result.outcome, "cancelled");
-    assert.equal(handle.getPhase(), "done");
+    assert.equal((result as { outcome?: string }).outcome, "parked");
+    assert.equal(runStore.getRun(runId)?.metadata?.isParked, true);
     assert.equal(orchestrator.getQueueSnapshot().active.length, 0);
+
+    // GET /pact reports status="parked" so PactEditor renders Resume screen
+    const getRes = await getPactRoute(
+      new Request(`http://test/api/runs/${runId}/pact`, { method: "GET" }),
+      { params: Promise.resolve({ runId }) }
+    );
+    assert.equal(getRes.status, 200);
+    const getBody = (await getRes.json()) as { status?: string; phase?: string };
+    assert.equal(getBody.status, "parked");
+    assert.equal(getBody.phase, "parked");
+
+    // Relax idle limit and resume via POST action="resume"
+    (orchestrator as any).options.pactIdleLimitMs = 5000;
+    const resumeRes = await pactRoute(
+      new Request(`http://test/api/runs/${runId}/pact`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-invite-code": "weblive-park-invite",
+        },
+        body: JSON.stringify({ action: "resume" }),
+      }),
+      { params: Promise.resolve({ runId }) }
+    );
+    assert.equal(resumeRes.status, 200);
+    const resumeBody = (await resumeRes.json()) as {
+      ok?: boolean;
+      status?: string;
+      requiresReclone?: boolean;
+      pactPreserved?: boolean;
+    };
+    assert.equal(resumeBody.ok, true);
+    assert.equal(resumeBody.status, "resumed");
+    assert.equal(resumeBody.requiresReclone, true);
+    assert.equal(resumeBody.pactPreserved, true);
+
+    // Wait for resumed run to re-enter pact_review without re-running Planner
+    let resumedHandle = orchestrator.getActiveRun(runId);
+    const waitStart = Date.now();
+    while ((!resumedHandle || resumedHandle.getPhase() !== "pact_review") && Date.now() - waitStart < 5000) {
+      await new Promise((r) => setTimeout(r, 15));
+      resumedHandle = orchestrator.getActiveRun(runId);
+    }
+    assert.ok(resumedHandle);
+    assert.equal(resumedHandle.getPhase(), "pact_review");
+    assert.equal(planCalls, 1, "resuming a parked run must reuse its preserved Pact");
+
+    // Approve and verify full resurrection
+    const approveRes = await pactRoute(
+      new Request(`http://test/api/runs/${runId}/pact`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-invite-code": "weblive-park-invite",
+        },
+        body: JSON.stringify({
+          action: "approve",
+          approvedTaskIds: ["T1"],
+          budget: { maxMinutes: 30, maxParallel: 2 },
+        }),
+      }),
+      { params: Promise.resolve({ runId }) }
+    );
+    assert.equal(approveRes.status, 200);
+    const finalResult = await resumedHandle.promise;
+    assert.equal(finalResult.outcome, "resurrected");
   });
 
   it("Item 2: CLI-style direct RunOrchestrator({ autoApprovePact: true }) remains auto-approved", async () => {
