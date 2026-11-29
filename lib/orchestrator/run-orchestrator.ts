@@ -2227,17 +2227,26 @@ export class RunOrchestrator extends EventEmitter {
     handle: RunExecutionHandle
   ): Promise<boolean> {
     const scheduler = handle.scheduler;
+    const skip = (reason: string, taskId?: string): false => {
+      this.emitEvent({
+        runId,
+        kind: "replan.skipped",
+        actor: "necromancer",
+        data: { reason, ...(taskId ? { taskId } : {}), refs: [] },
+      });
+      return false;
+    };
     if (!scheduler) {
       return false;
     }
     // Kill / stop / budget stops never re-plan.
     if (scheduler.isStopRequested || scheduler.isBudgetExceeded || this.isStoppedState) {
-      return false;
+      return scheduler.getFailedTasks().length > 0 ? skip("stopped") : false;
     }
 
     const budget = this.replanBudgets.get(runId) ?? 0;
     if (budget <= 0) {
-      return false;
+      return scheduler.getFailedTasks().length > 0 ? skip("budget_used") : false;
     }
 
     const failed = scheduler.getFailedTasks();
@@ -2245,6 +2254,12 @@ export class RunOrchestrator extends EventEmitter {
       return false;
     }
     const task = failed[0];
+    this.emitEvent({
+      runId,
+      kind: "replan.started",
+      actor: "necromancer",
+      data: { taskId: task.id, refs: [] },
+    });
 
     // Consume one unit of the re-plan budget for this attempt.
     this.replanBudgets.set(runId, budget - 1);
@@ -2258,21 +2273,26 @@ export class RunOrchestrator extends EventEmitter {
         evidence.prompt,
         evidence.coverageTasks
       );
-    } catch {
-      return false;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return skip(`planner_failed: ${redactText(msg).slice(0, 400)}`, task.id);
     }
     if (!Array.isArray(added) || added.length === 0) {
-      return false;
+      return skip("planner_added_no_tasks", task.id);
     }
 
     const approved = await this.approveReplanTasks(runId, handle, added);
     if (!approved) {
-      return false;
+      return skip("not_approved", task.id);
     }
 
     const result = scheduler.addTasks(added);
     if (result.added.length === 0) {
-      return false;
+      const rejected = (result as { rejected?: unknown }).rejected;
+      return skip(
+        `tasks_rejected: ${redactText(JSON.stringify(rejected ?? null)).slice(0, 400)}`,
+        task.id
+      );
     }
 
     // The live planner path emits pact.revised inside revisePactWithPlanner; the
