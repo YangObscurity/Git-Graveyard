@@ -94,6 +94,7 @@ import {
   getRunNetworkPolicy,
   registerRunNetworkPolicy,
   releaseRunNetworkPolicy,
+  resolveProxyImage,
 } from "../backend/network-policy";
 import { BOX_COMMAND_ENV } from "../backend/box-env";
 import {
@@ -3147,7 +3148,7 @@ export class RunOrchestrator extends EventEmitter {
     const proxyPort = 8080;
 
     if (hasDockerNetwork) {
-      const boxImage = this.resolveBoxImage(this.host.backend);
+      const proxyImage = resolveProxyImage();
       try {
         let proxyRunning = false;
         try {
@@ -3225,7 +3226,7 @@ srv.listen(8080, "0.0.0.0");
               "--cap-drop=ALL",
               "--security-opt",
               "no-new-privileges",
-              boxImage,
+              proxyImage,
               "node",
               "-e",
               proxyScript,
