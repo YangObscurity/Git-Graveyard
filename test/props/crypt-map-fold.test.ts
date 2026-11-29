@@ -351,7 +351,22 @@ describe("property: crypt-map fold invariants", () => {
           }
         }
       ),
-      { numRuns: 75 }
+      {
+        numRuns: 75,
+        examples: [
+          // A later Pact draft dropped T3 while a skeleton still names it: that
+          // skeleton must live on the staff plot, not vanish from the map.
+          [
+            [
+              { tag: "pact_approve", taskIds: ["T3", "T1"] },
+              { tag: "pact_draft", taskIds: ["T1"] },
+              { tag: "raise_skel", id: "sk-1", role: "planner", taskId: "T3", modelId: undefined },
+            ] as any,
+            1,
+            [3],
+          ],
+        ],
+      }
     );
   });
 
