@@ -57,6 +57,42 @@ function parseLabelRects(html: string): Array<{ id: string; rect: Rect }> {
   return results;
 }
 
+function parseAggregatedEdges(
+  html: string
+): Array<{ from: string; to: string; total: number; testid: string }> {
+  const results: Array<{ from: string; to: string; total: number; testid: string }> = [];
+  const regex =
+    /data-testid="(channel-edge-agg-[^"]+)"[^>]*data-edge-total="(\d+)"[^>]*data-edge-from="([^"]+)"[^>]*data-edge-to="([^"]+)"/g;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(html)) !== null) {
+    results.push({
+      testid: match[1],
+      total: Number(match[2]),
+      from: match[3],
+      to: match[4],
+    });
+  }
+  return results;
+}
+
+function parseUnderlyingCounts(html: string): Map<string, number> {
+  const counts = new Map<string, number>();
+  const groupRegex =
+    /<g data-testid="channel-edge-agg-[^"]+"[\s\S]*?(?=<g data-testid="channel-edge-agg-|<\/svg>)/g;
+  let group: RegExpExecArray | null;
+  while ((group = groupRegex.exec(html)) !== null) {
+    const block = group[0];
+    const edgeRegex =
+      /data-testid="channel-edge-((?!agg-)[^"]+)"[^>]*data-edge-kind="([^"]+)"[^>]*data-edge-count="(\d+)"/g;
+    let match: RegExpExecArray | null;
+    while ((match = edgeRegex.exec(block)) !== null) {
+      const fromTo = match[1].slice(0, match[1].length - (match[2].length + 1));
+      counts.set(`${fromTo}|${match[2]}`, Number(match[3]));
+    }
+  }
+  return counts;
+}
+
 function makeChannelEvents(): RunEvent[] {
   let seq = 0;
   const ev = (
@@ -146,6 +182,29 @@ describe("ChannelGraph component", () => {
     assert.ok(dispatchMatch && approvedMatch);
     assert.ok(Number(approvedMatch[1]) > Number(dispatchMatch[1]));
 
+    // One aggregated curve per directed (from, to) pair; totals equal the sum of
+    // the underlying per-kind counts and every underlying test id still exists.
+    const aggregated = parseAggregatedEdges(html);
+    const distinctPairs = new Set(graph.edges.map((e) => `${e.from}\u0000${e.to}`));
+    assert.ok(
+      aggregated.length <= distinctPairs.size,
+      `expected <= ${distinctPairs.size} aggregated curves, got ${aggregated.length}`
+    );
+    const underlying = parseUnderlyingCounts(html);
+    for (const agg of aggregated) {
+      let sum = 0;
+      for (const edge of graph.edges) {
+        if (edge.from === agg.from && edge.to === agg.to) {
+          sum += edge.count;
+          assert.ok(
+            underlying.has(`${edge.from}-${edge.to}|${edge.kind}`),
+            `missing underlying test id channel-edge-${edge.from}-${edge.to}-${edge.kind}`
+          );
+        }
+      }
+      assert.equal(agg.total, sum, `chip total for ${agg.from}->${agg.to}`);
+    }
+
     // Hide retired hides sk-1 and its incident edges
     const hiddenRetiredHtml = render(
       <ChannelGraph graph={graph} hideRetired={true} />
@@ -189,16 +248,24 @@ describe("ChannelGraph component", () => {
       const html = render(<ChannelGraph graph={graph} />);
       const nodes = parseNodeRects(html);
       const labels = parseLabelRects(html);
+      const aggregated = parseAggregatedEdges(html);
 
       assert.equal(
         nodes.length,
         graph.nodes.length,
         `${label}: expected all ${graph.nodes.length} nodes parsed`
       );
+      const distinctPairs = new Set(
+        graph.edges.map((e) => `${e.from}\u0000${e.to}`)
+      );
       assert.equal(
         labels.length,
-        graph.edges.length,
-        `${label}: expected all ${graph.edges.length} edge labels parsed`
+        aggregated.length,
+        `${label}: expected one chip per aggregated curve`
+      );
+      assert.ok(
+        aggregated.length <= distinctPairs.size,
+        `${label}: aggregated curves must not exceed distinct directed pairs`
       );
 
       for (let i = 0; i < nodes.length; i++) {
@@ -228,5 +295,58 @@ describe("ChannelGraph component", () => {
         }
       }
     }
+  });
+
+  it("dims non-incident edges on hover and hides count-1 chips until Show all counts", () => {
+    const events = makeChannelEvents();
+    const graph = buildChannelGraph(events, events.length);
+
+    // No focus: every aggregated edge is full strength.
+    const noCurrentGraph = { ...graph, current: null };
+    const baseHtml = render(<ChannelGraph graph={noCurrentGraph} />);
+    const baseAgg = parseAggregatedEdges(baseHtml);
+    assert.ok(baseAgg.length > 0);
+    for (const agg of baseAgg) {
+      const re = new RegExp(
+        `data-testid="${agg.testid}"[^>]*data-focused="true"`
+      );
+      assert.ok(re.test(baseHtml), `${agg.testid} should be focused with no focus`);
+    }
+
+    // Hovering sk-2 dims edges that do not touch sk-2.
+    const hoverHtml = render(<ChannelGraph graph={graph} hoveredSkeletonId="sk-2" />);
+    assert.ok(
+      /data-testid="channel-edge-agg-sk-2-necromancer"[^>]*data-focused="true"/.test(
+        hoverHtml
+      ),
+      "edge touching hovered node stays focused"
+    );
+    assert.ok(
+      /data-testid="channel-edge-agg-necromancer-sk-1"[^>]*data-focused="false"/.test(
+        hoverHtml
+      ),
+      "edge not touching hovered node is dimmed"
+    );
+    assert.ok(
+      /data-testid="channel-edge-agg-necromancer-sk-1"[^>]*opacity="0.25"/.test(
+        hoverHtml
+      ),
+      "dimmed edge drops to 25% opacity"
+    );
+
+    // Count-1 chips are hidden with no focus, shown when Show all counts is on.
+    const chip1 = hoverHtml.match(
+      /data-testid="(channel-edge-label-[^"]+)"[^>]*data-label-total="1"[^>]*data-label-shown="([^"]+)"/
+    );
+    assert.ok(chip1, "expected at least one count-1 chip");
+    assert.equal(chip1[2], "false", "count-1 chip hidden by default");
+    const showAllHtml = render(
+      <ChannelGraph graph={noCurrentGraph} showAllCounts={true} />
+    );
+    const total1 = showAllHtml.match(
+      /data-testid="(channel-edge-label-[^"]+)"[^>]*data-label-total="1"[^>]*data-label-shown="([^"]+)"/
+    );
+    assert.ok(total1, "expected a count-1 chip with Show all counts");
+    assert.equal(total1[2], "true", "count-1 chip shown when Show all counts is on");
   });
 });
