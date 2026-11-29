@@ -1180,6 +1180,8 @@ export class RunOrchestrator extends EventEmitter {
         });
       }
       handle.deathCertificate = exhumeResult.deathCertificate;
+      // Kept for later Planner sessions (re-plan) that must register with the gateway.
+      (handle as any).exhumeBoxes = { runbox: exhumeResult.runbox, auditbox: exhumeResult.auditbox };
 
       // Capture baseline beforeInstall / beforeBuild / beforeTest for beforeAfterRows
       if (exhumeResult.deathCertificate) {
@@ -2568,14 +2570,45 @@ export class RunOrchestrator extends EventEmitter {
       gatewayUrl = addr?.url;
     }
 
+    const runDirForQuarantine = path.join(this.runsDir, `${runId}-quarantine`);
+    const buildersBaseDir = path.join(runDir, "builders", "base");
+    let bearerToken: string | undefined;
+    if (gatewayUrl && this.host.gateway?.registerSkeleton) {
+      const boxes = (handle as any).exhumeBoxes ?? {};
+      const reg = this.host.gateway.registerSkeleton({
+        skeletonId: supervisorSkeletonId,
+        role: "planner",
+        worktreeRoot: plannerCwd,
+        runId,
+        backend: this.host.backend,
+        runbox: boxes.runbox,
+        auditbox: boxes.auditbox,
+      });
+      bearerToken = reg.bearerToken;
+    }
+
+    // Same options as the first Planner session: watchdog, quarantine, gateway
+    // registration and the read-only snapshot.
     const supervisor = this.host.createSupervisor({
       runId,
       skeletonId: supervisorSkeletonId,
       role: "planner",
       cwd: plannerCwd,
+      quarantineDir: runDirForQuarantine,
+      watchdogLimitMs: 120000,
+      cancelGracePeriodMs: 5000,
+      brokerOptions: {
+        watchdogLimitMs: 120000,
+        settings: { watchdogLimitMs: 120000 },
+      },
       baseDir: this.runsDir,
       gatewayUrl,
+      bearerToken,
       gateway: this.host.gateway,
+      checkMcpGateway: Boolean(gatewayUrl),
+      isGatewayConnected: gatewayUrl
+        ? () => this.host.gateway.isSkeletonConnected(supervisorSkeletonId)
+        : undefined,
       pathEnv: this.buildLivePathEnv(),
       command: "kiro-cli",
       args: [
@@ -2587,6 +2620,8 @@ export class RunOrchestrator extends EventEmitter {
         getAssignedModelForRole("planner"),
       ],
       acpWireFormat: "acp-v1" as const,
+      cancelPromptTimeoutMs: 5000,
+      readOnlySnapshotDir: fs.existsSync(buildersBaseDir) ? buildersBaseDir : undefined,
       onUpdate: (update: unknown) => {
         const text = this.extractUpdateText(update);
         if (text) {
