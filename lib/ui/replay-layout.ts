@@ -76,6 +76,14 @@ export interface ChannelLayoutResult<T extends ChannelLayoutNodeInput = ChannelL
 export interface RouteEdgeOptions {
   parallelIndex: number;
   parallelCount: number;
+  /**
+   * Optional hub routing. `cx`/`cy` is the ellipse centre and `rx`/`ry` its
+   * radii; `hub` marks the endpoint ("from" or "to") that sits on the ellipse
+   * at the top (Necromancer) or bottom (You). Hub edges bend outward around the
+   * ellipse instead of cutting through the centre.
+   */
+  ellipse?: { cx: number; cy: number; rx: number; ry: number };
+  hub?: "from" | "to" | null;
 }
 
 export interface EdgeRoute {
@@ -1030,10 +1038,34 @@ export function routeEdge(
   const bendMag = count === 1 ? clamp(dist * 0.1, 14, 28) : baseBend + tier * 26;
   const bend = side * bendMag;
 
-  const ctrl: Point2D = {
+  let ctrl: Point2D = {
     x: (c1.x + c2.x) / 2 + nx * bend,
     y: (c1.y + c2.y) / 2 + ny * bend,
   };
+
+  // Hub routing: edges touching the top (Necromancer) or bottom (You) hub bend
+  // outward around the ellipse instead of cutting through the centre.
+  const ellipse = options.ellipse;
+  const hub = options.hub ?? null;
+  if (ellipse && hub && ellipse.rx > 0 && ellipse.ry > 0) {
+    // Place the control point just outside the ellipse, in the direction of
+    // the edge's midpoint (measured in ellipse space), so the curve hugs the
+    // rim instead of crossing the centre and never leaves the canvas.
+    const otherCenter = hub === "from" ? c2 : c1;
+    const mid = { x: (c1.x + c2.x) / 2, y: (c1.y + c2.y) / 2 };
+    let ux = (mid.x - ellipse.cx) / ellipse.rx;
+    let uy = (mid.y - ellipse.cy) / ellipse.ry;
+    if (Math.hypot(ux, uy) < 1e-3) {
+      ux = (otherCenter.x - ellipse.cx) / ellipse.rx;
+      uy = (otherCenter.y - ellipse.cy) / ellipse.ry;
+    }
+    const angle = Math.atan2(uy, ux);
+    const rimScale = 1.18 + (side < 0 ? 0.06 : 0);
+    ctrl = {
+      x: ellipse.cx + ellipse.rx * rimScale * Math.cos(angle),
+      y: ellipse.cy + ellipse.ry * rimScale * Math.sin(angle),
+    };
+  }
 
   const start = intersectRectBorder(fromRect, ctrl);
   const end = intersectRectBorder(toRect, ctrl);
