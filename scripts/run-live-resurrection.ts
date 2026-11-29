@@ -23,6 +23,7 @@ interface CliArgs {
   sha: string;
   boxImage?: string;
   presetApprovals: boolean;
+  maxReplans?: number;
 }
 
 function parseCliArgs(argv: string[]): CliArgs {
@@ -34,6 +35,7 @@ function parseCliArgs(argv: string[]): CliArgs {
   let sha = "HEAD";
   let boxImage: string | undefined;
   let presetApprovals = false;
+  let maxReplans: number | undefined;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -55,6 +57,9 @@ function parseCliArgs(argv: string[]): CliArgs {
       boxImage = argv[++i];
     } else if (arg === "--preset-approvals") {
       presetApprovals = true;
+    } else if (arg === "--max-replans" && i + 1 < argv.length) {
+      const parsed = Number(argv[++i]);
+      if (Number.isInteger(parsed) && parsed >= 0) maxReplans = parsed;
     }
   }
 
@@ -78,6 +83,7 @@ function parseCliArgs(argv: string[]): CliArgs {
     sha,
     boxImage,
     presetApprovals,
+    maxReplans,
   };
 }
 
@@ -234,6 +240,7 @@ async function main(): Promise<void> {
     autoApprovePact: true,
     wallClockTimeoutMs,
     boxImage,
+    ...(typeof args.maxReplans === "number" ? { maxReplans: args.maxReplans } : {}),
   });
 
   let runCompleted = false;

@@ -72,6 +72,24 @@ export interface PactPlannerOptions {
   draftId?: string;
   eventKind?: string;
   enforceNonRemovable?: boolean;
+  /**
+   * Re-plan mode: a fully-formed revision prompt built from the real failure
+   * evidence. When set (and `isRevision`), it replaces the default revision
+   * prompt so the Planner sees the failed task, its rejection reasons, the
+   * failing command tail, merged tasks, and the repository file list.
+   */
+  revisionPrompt?: string;
+  /**
+   * Re-plan mode: accept the optional `- supersedes:` metadata bullet in the
+   * Planner's reply. Only set for re-plan output; an initial Pact never sets it.
+   */
+  allowSupersedes?: boolean;
+  /**
+   * Re-plan mode: the tasks the DeathCertificate coverage check runs over. The
+   * re-plan reply only carries the additional tasks, so coverage is verified
+   * against the union of the already-merged tasks and the added tasks.
+   */
+  coverageTasks?: readonly PactTask[];
   [key: string]: unknown;
 }
 
@@ -400,7 +418,10 @@ Please revise the Pact according to the user feedback while still ensuring all D
 /**
  * Extracts and validates Pact tasks from raw output (string, JSON, markdown, or object).
  */
-export function extractAndParsePact(raw: unknown): {
+export function extractAndParsePact(
+  raw: unknown,
+  options?: { allowSupersedes?: boolean; existingTaskIds?: readonly string[] }
+): {
   markdown: string;
   tasks: PactTask[];
 } {
@@ -441,10 +462,16 @@ export function extractAndParsePact(raw: unknown): {
   const codeBlockMatch = text.match(/```(?:markdown|tasks)?\s*([\s\S]*?)```/);
   const candidateText = codeBlockMatch ? codeBlockMatch[1].trim() : text.trim();
 
-  let parseResult = parsePact(candidateText);
+  let parseResult = parsePact(candidateText, {
+    allowSupersedes: options?.allowSupersedes,
+    existingTaskIds: options?.existingTaskIds,
+  });
   if (!parseResult.ok && codeBlockMatch) {
     // Fall back to parsing the full text if fenced block extraction didn't parse
-    const fullResult = parsePact(text);
+    const fullResult = parsePact(text, {
+      allowSupersedes: options?.allowSupersedes,
+      existingTaskIds: options?.existingTaskIds,
+    });
     if (fullResult.ok) {
       parseResult = fullResult;
     }
@@ -458,6 +485,46 @@ export function extractAndParsePact(raw: unknown): {
       `Planner produced unparseable Pact: ${errMsg}`,
       parseResult.errors
     );
+  }
+
+  // Re-plan grammar rule: added task ids must be new and continue after the
+  // highest existing id. A collision (or a non-continuing id) is a grammar error
+  // so the live session's grammar retry can correct it.
+  const existingTaskIds = options?.existingTaskIds;
+  if (existingTaskIds && existingTaskIds.length > 0) {
+    const existing = new Set(existingTaskIds);
+    let maxExisting = 0;
+    for (const id of existingTaskIds) {
+      const m = /^T(\d+)$/.exec(id);
+      if (m) {
+        maxExisting = Math.max(maxExisting, parseInt(m[1], 10));
+      }
+    }
+    // A Planner handed the previous Pact often echoes it back before its new
+    // tasks. Existing ids are already scheduled, so an echo is dropped, not
+    // treated as an error; only the new tasks are kept.
+    const fresh = parseResult.tasks.filter((t) => !existing.has(t.id));
+    const invalid = fresh.filter((t) => {
+      const m = /^T(\d+)$/.exec(t.id);
+      return m ? parseInt(m[1], 10) <= maxExisting : true;
+    });
+    if (invalid.length > 0) {
+      throw new PactPlannerGrammarError(
+        `Re-plan task id must be new and continue after the highest existing id ` +
+          `(T${maxExisting}): ${invalid.map((t) => t.id).join(", ")}`
+      );
+    }
+    if (fresh.length === 0) {
+      throw new PactPlannerGrammarError(
+        `Re-plan added no task: every id (${parseResult.tasks.map((t) => t.id).join(", ")}) ` +
+          `already exists. Reply with ADDITIONAL tasks only; ids must be new and continue ` +
+          `after the highest existing id (T${maxExisting}), starting at T${maxExisting + 1}.`
+      );
+    }
+    return {
+      markdown: renderPact(fresh),
+      tasks: fresh,
+    };
   }
 
   return {
@@ -641,9 +708,14 @@ async function executePlannerWorkflow(
     );
   }
 
-  // 2. Build prompt grounded in deathCertificate, repoPath/worktreeDir, signals, feedback
+  // 2. Build prompt grounded in deathCertificate, repoPath/worktreeDir, signals, feedback.
+  // Re-plan mode supplies a fully formed revision prompt built from the real failure evidence.
+  const parseOptions = {
+    allowSupersedes: options.allowSupersedes === true,
+    existingTaskIds: options.coverageTasks?.map((t) => t.id),
+  };
   const prompt = isRevision
-    ? buildPlannerRevisionPrompt(options)
+    ? (options.revisionPrompt ?? buildPlannerRevisionPrompt(options))
     : buildPlannerPrompt(options);
 
   // 3. Execute runner or synthesize
@@ -658,7 +730,7 @@ async function executePlannerWorkflow(
         feedback: options.feedback ?? options.revisionNotes,
         isRevision,
       });
-      parsedPact = extractAndParsePact(raw);
+      parsedPact = extractAndParsePact(raw, parseOptions);
     } catch (err) {
       if (err instanceof PactPlannerError) {
         throw err;
@@ -673,7 +745,7 @@ async function executePlannerWorkflow(
     try {
       const raw = await options.sessionClient.prompt(prompt);
       try {
-        parsedPact = extractAndParsePact(raw);
+        parsedPact = extractAndParsePact(raw, parseOptions);
       } catch (parseErr) {
         if (!(parseErr instanceof PactPlannerGrammarError)) {
           throw parseErr;
@@ -681,20 +753,20 @@ async function executePlannerWorkflow(
         const grammarRetryRaw = await options.sessionClient.prompt(
           buildGrammarRetryPrompt(parseErr.message)
         );
-        parsedPact = extractAndParsePact(grammarRetryRaw);
+        parsedPact = extractAndParsePact(grammarRetryRaw, parseOptions);
       }
 
       // One retry: tell the live session what is uncovered. The fail-closed
       // coverage check in step 4 still decides the final outcome.
       const firstCoverage = verifyDeathCertificateCoverage(
-        parsedPact.tasks,
+        [...(options.coverageTasks ?? parsedPact.tasks)],
         options.deathCertificate
       );
       if (!firstCoverage.ok) {
         const retryRaw = await options.sessionClient.prompt(
           buildCoverageRetryPrompt(firstCoverage.uncoveredFailures)
         );
-        parsedPact = extractAndParsePact(retryRaw);
+        parsedPact = extractAndParsePact(retryRaw, parseOptions);
       }
     } catch (err) {
       if (err instanceof PactPlannerError) {
@@ -716,7 +788,7 @@ async function executePlannerWorkflow(
         feedback: options.feedback ?? options.revisionNotes,
         isRevision,
       });
-      parsedPact = extractAndParsePact(raw);
+      parsedPact = extractAndParsePact(raw, parseOptions);
     } catch (err) {
       if (err instanceof PactPlannerError) {
         throw err;
@@ -728,9 +800,10 @@ async function executePlannerWorkflow(
     parsedPact = synthesizeDefaultPact(options);
   }
 
-  // 4. Verify DeathCertificate failure coverage via PactService.verifyDeathCertificateCoverage (fail-closed)
+  // 4. Verify DeathCertificate failure coverage via PactService.verifyDeathCertificateCoverage (fail-closed).
+  // Re-plan mode verifies coverage over the union of the already-merged tasks and the added tasks.
   const coverageResult = verifyDeathCertificateCoverage(
-    parsedPact.tasks,
+    [...(options.coverageTasks ?? parsedPact.tasks)],
     options.deathCertificate
   );
   if (!coverageResult.ok) {

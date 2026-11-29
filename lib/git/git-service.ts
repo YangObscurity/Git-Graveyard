@@ -1184,6 +1184,49 @@ function assertHeadNotGraveyard(
   }
 }
 
+/**
+ * Untracked build outputs that installs and test runs create inside a worktree
+ * (pip install -e ., pytest, npm install). They are not part of any task's
+ * change, so they go into the repository's info/exclude. Tracked files under
+ * these names are unaffected: exclude only hides untracked paths.
+ */
+export const BUILD_ARTIFACT_EXCLUDES: readonly string[] = [
+  "*.egg-info/",
+  ".eggs/",
+  "__pycache__/",
+  "*.pyc",
+  ".pytest_cache/",
+  ".tox/",
+  ".venv/",
+  "node_modules/",
+  ".npm/",
+  ".cache/",
+];
+
+export function ensureBuildArtifactExcludes(hostGitDir: string): void {
+  try {
+    const infoDir = path.join(hostGitDir, "info");
+    fs.mkdirSync(infoDir, { recursive: true });
+    const excludePath = path.join(infoDir, "exclude");
+    const existing = fs.existsSync(excludePath)
+      ? fs.readFileSync(excludePath, "utf-8")
+      : "";
+    const lines = new Set(existing.split(/\r?\n/).map((l) => l.trim()));
+    const missing = BUILD_ARTIFACT_EXCLUDES.filter((p) => !lines.has(p));
+    if (missing.length === 0) {
+      return;
+    }
+    const prefix = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
+    fs.appendFileSync(
+      excludePath,
+      `${prefix}# build outputs (git-graveyard)\n${missing.join("\n")}\n`,
+      "utf-8"
+    );
+  } catch {
+    // A missing exclude only means build outputs may show up as changes.
+  }
+}
+
 const repoWorktreeLocks = new Map<string, Promise<unknown>>();
 
 /** Runs `fn` after every earlier call holding the same repository key has settled. */
@@ -2035,6 +2078,8 @@ export class GitService {
       worktreeDir,
       taskBranch,
     ]);
+
+    ensureBuildArtifactExcludes(hostGitDir);
 
     const effectiveTaskGitDir = getHostGitDirForWorktree(gitDir, worktreeDir);
     await this.#execGitInternal([
