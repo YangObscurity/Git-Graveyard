@@ -1,6 +1,6 @@
 {
   "schemaVersion": "v1",
-  "generatedFromSha": "60ab2fd",
+  "generatedFromSha": "d4b13f6",
   "specs": [
     {
       "path": ".kiro/specs/resurrection-engine/.config.kiro",
@@ -461,50 +461,50 @@
   ],
   "commitLinks": [
     {
-      "sha": "60ab2fd5dba31fbe1a07b6ac29e7bef6dfad15af",
-      "shortSha": "60ab2fd",
+      "sha": "78dd2a5a0009fdda44f1e7df83ba2b88d1e429cb",
+      "shortSha": "78dd2a5",
       "subject": "fix(wave-6): audit tooling never reports a pass that was not checked",
-      "refs": "HEAD -> wave/6"
+      "refs": ""
     },
     {
-      "sha": "f069496303330cb84ead4314ba0e9f3d3275dd91",
-      "shortSha": "f069496",
+      "sha": "365751173092dd6a5e1a79453565ef4a089e0dca",
+      "shortSha": "3657511",
       "subject": "docs(wave-6): mark tasks 25, 25.3-25.6, 27 and 29.1 complete",
       "refs": ""
     },
     {
-      "sha": "0f1112962e048617c2858dfb253b775bb7ce1c8b",
-      "shortSha": "0f11129",
+      "sha": "454ff53274c8a65b4356c9d9da4c80e9300c03ac",
+      "shortSha": "454ff53",
       "subject": "feat(wave-6): gloss gothic terms at their first appearance on each screen",
       "refs": ""
     },
     {
-      "sha": "96fef12363a3222ee1f329c28c92ac5b1977613b",
-      "shortSha": "96fef12",
+      "sha": "24eca9c809e60ba1904cdbe244dafc0d62040eb1",
+      "shortSha": "24eca9c",
       "subject": "fix(wave-5): count overlapping destroys and never hand out a sandbox being destroyed",
       "refs": ""
     },
     {
-      "sha": "f54ee4d9b3190cbc65063ac283e7ffda610285cd",
-      "shortSha": "f54ee4d",
+      "sha": "4aa911b19f087e19df748dc09ca7fc80fae908c1",
+      "shortSha": "4aa911b",
       "subject": "fix(wave-5): refuse a created sandbox whose destroy is still in flight",
       "refs": ""
     },
     {
-      "sha": "11fb4bccdf9272092157dd3c6fdfa8fa39066994",
-      "shortSha": "11fb4bc",
+      "sha": "e5cf02c223d2531377ebd138794a2c54bc912db9",
+      "shortSha": "e5cf02c",
       "subject": "fix(wave-5): let per-create labels override defaults and refuse a sandbox destroyed during create",
       "refs": ""
     },
     {
-      "sha": "e05fb381243379d42f6057291c68b02dcdb07f36",
-      "shortSha": "e05fb38",
+      "sha": "233b88e6822263438bde9480070cdbfcc6e3137e",
+      "shortSha": "233b88e",
       "subject": "fix(wave-5): re-attach only a sandbox that carries the requested idempotency key",
       "refs": ""
     },
     {
-      "sha": "cf2e28b5107bb1797bf4a347523099e0d5565e21",
-      "shortSha": "cf2e28b",
+      "sha": "503536b6291b5697847ca1bdb925e28ac4391b94",
+      "shortSha": "503536b",
       "subject": "docs(wave-5): mark tasks 24, 26 and 28.1-28.4 complete",
       "refs": ""
     },
