@@ -200,6 +200,28 @@ describe("revisePactWithPlanner: re-plan mode", () => {
     assert.match(prompts[1], /continue after the highest existing id/i);
   });
 
+  it("renumbers an unmerged task echoed with changes into a new task that supersedes it", async () => {
+    const { client, prompts } = createRecordingClient([REPLAN_COLLISION]);
+
+    const result = await revisePactWithPlanner({
+      runId: "run-replan-01",
+      deathCertificate: createDeathCertificate(),
+      previousPact: "T1",
+      previousVersion: 1,
+      allowSupersedes: true,
+      coverageTasks: [EXISTING_T1],
+      replaceableTaskIds: ["T1"],
+      sessionClient: client,
+    });
+
+    assert.equal(result.ok, true);
+    assert.equal(result.tasks.length, 1);
+    assert.equal(result.tasks[0].id, "T2");
+    assert.equal(result.tasks[0].supersedes, "T1");
+    assert.deepEqual(result.tasks[0].files, ["tests/test_pyfin.py"]);
+    assert.equal(prompts.length, 1);
+  });
+
   it("drops echoed existing tasks and keeps only the new ones, without a retry", async () => {
     const { client, prompts } = createRecordingClient([REPLAN_ECHO_THEN_NEW]);
 
