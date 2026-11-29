@@ -402,6 +402,55 @@ class OrchestratorMessageService extends MessageService {
   }
 }
 
+function supersedesIds(t: Pick<ScheduledTask, "supersedes">): string[] {
+  return String(t.supersedes ?? "")
+    .split(/[\s,]+/)
+    .map((id) => id.trim())
+    .filter((id) => id.length > 0);
+}
+
+/** Every id a task supersedes, followed through earlier re-plan tasks. */
+export function supersededChain(
+  tasks: readonly Pick<ScheduledTask, "id" | "supersedes">[],
+  taskId: string
+): string[] {
+  const byId = new Map(tasks.map((t) => [t.id, t]));
+  const seen = new Set<string>();
+  const stack = [...supersedesIds(byId.get(taskId) ?? {})];
+  while (stack.length > 0) {
+    const id = stack.pop() as string;
+    if (seen.has(id) || id === taskId) continue;
+    seen.add(id);
+    stack.push(...supersedesIds(byId.get(id) ?? {}));
+  }
+  return [...seen];
+}
+
+/**
+ * The failed task a re-plan should replace: the most recent failure that no
+ * other task already supersedes. A task an earlier re-plan replaced stays failed
+ * until its replacement merges, but re-planning it again would re-send stale
+ * evidence instead of the replacement's own failure.
+ */
+export function pickReplanTarget<T extends Pick<ScheduledTask, "id" | "supersedes">>(
+  allTasks: readonly Pick<ScheduledTask, "id" | "supersedes">[],
+  failed: readonly T[]
+): T {
+  const superseded = new Set(allTasks.flatMap((t) => supersedesIds(t)));
+  const open = failed.filter((t) => !superseded.has(t.id));
+  return open.length > 0 ? open[open.length - 1] : failed[failed.length - 1];
+}
+
+/** The number the next added task id takes (T<n>). */
+export function nextTaskNumber(tasks: readonly Pick<ScheduledTask, "id">[]): number {
+  let max = 0;
+  for (const t of tasks) {
+    const m = /^T(\d+)$/.exec(t.id);
+    if (m) max = Math.max(max, parseInt(m[1], 10));
+  }
+  return max + 1;
+}
+
 /**
  * End-to-end production run lifecycle orchestrator coordinating
  * bounded live-run admission and the full pipeline:
@@ -2288,7 +2337,7 @@ export class RunOrchestrator extends EventEmitter {
     if (failed.length === 0) {
       return false;
     }
-    const task = failed[0];
+    const task = pickReplanTarget(scheduler.getTasks(), failed);
     this.emitEvent({
       runId,
       kind: "replan.started",
@@ -2314,6 +2363,12 @@ export class RunOrchestrator extends EventEmitter {
     }
     if (!Array.isArray(added) || added.length === 0) {
       return skip("planner_added_no_tasks", task.id);
+    }
+    // A Planner that forgets `- supersedes:` would leave the failed task, and
+    // every task blocked behind it, failed even after its replacement merges.
+    // The added tasks replace the failed chain, so name it for them.
+    if (!added.some((t) => typeof t.supersedes === "string" && t.supersedes.trim().length > 0)) {
+      added = added.map((t) => ({ ...t, supersedes: evidence.replacedIds.join(", ") }));
     }
 
     const approved = await this.approveReplanTasks(runId, handle, added);
@@ -2477,7 +2532,7 @@ export class RunOrchestrator extends EventEmitter {
     runId: string,
     scheduler: Scheduler,
     task: ScheduledTask
-  ): { prompt: string; coverageTasks: PactTask[] } {
+  ): { prompt: string; coverageTasks: PactTask[]; replacedIds: string[] } {
     const merged = scheduler.getMergedTasks();
     const coverageTasks: PactTask[] = scheduler
       .getTasks()
@@ -2497,7 +2552,14 @@ export class RunOrchestrator extends EventEmitter {
       .getTasks()
       .filter((t) => t.state === "blocked")
       .map((t) => t.id);
-    const supersedeIds = [task.id, ...blockedDependents];
+    // A re-plan task that failed in turn still carries the ids it was meant to
+    // replace; the next re-plan supersedes the whole chain, so one merge clears it.
+    const chain = supersededChain(scheduler.getTasks(), task.id).filter((id) => {
+      const t = scheduler.getTasks().find((x) => x.id === id);
+      return t !== undefined && (t.state === "failed" || t.state === "blocked");
+    });
+    const supersedeIds = [...new Set([task.id, ...chain, ...blockedDependents])];
+    const blockers = this.collectBlockerReports(runId, task.id);
     lines.push(
       `The task below failed after exhausting its attempts. Add ADDITIONAL tasks only, ` +
         `in the existing Pact grammar, that supersede it. New task ids continue after the ` +
@@ -2531,6 +2593,20 @@ export class RunOrchestrator extends EventEmitter {
     lines.push("## Most recent failing command output (tail)");
     lines.push(tail.trim().length > 0 ? tail : "(no failing command output recorded)");
     lines.push("");
+    if (blockers.length > 0) {
+      lines.push("## Blockers the Skeleton reported");
+      for (const b of blockers) {
+        lines.push(`- ${b}`);
+      }
+      lines.push("");
+    }
+    lines.push(
+      "Scope rule: a task may change ONLY the files in its `files`. Every file that a " +
+        "rejection reason or blocker above names as outside the scope, or as the source of " +
+        "the failure, MUST be listed in the `files` of the task that fixes it, or that task " +
+        "fails again. Give the added task every file its acceptance command needs changed."
+    );
+    lines.push("");
     lines.push("## Tasks merged so far");
     if (merged.length > 0) {
       for (const m of merged) {
@@ -2550,10 +2626,39 @@ export class RunOrchestrator extends EventEmitter {
     }
     lines.push("");
     lines.push(
-      `Return ONLY the additional tasks in the Pact grammar, each with a \`- supersedes: ${task.id}\` bullet.`
+      `Return ONLY the additional tasks in the Pact grammar, with new ids starting at ` +
+        `T${nextTaskNumber(scheduler.getTasks())}, each with a \`- supersedes: ${supersedeIds.join(", ")}\` bullet.`
     );
 
-    return { prompt: lines.join("\n"), coverageTasks };
+    return {
+      prompt: lines.join("\n"),
+      coverageTasks,
+      replacedIds: [...new Set([task.id, ...chain])],
+    };
+  }
+
+  /**
+   * What the task's Skeletons reported through `report_blocker` (the last three,
+   * redacted and clipped). They often name the out-of-scope file that blocks the
+   * task, which the rejection reasons and command output do not.
+   */
+  private collectBlockerReports(runId: string, taskId: string): string[] {
+    const events =
+      this.host.eventStore?.getEvents?.(runId, { kinds: ["skeleton.tool_result"] }) ?? [];
+    const out: string[] = [];
+    for (const ev of events) {
+      const data = (ev.data ?? {}) as Record<string, unknown>;
+      if (data.tool !== "report_blocker" || typeof data.text !== "string") {
+        continue;
+      }
+      const skel = (ev as { skeletonId?: string }).skeletonId ?? "";
+      const evTask = (data.taskId as string | undefined) ?? /^skel-(T\d+)-/.exec(skel)?.[1];
+      if (evTask !== taskId) {
+        continue;
+      }
+      out.push(redactText(data.text.replace(/\s+/g, " ").trim()).slice(0, 1200));
+    }
+    return out.slice(-3);
   }
 
   /** The rejection reasons from the most recent `verdict` event for a task. */
@@ -2819,6 +2924,9 @@ export class RunOrchestrator extends EventEmitter {
         revisionPrompt,
         allowSupersedes: true,
         coverageTasks,
+        replaceableTaskIds: (handle.scheduler?.getTasks() ?? [])
+          .filter((t) => t.state !== "merged")
+          .map((t) => t.id),
         writePact: false,
         supervisor: supervisor as any,
         emitEvent: (evt) => {

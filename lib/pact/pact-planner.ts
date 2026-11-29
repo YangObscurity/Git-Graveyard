@@ -90,6 +90,12 @@ export interface PactPlannerOptions {
    * against the union of the already-merged tasks and the added tasks.
    */
   coverageTasks?: readonly PactTask[];
+  /**
+   * Re-plan mode: existing ids that have not merged. A reply that reuses one of
+   * them with a changed task is a revised retry of it: it gets the next new id
+   * and supersedes the original, instead of being dropped as an echo.
+   */
+  replaceableTaskIds?: readonly string[];
   [key: string]: unknown;
 }
 
@@ -420,7 +426,11 @@ Please revise the Pact according to the user feedback while still ensuring all D
  */
 export function extractAndParsePact(
   raw: unknown,
-  options?: { allowSupersedes?: boolean; existingTaskIds?: readonly string[] }
+  options?: {
+    allowSupersedes?: boolean;
+    existingTaskIds?: readonly string[];
+    replaceableTasks?: readonly PactTask[];
+  }
 ): {
   markdown: string;
   tasks: PactTask[];
@@ -501,9 +511,50 @@ export function extractAndParsePact(
       }
     }
     // A Planner handed the previous Pact often echoes it back before its new
-    // tasks. Existing ids are already scheduled, so an echo is dropped, not
-    // treated as an error; only the new tasks are kept.
-    const fresh = parseResult.tasks.filter((t) => !existing.has(t.id));
+    // tasks. Existing ids are already scheduled, so an unchanged echo is
+    // dropped, not treated as an error. An unmerged task echoed with changed
+    // files, acceptance or title is a revised retry: it takes a new id and
+    // supersedes the original.
+    const replaceable = new Map(
+      (options?.replaceableTasks ?? []).map((t) => [t.id, t] as const)
+    );
+    const sameTask = (a: PactTask, b: PactTask): boolean =>
+      a.title.trim() === b.title.trim() &&
+      (a.acceptanceCommand || a.accept) === (b.acceptanceCommand || b.accept) &&
+      [...a.files].sort().join("\n") === [...b.files].sort().join("\n");
+    let nextNum =
+      Math.max(
+        maxExisting,
+        ...parseResult.tasks
+          .filter((t) => !existing.has(t.id))
+          .map((t) => Number(/^T(\d+)$/.exec(t.id)?.[1] ?? 0))
+      ) + 1;
+    const renamed = new Map<string, string>();
+    const revised: PactTask[] = [];
+    for (const t of parseResult.tasks) {
+      const original = replaceable.get(t.id);
+      if (!original || sameTask(t, original)) continue;
+      const newId = `T${nextNum++}`;
+      renamed.set(t.id, newId);
+      const sup = new Set(
+        String(t.supersedes ?? "")
+          .split(/[\s,]+/)
+          .filter((id) => id.length > 0 && id !== t.id)
+      );
+      sup.add(t.id);
+      revised.push({ ...t, id: newId, supersedes: [...sup].join(", ") });
+    }
+    const remap = (ids: string[]): string[] =>
+      ids.map((id) => renamed.get(id) ?? id).filter((id, i, arr) => arr.indexOf(id) === i);
+    const fresh = [
+      ...revised,
+      ...parseResult.tasks.filter((t) => !existing.has(t.id)),
+    ].map((t) => {
+      const deps = remap(t.dependencies).filter((id) => id !== t.id);
+      return renamed.size === 0
+        ? t
+        : { ...t, dependencies: deps, depends: deps, dependsOn: deps };
+    });
     const invalid = fresh.filter((t) => {
       const m = /^T(\d+)$/.exec(t.id);
       return m ? parseInt(m[1], 10) <= maxExisting : true;
@@ -713,6 +764,11 @@ async function executePlannerWorkflow(
   const parseOptions = {
     allowSupersedes: options.allowSupersedes === true,
     existingTaskIds: options.coverageTasks?.map((t) => t.id),
+    replaceableTasks: options.replaceableTaskIds
+      ? (options.coverageTasks ?? []).filter((t) =>
+          (options.replaceableTaskIds as readonly string[]).includes(t.id)
+        )
+      : undefined,
   };
   const prompt = isRevision
     ? (options.revisionPrompt ?? buildPlannerRevisionPrompt(options))
