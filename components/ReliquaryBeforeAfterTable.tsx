@@ -242,7 +242,9 @@ export function ReliquaryBeforeAfterTable({
     if (isNegativeStatus(s)) {
       return "crimson";
     }
-    if (s === "not run" || s === "none" || s === "missing") {
+    // "not run (no build script)": nothing exists to run, so it is neutral,
+    // not a pending warning.
+    if (s === "not run" || s.startsWith("not run (") || s === "none" || s === "missing") {
       return "neutral";
     }
     return "amber";

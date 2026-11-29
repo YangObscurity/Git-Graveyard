@@ -93,7 +93,12 @@ export function LegionNecromancerChannel({
       </div>
 
       {/* Entry List */}
-      <div className="space-y-3 max-h-96 overflow-y-auto pr-1">
+      <div
+        className="space-y-3 max-h-96 overflow-y-auto pr-1 focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
+        tabIndex={0}
+        role="region"
+        aria-label="Necromancer channel entries"
+      >
         {filteredEntries.length === 0 ? (
           <div className="crypt-well rounded-xl text-xs text-[var(--fg-ash)] p-6 text-center">
             {activeFilter === "decisions"
