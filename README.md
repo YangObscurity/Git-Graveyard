@@ -1,158 +1,185 @@
-# Git-Graveyard
+<p align="center">
+  <img src="docs/assets/hero.svg" alt="Git-Graveyard: raise abandoned GitHub repos back to green builds with a crew of Kiro CLI skeletons. Kiroween 2026, Resurrection." width="100%">
+</p>
 
-> **Kiroween 2026 · Resurrection Track Entry** — Diagnose why abandoned GitHub repositories died, plan an audited modernization Pact, and raise isolated Kiro CLI sessions inside a Cryptic Gothic Terminal to bring legacy builds and tests back to life.
+<p align="center">
+  <a href="https://github.com/YangObscurity/Git-Graveyard/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/YangObscurity/Git-Graveyard/actions/workflows/ci.yml/badge.svg"></a>
+  <img alt="Kiroween 2026" src="https://img.shields.io/badge/Kiroween_2026-Resurrection-9046ff">
+  <img alt="Built with Kiro" src="https://img.shields.io/badge/built_with-Kiro_specs_·_hooks_·_steering-9046ff">
+  <img alt="Next.js 16" src="https://img.shields.io/badge/Next.js-16-111">
+  <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-5fe3ad"></a>
+</p>
 
-[![CI](https://github.com/YangObscurity/Git-Graveyard/actions/workflows/ci.yml/badge.svg)](https://github.com/YangObscurity/Git-Graveyard/actions/workflows/ci.yml)
-[![License: MIT](LICENSE)](LICENSE)
-
-> **Demo Video (2–3 min):** _Pending final recording (`T7` — offline recorded-run replay is ready at [`/replay/live-gulp-plumber-t40`](output/demo-and-inspector-guide-2026-11-17.md))._
->
-> **Disclosure:** Skeleton sessions run on Kiro CLI. Git-Graveyard is an independent project.
-
----
-
-## Why Git-Graveyard
-
-Millions of open-source repositories are abandoned not because the ideas stopped working, but because their toolchains froze in time: deprecated `request` callbacks, pre-ESM builds, Webpack 2 pipelines, or unpinned lockfiles. Blindly prompting a coding agent against untrusted third-party code leaks credentials, fabricates results, or breaks working logic.
-
-**Git-Graveyard** treats resurrection as an auditable ceremony with deterministic gates at every boundary:
-
-1. **Zero-LLM Autopsy (`Grimoire`)** — Static AST inspection (`@babel/parser` + `web-tree-sitter`) diagnoses abandoned patterns across rules `M1`–`M6` with verbatim `file:line` receipts and zero invented scores or estimates.
-2. **Real Sandbox Baseline (`Exhume`)** — Invite-code holders trigger an isolated per-run container that clones the repository read-only, runs real `install` / `build` / `test`, and stamps a signed `Death_Certificate`.
-3. **Human-Locked Planning (`Pact`)** — A dedicated `Planner` Skeleton drafts a repository-specific `requirements.md`, `design.md`, and `tasks.md`; mandatory verification steps (`Warden final check`, `Scribe report`, `Grimoire gate`) stay locked (`[Locked]`) before any code editor runs.
-4. **Isolated Multi-Role Execution (`Legion`)** — Specialized `kiro-cli` ACP sessions execute edits in isolated git worktrees through a host MCP gateway (`sandbox_exec`), answered one permission at a time (`allow_once` / `reject_once`).
-5. **Unbypassable Verification (`Warden` + `Grimoire Gate`)** — Every task merges only when the Grimoire syntax gate passes **and** an independent read-only `Warden` (separate session, separate container, zero write tools) approves the matching `candidateSha256`.
-6. **Verified Delivery & Honest Replay (`Reliquary` + `History`)** — Delivers unified `all.patch`, `spec.json`, `report.md`, `events.ndjson`, and `death-certificate.json` with verified SHA-256 digests, plus exact `seq`-ordered offline replay of real recorded runs.
+<p align="center">
+  <b>English</b> · <a href="README.zh-CN.md">简体中文</a>
+  <br>
+  <a href="#-try-it-in-two-minutes">Try it</a> ·
+  <a href="#-how-a-repository-comes-back">How it works</a> ·
+  <a href="#-what-you-will-see">Screens</a> ·
+  <a href="#-how-kiro-builds-and-runs-it">Kiro</a> ·
+  <a href="#-safety-rails">Safety</a>
+</p>
 
 ---
 
-## Architecture & End-to-End Flow
+Millions of good repositories are not broken because the idea stopped working. Their toolchain froze: a Node API that now throws, a Python 2 `xrange`, a `numpy==1.8.1` pin with no wheel for today's Python. Pointing a coding agent at that code is risky: it can leak credentials, invent a green result, or quietly delete the failing test.
 
-```mermaid
-flowchart LR
-    UI["Cryptic Gothic Terminal (Next.js 16 + SSE)"] --> N["Necromancer Service (Node / TypeScript + SQLite)"]
-    N --> G["Grimoire M1-M6 (AST Rules + Gate, No Model)"]
-    N --> ES[("Append-Only EventStore (SQLite + Last-Event-ID)")]
-    N -->|"Host ACP (4-var minimal env)"| S["Skeleton Sessions (kiro-cli acp)"]
-    S -->|"MCP Streamable HTTP + PermissionBroker"| B["Per-Run Docker Containers (runbox / auditbox)"]
-    N --> GIT["GitService (Read-Only Target Clone / Optional Owner Fork)"]
-```
+**Git-Graveyard** treats a resurrection as a ceremony with a witness at every step. You paste a GitHub URL. The Necromancer exhumes the repository in a sealed container, the Planner writes a Kiro spec for the repair, a crew of skeletons (each its own `kiro-cli` session) fixes one task at a time, and an independent Warden audits every change before it merges. What you get back is a patch, a report and a replayable log, and every value in it was actually measured.
 
-### Six-Stage User Journey
+> [!IMPORTANT]
+> **Real runs, recorded.** `paypal/gnomon` was resurrected live with Claude Haiku 5.5: `npm test` crashed on Node 22, one Soul-stitcher fixed it, the Warden approved it, and the repository's own tests passed in the final check. Replay it frame by frame without any API key: [`/replay/live-gnomon-haiku55`](#-try-it-in-two-minutes).
 
-| Stage | Route | What Happens |
+## ✦ Highlights
+
+<table>
+<tr>
+<td width="33%" valign="top">
+<img src="docs/assets/mascots/exhumer.svg" width="56" alt=""><br>
+<b>A real autopsy</b><br>
+<sub>Install, build and tests run for real in a locked-down container. The Death Certificate cites <code>file:line</code> and the exact error. Grimoire's static rules need no model at all.</sub>
+</td>
+<td width="33%" valign="top">
+<img src="docs/assets/mascots/planner.svg" width="56" alt=""><br>
+<b>A spec you approve</b><br>
+<sub>The Planner writes a Kiro spec (<code>requirements</code> / <code>design</code> / <code>tasks</code>) for this repository. Verification steps are locked in. Nothing runs until you approve the Pact.</sub>
+</td>
+<td width="33%" valign="top">
+<img src="docs/assets/mascots/soul-stitcher.svg" width="56" alt=""><br>
+<b>A crew, not a chatbot</b><br>
+<sub>Bonesetter repairs manifests, Soul-stitchers repair code, each in its own worktree and its own <code>kiro-cli</code> session with a pinned model. Watch them work live on the crypt map.</sub>
+</td>
+</tr>
+<tr>
+<td valign="top">
+<img src="docs/assets/mascots/warden.svg" width="56" alt=""><br>
+<b>An audit you can't skip</b><br>
+<sub>A separate, read-only Warden re-runs install, build, the acceptance command and the repo's tests on every candidate. A change merges only on its approval of the exact <code>candidateSha256</code>.</sub>
+</td>
+<td valign="top">
+<img src="docs/assets/mascots/necromancer.svg" width="56" alt=""><br>
+<b>Recovers, honestly</b><br>
+<sub>A failed task or a failed final check gets one re-plan from the real failure output. A skeleton that keeps waiting for answers is stopped after three. A step that did not run says <i>not run</i>, never <i>passed</i>.</sub>
+</td>
+<td valign="top">
+<img src="docs/assets/mascots/scribe.svg" width="56" alt=""><br>
+<b>Proof you can replay</b><br>
+<sub>The Reliquary hands over <code>all.patch</code>, <code>report.md</code>, the Death Certificate and <code>events.ndjson</code>, each hash re-checked on download. History replays every recorded run offline.</sub>
+</td>
+</tr>
+</table>
+
+## ✦ How a repository comes back
+
+<p align="center">
+  <img src="docs/assets/pipeline.svg" alt="Exhume, Pact, Legion, Warden and Reliquary, orchestrated by the Necromancer; a failed task gets one re-plan from the real failure output." width="100%">
+</p>
+
+| Stage | What really happens | Where you see it |
 |---|---|---|
-| **Gate** | `/` | Enter any public GitHub URL, inspect `HealthBadge`, run instant Autopsy, or unlock live runs with an invite code |
-| **Tombstone** | `/tomb/[owner]/[repo]` | Static `Signal_Chip` diagnosis with `file:line` receipts + live `Death_Certificate` baseline table |
-| **Pact** | `/runs/[runId]/pact` | Inspect & edit the generated spec/tasks with non-removable `[Locked]` verification guardrails and budget caps |
-| **Legion** | `/runs/[runId]/legion` | Real-time SSE dashboard tracking per-Skeleton progress, live approvals, open asks, pause/resume, and inline unlock |
-| **Reliquary** | `/runs/[runId]/relic` | Outcome banner, Before/After build & test comparison, Monaco / `<pre>` unified diff, `TaskLedger`, and SHA-256 artifact downloads |
-| **History & Replay** | `/history` & `/replay/[runId]` | Immutable `seq`-ordered playback of real recorded runs (no mutating controls, full redaction preservation) |
+| **Gate** | Paste a public GitHub URL. Grimoire's AST rules scan it instantly, with no model and no code execution. | `/` |
+| **Tombstone** | Static signals with `file:line` receipts, then a live baseline in a container: install, build, tests. | `/tomb/<owner>/<repo>` |
+| **Pact** | The Planner's spec and task list, with Grimoire gate, Warden audit and Scribe report locked in. You edit and approve it. | `/runs/<id>/pact` |
+| **Legion** | Skeletons work in parallel. Approvals and questions come to you under **Needs you**. | `/runs/<id>/legion` |
+| **Reliquary** | Outcome, before/after table, diff, task ledger and downloads with checked hashes. | `/runs/<id>/relic` |
+| **Replay** | The crypt map and the Channels graph, side by side, stepping through the real event log. | `/replay/<id>` |
 
----
+## ✦ What you will see
 
-## How Kiro Powers Git-Graveyard (`.kiro/` Proof)
+<table>
+<tr>
+<td colspan="2"><img src="docs/assets/screenshots/stage.webp" alt="Replay stage: the crypt map with task plots around the altar, and the Channels graph showing who handed work to whom, both driven by one timeline."><br><sub><b>Replay stage.</b> Left: tasks as plots around the altar, residents are the skeletons. Right: who talked to whom, edge width is the number of real events. One timeline drives both.</sub></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/assets/screenshots/gate.webp" alt="Gate page"><br><sub><b>Gate.</b> Diagnose any public repo, or start a live run with an invite code.</sub></td>
+<td width="50%"><img src="docs/assets/screenshots/relic.webp" alt="Reliquary page"><br><sub><b>Reliquary.</b> Outcome, before/after, the patch and verified downloads.</sub></td>
+</tr>
+<tr>
+<td><img src="docs/assets/screenshots/pact.webp" alt="Pact page"><br><sub><b>Pact.</b> The Kiro spec trio for this run, locked verification steps, budget caps.</sub></td>
+<td><img src="docs/assets/screenshots/kiro.webp" alt="Built with Kiro page"><br><sub><b>Built with Kiro.</b> Specs, steering, hooks and sessions, each count linked to its source.</sub></td>
+</tr>
+</table>
 
-The root [`.kiro/`](.kiro/) directory is committed in full and drives both repository construction and live resurrection orchestration:
+<details>
+<summary>More screens: Tombstone, Legion, History</summary>
+<br>
+<img src="docs/assets/screenshots/tomb.webp" alt="Tombstone page" width="49%"> <img src="docs/assets/screenshots/legion.webp" alt="Legion page" width="49%">
+<img src="docs/assets/screenshots/history.webp" alt="History page" width="49%">
+</details>
 
-| Kiro Pillar | Committed Artifacts | Role in Git-Graveyard |
-|---|---|---|
-| **Specs** | [`.kiro/specs/resurrection-engine/`](.kiro/specs/resurrection-engine/) (`requirements.md`, `design.md`, `tasks.md`) | Spec-driven architecture (Revision 4) and dependency-ordered build waves; at runtime, the Planner Skeleton also generates a per-repo spec Pact for human approval |
-| **Steering** | [`.kiro/steering/`](.kiro/steering/) (`product.md`, `tech.md`, `structure.md`, `modernization-rules.md`) | `inclusion: always` rules enforcing copy integrity, merge invariants, security boundaries, and traceable modernization rules `M1`–`M6` |
-| **Agent Hooks** | [`.kiro/hooks/build-hooks.json`](.kiro/hooks/build-hooks.json) | Automated `PostFileSave` (`npm run test:props` on `lib/rules/*.ts`), `PostTaskExec` (`npm run test:golden`), and `PreToolUse` (`scripts/hooks/guard-paths.mjs` blocking writes to pinned golden/fixture trees with exit code `2`) |
-| **Role Agents & ACP + MCP** | [`lib/agents/templates/*.md`](lib/agents/templates/) (`planner`, `exhumer`, `bonesetter`, `soul-stitcher`, `warden`, `scribe`) | Each role runs in its own host `kiro-cli` ACP session with pinned Claude 5.5 models (`auto` excluded), isolated `$HOME/.kiro/`, zero declared client `fs`/`terminal` tools, and host `McpGateway` (`sandbox_exec`) bridging into hardened containers |
-| **What Does NOT Use Kiro** | [`lib/grimoire/`](lib/grimoire/) & [`lib/rules/`](lib/rules/) | Autopsy diagnosis and pre-merge syntax gating execute purely via deterministic `@babel/parser` and `web-tree-sitter` AST analysis — zero LLM calls and zero invented scores |
+## ✦ Try it in two minutes
 
----
-
-## Hardened Execution & Integrity Guarantees
-
-- **Strict Credential Containment:** `kiro-cli` sessions execute on the host with an allowlisted 4-variable environment (`KIRO_API_KEY`, `KIRO_HOME`, `HOME`, `PATH`) and host-side auth resolution. Target repository code runs exclusively inside ephemeral Docker containers (`InstaboxDockerBackend`: `@sha256` pinned images, `--cap-drop=ALL`, `--security-opt no-new-privileges`, `--read-only`, `--tmpfs /tmp`, non-root `1000:1000`, egress proxy policy) with zero Kiro keys, GitHub tokens, or Docker sockets mounted.
-- **Read-Only on Upstream Targets:** Target repositories are cloned read-only — Git-Graveyard never pushes, opens PRs, files issues, or posts comments on upstream repositories. Optional branch pushes (`graveyard/<runId>`) are restricted to forks owned by the operator when explicitly permitted by the invite code.
-- **Zero-Trust Target Input Handling:** Target `.kiro/`, `AGENTS.md`, skills, and `mcp.json` are neutralized before Skeleton inspection (`lib/security/untrusted-content.ts`) alongside symlink traversal checks (`lib/security/symlink-scanner.ts`) and token/path redaction (`lib/security/redactor.ts`).
-- **Invite-Code Gated Live Runs:** Live Docker + Kiro CLI runs do not accept visitor-supplied API keys; they require an invite code issued for an environment provisioned with a Docker runtime and host Kiro CLI credentials.
-
----
-
-## Judge Quickstart (No Docker or Kiro Credentials Required)
-
-Judges and reviewers can inspect the full application, run offline tests, and replay a real containerized Kiro CLI resurrection (`live-gulp-plumber-t40` on `floatdrop/gulp-plumber`, outcome `resurrected`, 66 recorded events) with **Node.js 24+** and **zero API keys**:
+No Docker, no Kiro credentials, no API keys. You need **Node.js 24**.
 
 ```bash
 git clone https://github.com/YangObscurity/Git-Graveyard.git
 cd Git-Graveyard
 npm install
-npm run dev
+npm run dev        # http://localhost:3000
 ```
 
-Once running on `http://localhost:3000`:
+1. **Watch a real resurrection.** Open `/history`, pick **paypal/gnomon**, or go straight to [`/replay/live-gnomon-haiku55?intro=1`](http://localhost:3000/replay/live-gnomon-haiku55?intro=1) for the 10-second intro.
+2. **Check the evidence.** `/runs/live-gnomon-haiku55/relic`: download the patch and report; the page re-hashes each file against the recording.
+3. **Diagnose any repo.** Paste a public URL on `/`. Set `GITHUB_TOKEN` to lift GitHub's 60 requests/hour limit.
+4. **Tour every state.** `/debug/ui` (UI Lab) shows each screen in loading, empty, blocked, failed and resurrected states, plus the replay stage with a three-task fixture.
 
-1. **Replay the Recorded Real Run (`T40`):**
-   - Visit `/history` → click **`floatdrop/gulp-plumber`** (`Recorded run` badge)
-   - Step through all 66 `seq`-ordered events at `/replay/live-gulp-plumber-t40`
-   - Inspect Before/After verification (`install: passed -> passed`, `tests_repo: failed -> passed`), unified `all.patch`, `TaskLedger`, and SHA-256 artifact checksums at `/runs/live-gulp-plumber-t40/relic`
-2. **Run Static Autopsy (Online GitHub Metadata, Optional `GITHUB_TOKEN`):**
-   - Submit any public GitHub URL on `/` (e.g. `https://github.com/floatdrop/gulp-plumber`) to inspect `/tomb/floatdrop/gulp-plumber`
-3. **Explore All UI States & Live Backend Diagnostics:**
-   - Open `/debug/ui?uiDebug=1` for the interactive lifecycle preset gallery (`loading`, `empty`, `active`, `blocked`, `failed`, `resurrected`)
-   - Switch to `Live Runtime Inspector` (`/debug/ui?uiDebug=1&mode=live`) to inspect SQLite store parity, artifact SHA-256 verification, toolchain probes, API endpoint probes, and the Dev Sandbox Driver Panel
-   - Append `?uiDebug=1` to any route for the floating live HUD (`UiDebugLiveHud`) and browser `window.__GIT_GRAVEYARD_UI_DEBUG__` console API
+<details>
+<summary>Recorded runs in this repository</summary>
 
-### Verification Commands
+| Run | Repository | Models | Outcome | What was wrong |
+|---|---|---|---|---|
+| `live-gnomon-haiku55` | paypal/gnomon | Claude Haiku 5.5 (every role) | **resurrected** | `process.exit` handed an `Error`; Node 22 throws `ERR_INVALID_ARG_TYPE` |
+| `live-gulp-plumber-t40` | floatdrop/gulp-plumber | Claude Opus 5.5 | **resurrected** | `npm test` crashed with `primordials is not defined` on Node 22 |
+
+Each folder under [`output/recorded-runs/`](output/recorded-runs/) holds the event log, Death Certificate, spec, patch and report. `preset-approvals.json` lists the run-scoped approvals the owner granted for an unattended recording.
+</details>
+
+<details>
+<summary>Run the checks</summary>
 
 ```bash
-npm run typecheck    # TypeScript check (tsc --noEmit)
-npm run status       # CLI live-state diagnostics (stores, recorded runs, toolchains)
-npm run build        # Monaco copy, engineVersion generation, WASM verify & Next.js build
-npm run test:debug   # Live diagnostics API + UI debug contracts
-npm run test:props   # fast-check property tests (Grimoire, Pact, Warden, Merge Gate, Replay)
-npm run test:golden  # Byte-for-byte deterministic Grimoire golden suite
-npm run test:e2e     # Offline Playwright E2E (Gate -> Tomb -> Pact -> Legion -> Reliquary -> Replay)
+npm run typecheck     # tsc --noEmit
+npm test              # unit, API, UI, security and property tests (node:test + fast-check)
+npm run test:golden   # byte-for-byte Grimoire golden suite
+npm run test:e2e      # Playwright: Gate → Tomb → Pact → Legion → Reliquary → Replay, with axe on every page
+npm run build
 ```
+</details>
+
+## ✦ How Kiro builds and runs it
+
+Kiro is used twice: to **build** Git-Graveyard, and **inside** every resurrection.
+
+| Kiro piece | In this repository | What it does |
+|---|---|---|
+| **Specs** | [`.kiro/specs/resurrection-engine/`](.kiro/specs/resurrection-engine/) | `requirements.md`, `design.md` and `tasks.md` drove the build wave by wave. At run time the Planner writes a fresh spec trio for each repository; you see it on the Pact page. |
+| **Steering** | [`.kiro/steering/`](.kiro/steering/) | Always-on rules: honest copy, merge invariants, security boundaries and the traceable modernization rules `M1`–`M6`. |
+| **Hooks** | [`.kiro/hooks/build-hooks.json`](.kiro/hooks/build-hooks.json) | Property tests on rule edits, the golden suite after tasks, and a guard that blocks writes to pinned fixtures. |
+| **Agents & ACP** | [`lib/agents/templates/`](lib/agents/templates/) | Each role is a `kiro-cli acp` session with a pinned model and its own `HOME`; tools reach the container only through the MCP gateway (`sandbox_exec`). Command rules are generated from the committed policy. |
+| **Not Kiro** | [`lib/grimoire/`](lib/grimoire/), [`lib/rules/`](lib/rules/) | Diagnosis and the syntax gate are deterministic AST code (`@babel/parser`, `web-tree-sitter`). No model, no invented scores. |
+
+The **Built with Kiro** page (`/built-with-kiro`) counts every spec, steering file, hook and session, and links each number to its source.
+
+## ✦ Safety rails
+
+- **Target code never touches the host.** It runs only in per-run Docker boxes: pinned `@sha256` images, `--cap-drop=ALL`, `no-new-privileges`, non-root `1000:1000`, and a per-run egress proxy that allows npm, PyPI and GitHub only. No Kiro key, GitHub token or Docker socket is mounted.
+- **Read-only on upstream.** Git-Graveyard never pushes, opens pull requests, files issues or comments on the repository it resurrects. An optional branch push goes only to the operator's own fork.
+- **Untrusted repository input is neutralized.** A target's own `.kiro/`, `AGENTS.md`, skills and `mcp.json` are disabled before any skeleton reads the tree; symlink escapes and secrets in logs are caught.
+- **Every command is classified** by a committed policy: allowed, needs your approval, or blocked. Unanswered approvals expire as denied.
+- **Live runs need an invite code.** Visitors never supply API keys.
+
+## ✦ Hosting live runs
+
+Live resurrections need a host with Docker and `kiro-cli` signed in (`kiro-cli login`, or `KIRO_API_KEY` in the host environment only). Issue invite codes from `/admin`. For an unattended recording, `scripts/run-live-resurrection.ts --preset-approvals` grants run-scoped approvals for read-only and build/test commands and writes them next to the recording; everything else still asks.
+
+## ✦ Known limits
+
+- The live crew is tuned for **Node** and **Python** repositories; other ecosystems are diagnosed but not repaired.
+- A run re-plans at most once by default; a repository that needs deeper surgery ends `partial`, and says why.
+- The demo video is still being recorded.
 
 ---
 
-## Self-Hosting Live Runs (Invite-Code Mode)
-
-To host live invite-code-gated resurrections:
-
-- **Execution Runtime:** Docker daemon with a `@sha256` pinned image (default resolves `node:22-bookworm` digest via `INSTABOX_DOCKER_IMAGE`) for `InstaboxDockerBackend` (or cloud sandbox backend in future Increment 4).
-- **Kiro CLI on Host:** `kiro-cli` available on `PATH` or `~/.local/bin`, authenticated via `KIRO_API_KEY` or host CLI login (`~/.local/share/kiro-cli`).
-- **GitHub API Limit:** Set `GITHUB_TOKEN` to raise GitHub REST API limits above the unauthenticated 60 req/hr quota. Never commit keys, tokens, invite secrets, or SSH addresses.
-
----
-
-## Repository Structure
-
-```text
-Git-Graveyard/
-├── .kiro/
-│   ├── hooks/                 # Build-time Kiro hooks (PostFileSave, PostTaskExec, PreToolUse)
-│   ├── settings/              # Kiro workspace settings
-│   ├── specs/                 # resurrection-engine requirements, Revision 4 design & task graph
-│   └── steering/              # Always-on product, tech, structure & M1-M6 rules
-├── app/                       # Next.js 16 App Router pages & API routes (/api/*, /runs/*, /debug/ui)
-├── components/                # Cryptic Gothic Terminal views, Pact editor, Legion cards, Reliquary & debug HUD
-├── lib/                       # Necromancer orchestrator, scheduler, ACP supervisor, MCP gateway, Docker backend, Grimoire, Warden, SQLite stores
-├── e2e/                       # Offline Playwright E2E suite (no external Kiro/GitHub secrets needed)
-├── test/                      # Unit, API, UI, security, property (fast-check) & golden test suites
-├── scripts/                   # Phase 0 probes, live runner, CLI status inspector, fixture/hook scripts
-├── output/                    # Recorded run bundle (live-gulp-plumber-t40) & guides
-├── LICENSE                    # MIT
-├── PLAN.md                    # Short architectural overview
-└── REFERENCES.md              # Contest rules, 2025 benchmark winners & technical references
-```
-
----
-
-## Contest Checklist & Maintainer Docs
-
-- [x] Public GitHub repository
-- [x] `.kiro/` directory at repository root (specs, steering docs, hooks)
-- [x] Open-source license ([MIT](LICENSE))
-- [ ] 2 to 3 minute demo video (`T7`)
-- [x] Working application (real sandboxed run `live-gulp-plumber-t40`, offline Replay, live diagnostics & Playwright E2E verified)
-
-**Additional Documentation:**
-- [Demo, Replay & Live-State Inspector Guide](output/demo-and-inspector-guide-2026-11-17.md)
-- [Architecture Overview (`PLAN.md`)](PLAN.md) · [Contest References (`REFERENCES.md`)](REFERENCES.md)
+<p align="center">
+  <img src="docs/assets/mascots/necromancer-done.svg" width="40" alt=""><br>
+  <sub>Skeleton sessions run on Kiro CLI. Git-Graveyard is an independent project, made for Kiroween 2026. <a href="LICENSE">MIT</a>.</sub>
+</p>
