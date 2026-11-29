@@ -319,7 +319,7 @@ describe("TaskDispatcher defaultWardenReview: Python & Node auditbox detection",
     }
   });
 
-  it("rejects the candidate when repository tests fail even if the acceptance command passes", async () => {
+  it("rejects the candidate when repository tests regress (they passed at the baseline) even if the acceptance command passes", async () => {
     const tmp = makeTempDir("warden-py-test-fail-");
     createdTempDirs.push(tmp);
     const runId = "run-warden-py-test-fail";
@@ -346,6 +346,7 @@ describe("TaskDispatcher defaultWardenReview: Python & Node auditbox detection",
       baseSha,
       backend
     );
+    (dispatcher as any).options.baselineTestsPassed = true;
 
     const verdict = await (dispatcher as any).defaultWardenReview(
       task,
@@ -358,6 +359,58 @@ describe("TaskDispatcher defaultWardenReview: Python & Node auditbox detection",
     assert.equal(verdict.approved, false);
     assert.equal((verdict.checks?.accept as any)?.ok, true);
     assert.equal((verdict.checks?.tests as any)?.ok, false);
+  });
+
+  it("does not reject on tests that failed at the baseline and never passed since (not worse); acceptance decides", async () => {
+    const tmp = makeTempDir("warden-py-not-worse-");
+    createdTempDirs.push(tmp);
+    const runId = "run-warden-py-not-worse";
+    const { gitDir, runsDir, runDir, worktreeDir, baseSha } = initGitRepoAndWorktree(
+      tmp,
+      runId,
+      {
+        "requirements.txt": "pytest>=7.0\n",
+        "tests/test_app.py": "def test_fail():\n    assert False\n",
+      }
+    );
+    const calls: RecordedCall[] = [];
+    const specs: SandboxSpec[] = [];
+    const backend = createFakeAuditBackend(calls, specs, (argv) =>
+      argv.includes("pytest") ? 1 : 0
+    );
+    const { dispatcher, task } = createDispatcher(
+      tmp,
+      runsDir,
+      runDir,
+      gitDir,
+      runId,
+      baseSha,
+      backend
+    );
+    (dispatcher as any).options.baselineTestsPassed = false;
+
+    const verdict = await (dispatcher as any).defaultWardenReview(
+      task,
+      makeCandidate(),
+      "python -c ok",
+      worktreeDir
+    );
+    const tests = verdict.checks?.tests as any;
+    assert.equal(tests?.ok, true);
+    assert.match(String(tests?.reason), /still fail \(exit 1\), as they did at the baseline; not worse/);
+    assert.equal((verdict.checks?.accept as any)?.ok, true);
+    assert.equal(verdict.approved, true);
+
+    // Once tests have passed for some candidate, a later failure is a regression.
+    (dispatcher as any).testsPassedSinceBaseline = true;
+    const later = await (dispatcher as any).defaultWardenReview(
+      task,
+      makeCandidate(),
+      "python -c ok",
+      worktreeDir
+    );
+    assert.equal((later.checks?.tests as any)?.ok, false);
+    assert.equal(later.approved, false);
   });
 
   it("treats exit code 5 as no tests found and decides the audit by acceptance", async () => {

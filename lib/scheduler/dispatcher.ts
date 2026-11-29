@@ -196,6 +196,14 @@ export interface TaskPipelineRunOptions {
  */
 export interface TaskDispatcherOptions {
   runId: string;
+  /**
+   * Whether the repository's own tests passed at the Exhume baseline (true),
+   * did not pass (false) or are unknown (null/undefined). While the baseline did
+   * not pass and no audited candidate has made them pass since, a candidate whose
+   * tests still fail is "not worse" and is decided by its acceptance command; once
+   * tests have passed, a failure is a regression and rejects the candidate.
+   */
+  baselineTestsPassed?: boolean | null;
   scheduler: Scheduler;
   gitService: GitService;
   host?: RuntimeHost;
@@ -271,6 +279,8 @@ export class TaskDispatcher {
   readonly maxSteps?: number;
   readonly stallThreshold: number;
   readonly options: TaskDispatcherOptions;
+  /** True once an audited candidate's repository tests passed in the auditbox. */
+  private testsPassedSinceBaseline = false;
 
   private isStoppedState = false;
   private isPausedState = false;
@@ -2413,7 +2423,7 @@ export class TaskDispatcher {
           ? await runAuditTestCmd("accept")
           : { ok: true, exitCode: 0, ref: "cmd:acceptance-default", reason: undefined };
 
-        const testsCheck: ReviewCheckResult = !hasManifest
+        const rawTestsCheck: ReviewCheckResult = !hasManifest
           ? {
               ok: false,
               ref: "cmd:no-manifest",
@@ -2431,6 +2441,29 @@ export class TaskDispatcher {
           : hasTests && testCmd.length > 0
           ? await runAuditTestCmd("tests")
           : { ok: true, exitCode: 0, ref: "cmd:no-test-script", reason: undefined };
+
+        // Not worse than before: a repository whose own tests never passed (at
+        // the baseline, nor for any audited candidate since) cannot be asked to
+        // pass them in one intermediate task. Install failures still reject.
+        const ranTests = installCheck.ok && hasManifest && hasTests && testCmd.length > 0;
+        if (ranTests && rawTestsCheck.ok && rawTestsCheck.reason !== "no tests found") {
+          this.testsPassedSinceBaseline = true;
+        }
+        const testsCheck: ReviewCheckResult =
+          ranTests &&
+          !rawTestsCheck.ok &&
+          this.options.baselineTestsPassed !== true &&
+          !this.testsPassedSinceBaseline
+            ? {
+                // No exitCode here: a non-zero exit code is read as a failed
+                // check; the real exit code stays in the reason and the log ref.
+                ok: true,
+                ref: rawTestsCheck.ref,
+                reason: `Repository tests still fail (exit ${
+                  typeof rawTestsCheck.exitCode === "number" ? rawTestsCheck.exitCode : "unknown"
+                }), as they did at the baseline; not worse. The final check still requires them to pass.`,
+              }
+            : rawTestsCheck;
 
         return buildVerdictRecord(candidate.candidateSha, {
           diff: candidate.diff,

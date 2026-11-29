@@ -1470,6 +1470,12 @@ export class RunOrchestrator extends EventEmitter {
         gitDir,
         baseSha,
         boxImage: this.resolveBoxImage(this.host.backend),
+        baselineTestsPassed:
+          handle.deathCertificate?.test?.status === "passed"
+            ? true
+            : handle.deathCertificate?.test
+            ? false
+            : null,
         workerRunner: this.options.workerRunner,
         wardenRunner: this.options.wardenRunner,
         wardenReviewer: this.options.wardenReviewer,
