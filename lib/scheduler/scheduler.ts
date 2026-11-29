@@ -520,6 +520,16 @@ export class Scheduler {
       if (!target || (target.state !== "failed" && target.state !== "blocked")) {
         continue;
       }
+      // Every task that replaces this one must merge first; until then the
+      // replacement is incomplete.
+      const replacements = this._tasks.filter((t) =>
+        String(t.supersedes ?? "")
+          .split(/[\s,]+/)
+          .includes(id)
+      );
+      if (replacements.some((t) => t.state !== "merged")) {
+        continue;
+      }
       const previous = target.state;
       target.previousState = previous;
       target.state = "skipped";
@@ -528,6 +538,17 @@ export class Scheduler {
         actor: this._actor,
         reason,
       });
+      // Tasks that were blocked only because the replaced task failed now
+      // depend on its replacements instead, which have merged (Req 23.10).
+      const replacementIds = replacements.map((t) => t.id);
+      for (const depId of [...target.dependents]) {
+        const dep = this._taskMap.get(depId);
+        if (!dep || dep.state !== "blocked" || ids.includes(depId)) {
+          continue;
+        }
+        const rewired = dep.dependencies.flatMap((d) => (d === id ? replacementIds : [d]));
+        this.replanDependency(depId, [...new Set(rewired)]);
+      }
     }
   }
 
