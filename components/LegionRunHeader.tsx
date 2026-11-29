@@ -173,9 +173,8 @@ function LegionRunHeaderView({
     nowSentence = `Now: ${skelPrefix}running ${latestToolCall.tool}`;
   }
 
-  // Explain "not reported" once, below the meters, when any value is missing.
+  // Explain the quiet usage line once, below the meters, when any value is missing.
   const creditsNotReported = creditsUsed === null || creditsUsed === undefined;
-  const hasUnreportedValue = !toolCallsCap || !wallClockCapMinutes || creditsNotReported;
 
   // Credits display: "credits or not reported" (Requirement 37.10)
   const creditsText =
@@ -199,10 +198,22 @@ function LegionRunHeaderView({
     "creditsPerRun",
     "credits",
   ]);
+
+  // The quiet usage line shows whenever any dimension has no recorded value, so
+  // the meters never render as a grid of "Not reported" (item 4).
   const overallBudgetPercent =
     typeof budgetPercent === "number" && Number.isFinite(budgetPercent)
       ? Math.max(0, Math.min(100, budgetPercent))
       : null;
+
+  const hasUnreportedValue =
+    overallBudgetPercent === null ||
+    toolCallsPercent === null ||
+    wallClockPercent === null ||
+    creditsPercent === null ||
+    !toolCallsCap ||
+    !wallClockCapMinutes ||
+    creditsNotReported;
 
   const hasTaskProgress = typeof tasksTotal === "number" && tasksTotal > 0;
   const totalSegments = hasTaskProgress ? Math.min(tasksTotal!, 12) : PHASES.length;
@@ -424,7 +435,8 @@ function LegionRunHeaderView({
         </div>
       </div>
 
-      {/* Clocks & Budget Burn Meters */}
+      {/* Clocks & Budget Burn Meters — only recorded values render; when
+          nothing was recorded the meters collapse to one quiet line. */}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3 text-xs">
         <div className="crypt-well rounded-xl p-3">
           <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider block">
@@ -443,11 +455,11 @@ function LegionRunHeaderView({
             <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider">
               Budget Meter
             </span>
-            <span className="font-mono text-[var(--fg-bone)] tabular-nums font-medium">
-              {overallBudgetPercent !== null
-                ? `${Math.round(overallBudgetPercent)}%`
-                : "Not reported"}
-            </span>
+            {overallBudgetPercent !== null ? (
+              <span className="font-mono text-[var(--fg-bone)] tabular-nums font-medium">
+                {Math.round(overallBudgetPercent)}%
+              </span>
+            ) : null}
           </div>
           {overallBudgetPercent !== null ? (
             <div className="h-1.5 w-full rounded-full bg-[var(--bg-abyss)] overflow-hidden border border-[var(--border-hairline)]">
@@ -458,9 +470,7 @@ function LegionRunHeaderView({
                 style={{ width: `${Math.round(overallBudgetPercent)}%` }}
               />
             </div>
-          ) : (
-            <div className="h-1.5 w-full rounded-full bg-[var(--bg-abyss)] border border-[var(--border-hairline)]" />
-          )}
+          ) : null}
         </div>
 
         <div className="crypt-well rounded-xl p-3 space-y-2">
@@ -468,10 +478,11 @@ function LegionRunHeaderView({
             <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider">
               Tool Calls Meter
             </span>
-            <span className="font-mono text-[var(--fg-bone)] tabular-nums font-medium">
-              {toolCallsUsed}
-              {toolCallsCap ? ` / ${toolCallsCap}` : " (cap not reported)"}
-            </span>
+            {toolCallsCap ? (
+              <span className="font-mono text-[var(--fg-bone)] tabular-nums font-medium">
+                {toolCallsUsed} / {toolCallsCap}
+              </span>
+            ) : null}
           </div>
           {toolCallsPercent !== null ? (
             <div className="h-1.5 w-full rounded-full bg-[var(--bg-abyss)] overflow-hidden border border-[var(--border-hairline)]">
@@ -482,12 +493,7 @@ function LegionRunHeaderView({
                 style={{ width: `${Math.round(toolCallsPercent)}%` }}
               />
             </div>
-          ) : (
-            <div className="flex items-center justify-between gap-2">
-              <div className="h-1.5 flex-1 rounded-full bg-[var(--bg-abyss)] border border-[var(--border-hairline)]" />
-              <span className="text-xs text-[var(--fg-dust)] shrink-0">Not reported</span>
-            </div>
-          )}
+          ) : null}
         </div>
 
         <div className="crypt-well rounded-xl p-3 space-y-2">
@@ -495,10 +501,11 @@ function LegionRunHeaderView({
             <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider">
               Wall Clock Meter
             </span>
-            <span className="font-mono text-[var(--fg-bone)] tabular-nums font-medium">
-              {wallClockMinutes}m
-              {wallClockCapMinutes ? ` / ${wallClockCapMinutes}m` : " (cap not reported)"}
-            </span>
+            {wallClockCapMinutes ? (
+              <span className="font-mono text-[var(--fg-bone)] tabular-nums font-medium">
+                {wallClockMinutes}m / {wallClockCapMinutes}m
+              </span>
+            ) : null}
           </div>
           {wallClockPercent !== null ? (
             <div className="h-1.5 w-full rounded-full bg-[var(--bg-abyss)] overflow-hidden border border-[var(--border-hairline)]">
@@ -509,12 +516,7 @@ function LegionRunHeaderView({
                 style={{ width: `${Math.round(wallClockPercent)}%` }}
               />
             </div>
-          ) : (
-            <div className="flex items-center justify-between gap-2">
-              <div className="h-1.5 flex-1 rounded-full bg-[var(--bg-abyss)] border border-[var(--border-hairline)]" />
-              <span className="text-xs text-[var(--fg-dust)] shrink-0">Not reported</span>
-            </div>
-          )}
+          ) : null}
         </div>
 
         <div className="crypt-well rounded-xl p-3 space-y-2">
@@ -522,9 +524,11 @@ function LegionRunHeaderView({
             <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider">
               Credits Meter
             </span>
-            <span className="font-mono text-[var(--fg-bone)] tabular-nums font-medium">
-              {creditsText}
-            </span>
+            {creditsUsed !== null && creditsUsed !== undefined ? (
+              <span className="font-mono text-[var(--fg-bone)] tabular-nums font-medium">
+                {creditsText}
+              </span>
+            ) : null}
           </div>
           {creditsPercent !== null ? (
             <div className="h-1.5 w-full rounded-full bg-[var(--bg-abyss)] overflow-hidden border border-[var(--border-hairline)]">
@@ -535,12 +539,7 @@ function LegionRunHeaderView({
                 style={{ width: `${Math.round(creditsPercent)}%` }}
               />
             </div>
-          ) : (
-            <div className="flex items-center justify-between gap-2">
-              <div className="h-1.5 flex-1 rounded-full bg-[var(--bg-abyss)] border border-[var(--border-hairline)]" />
-              <span className="text-xs text-[var(--fg-dust)] shrink-0">Not reported</span>
-            </div>
-          )}
+          ) : null}
         </div>
       </div>
 
@@ -549,7 +548,7 @@ function LegionRunHeaderView({
           className="text-xs text-[var(--fg-ash)]"
           data-testid="legion-not-reported-note"
         >
-          A value shows as not reported when the run did not record it.
+          Usage and cost were not tracked for this run.
           {creditsNotReported ? " Credits are not reported by the CLI." : ""}
         </p>
       )}

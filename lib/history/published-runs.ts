@@ -2,6 +2,9 @@ import { type RunRecord, type RunStore } from "@/lib/runs/run-store";
 import { EventStore, type EventEnvelope } from "@/lib/events/event-store";
 import { parseRepoInput } from "@/lib/grimoire/normalize";
 import { hasAdminPublishEvent, isRunRemoved } from "@/lib/history/run-visibility";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { resolveRunArtifactDirs } from "@/lib/runtime/store-context";
 
 export interface SkeletonInfo {
   role: string;
@@ -43,6 +46,10 @@ export interface PublishedRunRecord {
   date: string;
   skeletons?: SkeletonInfo[];
   events?: EventEnvelope[];
+  /** The run report markdown, when the run's files carry it (engine version). */
+  report?: string;
+  /** Distinct model ids from `skeleton.raised` events, when recorded. */
+  models?: string[];
 }
 
 export interface PublishedRunsOptions {
@@ -156,6 +163,60 @@ function extractKiroEvidence(
 }
 
 /**
+ * Reads the distinct model ids from a run's `skeleton.raised` events (or the
+ * recorded metadata fallback). Returns an empty list when none was recorded.
+ */
+function extractRecordedModels(
+  eventStore: EventStore | null,
+  run: RunRecord
+): string[] {
+  const models: string[] = [];
+  const add = (value: unknown) => {
+    if (typeof value === "string" && value.trim().length > 0) {
+      const model = value.trim();
+      if (!models.includes(model)) models.push(model);
+    }
+  };
+  if (eventStore) {
+    try {
+      const events = eventStore.getEvents(run.runId, { kinds: ["skeleton.raised"] });
+      for (const ev of events) {
+        const d = (ev.data ?? {}) as Record<string, unknown>;
+        add(d.modelId ?? d.model);
+      }
+    } catch {
+      // Fall through to metadata below.
+    }
+  }
+  if (models.length === 0 && run.metadata && Array.isArray((run.metadata as any).skeletons)) {
+    for (const item of (run.metadata as any).skeletons as Array<Record<string, unknown>>) {
+      add(item.modelId ?? item.model);
+    }
+  }
+  return models;
+}
+
+/**
+ * Reads the run report markdown from the run's artifact directories, when the
+ * recorded bundle carries it. The engine version is parsed from this report by
+ * the History card; nothing is invented when the file is absent.
+ */
+function extractRunReportMarkdown(run: RunRecord): string | null {
+  for (const dir of resolveRunArtifactDirs(run.runId, run)) {
+    const candidate = path.resolve(dir, "report.md");
+    if (!candidate.startsWith(path.resolve(dir) + path.sep)) continue;
+    try {
+      if (fs.existsSync(candidate)) {
+        return fs.readFileSync(candidate, "utf-8");
+      }
+    } catch {
+      // Try the next candidate directory.
+    }
+  }
+  return null;
+}
+
+/**
  * Lists the published runs served by `GET /api/history`, newest first, optionally
  * limited and optionally enriched with Kiro Skeleton evidence (`fields=kiro`).
  * This is the single in-process source shared by the route handler and the
@@ -194,6 +255,14 @@ export function listPublishedRuns(
     const date = new Date(run.createdAt).toISOString();
     const outcome = removed ? "Removed by the owner" : (run.outcome ?? null);
 
+    // The report is small and always included: the History card parses the
+    // engine version from it. Skeleton evidence stays behind fields=kiro.
+    const reportMarkdown = extractRunReportMarkdown(run);
+    // Model ids come from `skeleton.raised` events; only the distinct ids are
+    // carried so the History card can show the real model without the full
+    // skeleton evidence payload.
+    const models = extractRecordedModels(eventStore, run);
+
     const baseRecord: PublishedRunRecord = {
       runId: run.runId,
       url: run.url,
@@ -217,6 +286,8 @@ export function listPublishedRuns(
       startedAt: run.startedAt,
       endedAt: run.endedAt,
       date,
+      models: models.length > 0 ? models : undefined,
+      report: reportMarkdown ?? undefined,
     };
 
     if (isKiro) {

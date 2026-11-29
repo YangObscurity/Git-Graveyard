@@ -1451,6 +1451,11 @@ function finalizeCryptMap(state: CryptFoldState): CryptMap {
   if (staffResidents.length > 0) {
     const staffWaiting = staffResidents.some((r) => needsYouSkeletonIds.has(r.id));
     const staffRunning = staffResidents.some((r) => r.mascotState === "working");
+    // The Staff plot (planner) is done once its work finished or the run
+    // finished, never "Pending" after the run is done (Requirement 26 / UI).
+    const staffDone =
+      state.runView.phase === "done" ||
+      (staffResidents.length > 0 && staffResidents.every((r) => r.retired));
     plots.push({
       id: "staff",
       kind: "staff",
@@ -1461,7 +1466,13 @@ function finalizeCryptMap(state: CryptFoldState): CryptMap {
       merged: 0,
       total: 0,
       residents: staffResidents,
-      status: staffWaiting ? "waiting" : staffRunning ? "running" : "pending",
+      status: staffWaiting
+        ? "waiting"
+        : staffRunning
+        ? "running"
+        : staffDone
+        ? "merged"
+        : "pending",
       wardenBadge: null,
     });
   }

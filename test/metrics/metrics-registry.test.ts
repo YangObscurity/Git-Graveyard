@@ -50,6 +50,10 @@ import {
   NO_ESTIMATE_YET,
   type MetricValue,
 } from "../../lib/metrics/formatters";
+import {
+  describeRecordedFacts,
+  extractEngineVersionFromReport,
+} from "../../components/HistoryList";
 
 const ALL_IDS: MetricId[] = [
   "M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10",
@@ -445,5 +449,34 @@ describe("formatMetric dispatcher", () => {
       assert.equal(typeof v.available, "boolean", id);
       assert.ok(Array.isArray(v.numbers), id);
     }
+  });
+});
+
+describe("honest history facts (item 4): recorded models/engine only", () => {
+  it("extracts the engine version from a run report's Engine Version line", () => {
+    const md =
+      "# Run Report\n\n- **Engine Version:** `7f5f8996aad628ab79d498f990bec4c9fbd89a9d9fc64431e3bf1b5ae0f733b8`\n";
+    assert.equal(
+      extractEngineVersionFromReport(md),
+      "7f5f8996aad628ab79d498f990bec4c9fbd89a9d9fc64431e3bf1b5ae0f733b8"
+    );
+    assert.equal(extractEngineVersionFromReport("no engine line"), null);
+    assert.equal(extractEngineVersionFromReport(undefined), null);
+  });
+
+  it("uses recorded model ids from skeleton.raised and engine from the report", () => {
+    const facts = describeRecordedFacts({
+      runId: "r1",
+      models: ["claude-haiku-5.5"],
+      report: "- **Engine Version:** `abc123`\n",
+    });
+    assert.deepEqual(facts.models, ["claude-haiku-5.5"]);
+    assert.equal(facts.engineVersion, "abc123");
+  });
+
+  it("returns no models/engine when nothing was recorded (never invents)", () => {
+    const facts = describeRecordedFacts({ runId: "r2" });
+    assert.deepEqual(facts.models, []);
+    assert.equal(facts.engineVersion, null);
   });
 });

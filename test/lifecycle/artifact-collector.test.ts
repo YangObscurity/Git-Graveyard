@@ -261,3 +261,66 @@ test("artifact-collector: GitService exportAllPatch integration", async (t) => {
   assert.equal((exportedOptions as ExportAllPatchOptions).baseSha, "base1234567890");
   assert.ok(await collector.verifyIntegrity("patch"));
 });
+
+test("artifact-collector: events artifact is frozen and survives later events", async (t) => {
+  const tmpDir = await fs.promises.mkdtemp(
+    path.join(os.tmpdir(), "artifact-freeze-test-")
+  );
+  t.after(async () => {
+    try {
+      await fs.promises.rm(tmpDir, { recursive: true, force: true });
+    } catch {
+      // Ignore cleanup error
+    }
+  });
+
+  const runId = "freeze-run-1";
+  const artifactsDir = path.join(tmpDir, "artifacts");
+  const emitted: EventEnvelope[] = [];
+  const collector = new ArtifactCollector({
+    runId,
+    artifactsDir,
+    emit: (ev) => {
+      emitted.push(ev);
+    },
+  });
+
+  // The events recorded so far (as the orchestrator would snapshot them).
+  const snapshot: EventEnvelope[] = [
+    { runId, seq: 1, ts: 1, kind: "run.started", actor: "necromancer", data: { refs: [] } },
+    { runId, seq: 2, ts: 2, kind: "task.merged", actor: "skeleton", data: { refs: [] } },
+  ];
+  const eventsArtifact = await collector.collectEventsSnapshot(snapshot);
+  const recordedSha = eventsArtifact.sha256;
+  const readyEvent = emitted.find(
+    (e) => e.kind === "artifact.ready" && e.data.kind === "events"
+  );
+  assert.ok(readyEvent);
+  assert.equal(readyEvent!.data.sha256, recordedSha);
+
+  // Append more events to the run's top-level log (NOT the artifact). The
+  // artifact file on disk must keep the exact bytes its hash committed to.
+  const topLevelLog = path.join(tmpDir, "events.ndjson");
+  const laterEvents: EventEnvelope[] = [
+    ...snapshot,
+    { runId, seq: 3, ts: 3, kind: "run.done", actor: "necromancer", data: { refs: [] } },
+    { runId, seq: 4, ts: 4, kind: "admin.publish", actor: "admin", data: { refs: [] } },
+  ];
+  fs.writeFileSync(
+    topLevelLog,
+    laterEvents.map((e) => JSON.stringify(e) + "\n").join(""),
+    "utf-8"
+  );
+
+  // The artifact file's sha256 still equals the recorded one.
+  const artifactPath = path.join(artifactsDir, "events.ndjson");
+  const onDisk = fs.readFileSync(artifactPath);
+  assert.equal(computeArtifactSha256(onDisk), recordedSha);
+  assert.equal(await verifyArtifactIntegrity(artifactPath, recordedSha), true);
+  assert.equal(await collector.verifyIntegrity("events"), true);
+
+  // And it does NOT contain the later events (frozen snapshot).
+  const text = onDisk.toString("utf-8");
+  assert.ok(!text.includes("run.done"));
+  assert.ok(!text.includes("admin.publish"));
+});
