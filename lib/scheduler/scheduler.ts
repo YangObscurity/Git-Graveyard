@@ -510,18 +510,25 @@ export class Scheduler {
     if (!merged || !merged.supersedes) {
       return;
     }
-    const target = this._taskMap.get(merged.supersedes);
-    if (!target || target.state !== "failed") {
-      return;
-    }
     const reason = `Superseded by ${mergedTaskId}`;
-    target.previousState = target.state;
-    target.state = "skipped";
-    target.rejectionReason = reason;
-    this.emitTaskStateEvent(target, "skipped", "failed", {
-      actor: this._actor,
-      reason,
-    });
+    const ids = String(merged.supersedes)
+      .split(/[\s,]+/)
+      .map((id) => id.trim())
+      .filter((id) => id.length > 0);
+    for (const id of ids) {
+      const target = this._taskMap.get(id);
+      if (!target || (target.state !== "failed" && target.state !== "blocked")) {
+        continue;
+      }
+      const previous = target.state;
+      target.previousState = previous;
+      target.state = "skipped";
+      target.rejectionReason = reason;
+      this.emitTaskStateEvent(target, "skipped", previous, {
+        actor: this._actor,
+        reason,
+      });
+    }
   }
 
   // ---------------------------------------------------------------------------
