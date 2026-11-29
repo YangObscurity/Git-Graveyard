@@ -3,6 +3,7 @@
 import React, { useEffect, useState, useMemo, useCallback } from "react";
 import Link from "next/link";
 import type { EventEnvelope } from "@/lib/events/types";
+import { ReplayStage } from "@/components/replay/ReplayStage";
 import { summarizeEvent } from "@/lib/ui/event-summary";
 import { routes } from "@/lib/ui/run-routes";
 import { StateGlyph } from "@/components/ui/StateGlyph";
@@ -42,6 +43,8 @@ export interface ReplayPlayerProps {
   autoPlay?: boolean;
   /** Explicit error message (tests and SSR); when omitted the player fetches. */
   initialError?: string | null;
+  /** Start the stage's 10-second 2x intro from the first event on load. */
+  intro?: boolean;
 }
 
 export interface ReplayTimelineEvent {
@@ -176,6 +179,7 @@ export function ReplayPlayer({
   to,
   autoPlay = false,
   initialError,
+  intro = false,
 }: ReplayPlayerProps) {
   const [events, setEvents] = useState<EventEnvelope[]>(initialEvents ?? []);
   const [loading, setLoading] = useState<boolean>(initialEvents === undefined);
@@ -335,6 +339,47 @@ export function ReplayPlayer({
     return timeline.slice(0, count);
   }, [timeline, playbackIndex]);
 
+  // The stage and the event list share one cursor: playbackIndex.
+  const stageEvents = useMemo(
+    () =>
+      timeline
+        .filter((item): item is ReplayTimelineEvent => item.type === "event")
+        .map((item) => item.event),
+    [timeline]
+  );
+  const stageCursor = useMemo(
+    () => visibleItems.filter((item) => item.type === "event").length,
+    [visibleItems]
+  );
+  const handleStageCursorChange = useCallback(
+    (nextCursor: number) => {
+      const target = Math.max(0, Math.min(stageEvents.length, Math.floor(nextCursor)));
+      if (target === 0) {
+        setPlaybackIndex(0);
+        return;
+      }
+      let seen = 0;
+      for (let i = 0; i < timeline.length; i++) {
+        if (timeline[i].type === "event") {
+          seen += 1;
+          if (seen === target) {
+            setPlaybackIndex(i + 1);
+            return;
+          }
+        }
+      }
+      setPlaybackIndex(timeline.length);
+    },
+    [stageEvents.length, timeline]
+  );
+  const [introTrigger, setIntroTrigger] = useState<number>(0);
+  useEffect(() => {
+    if (intro && stageEvents.length > 0) {
+      setIsPlaying(false);
+      setIntroTrigger((n) => (n === 0 ? 1 : n));
+    }
+  }, [intro, stageEvents.length]);
+
   const lastVisibleEvent = useMemo(() => {
     for (let i = visibleItems.length - 1; i >= 0; i--) {
       const item = visibleItems[i];
@@ -379,6 +424,10 @@ export function ReplayPlayer({
     function onKeyDown(e: KeyboardEvent) {
       if (isShortcutsDisabled()) return;
       const target = e.target as HTMLElement | null;
+      // Keys pressed inside the stage are handled by its own timeline.
+      if (target && typeof target.closest === "function" && target.closest('[data-testid="replay-stage"]')) {
+        return;
+      }
       if (
         target &&
         (target.tagName === "INPUT" ||
@@ -524,7 +573,7 @@ export function ReplayPlayer({
     );
 
     return (
-      <div className="sticky bottom-3 z-30 max-w-6xl mx-auto px-4 sm:px-6">
+      <div className="max-w-6xl mx-auto px-4 sm:px-6">
         <div className="crypt-panel-engraved rounded-2xl bg-[var(--bg-glass)] backdrop-blur-md p-4 sm:p-5 space-y-3.5 shadow-2xl">
           {/* Interactive Timeline Scrubber Track */}
           <div className="space-y-2">
@@ -779,7 +828,38 @@ export function ReplayPlayer({
     >
       {renderBanner()}
 
+      {stageEvents.length > 0 && (
+        <section
+          data-testid="replay-stage-panel"
+          aria-label="Replay stage"
+          className="max-w-[1600px] mx-auto px-4 sm:px-6"
+        >
+          <div className="flex items-center justify-end mb-2">
+            <button
+              type="button"
+              data-testid="replay-play-intro"
+              onClick={() => {
+                setIsPlaying(false);
+                setIntroTrigger((n) => n + 1);
+              }}
+              className="px-3 py-1.5 rounded-lg text-xs border border-[var(--border-hairline)] bg-[var(--bg-recessed)] text-[var(--fg-bone)] hover:border-[var(--kiro-purple)] transition-colors"
+            >
+              Play 10s intro
+            </button>
+          </div>
+          <ReplayStage
+            events={stageEvents}
+            cursor={stageCursor}
+            onCursorChange={handleStageCursorChange}
+            introTrigger={introTrigger}
+          />
+        </section>
+      )}
+
       <div className="max-w-6xl mx-auto px-4 sm:px-6 space-y-3">
+        <h2 className="text-xs uppercase tracking-wider text-[var(--fg-ash)] pt-2">
+          Event log
+        </h2>
         {visibleItems.map((item, idx) => {
           if (item.type === "gap") {
             const gapLabel =
