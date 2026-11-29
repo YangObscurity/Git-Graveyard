@@ -261,6 +261,13 @@ export interface TaskDispatcherOptions {
   approvalManager?: ApprovalManager;
   /** Optional ask manager monitored for stall and reset signals. */
   askManager?: AskManager;
+  /**
+   * Invoked when the dispatch loop would otherwise finish because every task is
+   * terminal. Return `true` to keep the loop running (a bounded re-plan appended
+   * new tasks), or `false`/nothing to let the run complete. This is how a failed
+   * task triggers a re-plan instead of draining the run as partial.
+   */
+  onBeforeComplete?: () => Promise<boolean> | boolean;
 }
 
 /**
@@ -1479,14 +1486,17 @@ export class TaskDispatcher {
       if (this.isGracefulStopState) {
         return this.buildResult("stopped", this.stopReason);
       }
-      if (this.scheduler.isAllTerminal()) {
-        return this.buildResult("completed");
-      }
       if (this.scheduler.isStopRequested) {
         return this.buildResult("stopped", this.scheduler.stopReason);
       }
       if (this.scheduler.isBudgetExceeded) {
         return this.buildResult("stopped", this.scheduler.budgetReason);
+      }
+      if (this.scheduler.isAllTerminal()) {
+        if (await this.maybeReplanBeforeComplete()) {
+          continue;
+        }
+        return this.buildResult("completed");
       }
       // Refuse to hand out a new task once the run's budget is exhausted.
       if (!this.enforcePromptBudget("dispatcher")) {
@@ -1499,6 +1509,9 @@ export class TaskDispatcher {
       if (!this.scheduler.canDispatch()) {
         if (this.activeTasks.size === 0) {
           if (this.scheduler.isAllTerminal()) {
+            if (await this.maybeReplanBeforeComplete()) {
+              continue;
+            }
             return this.buildResult("completed");
           }
           return this.buildResult("idle");
@@ -1517,6 +1530,23 @@ export class TaskDispatcher {
       this.scheduler.isAllTerminal() ? "completed" : "stopped",
       this.stopReason
     );
+  }
+
+  /**
+   * Gives the run a chance to re-plan before the loop drains. Returns `true` when
+   * the hook appended new tasks and the loop must keep dispatching. A hook error
+   * never crashes the loop; the run completes normally instead.
+   */
+  private async maybeReplanBeforeComplete(): Promise<boolean> {
+    const hook = this.options.onBeforeComplete;
+    if (typeof hook !== "function") {
+      return false;
+    }
+    try {
+      return (await hook()) === true;
+    } catch {
+      return false;
+    }
   }
 
   /**

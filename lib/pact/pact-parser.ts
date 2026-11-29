@@ -69,6 +69,13 @@ export interface PactTask {
   ruleIds: RuleId[];
   rules: RuleId[];
   line: number;
+  /**
+   * Optional re-plan only field naming the failed task this task supersedes
+   * (e.g. "T2"). Accepted by the parser only when `allowSupersedes` is set,
+   * which the re-plan flow passes; an initial Pact that names `supersedes`
+   * fails grammar validation.
+   */
+  supersedes?: string;
 }
 
 export interface PactParseSuccess {
@@ -96,6 +103,18 @@ export interface PactParserOptions {
     argv: string[]
   ) => "allowed" | "needs_approval" | "blocked" | boolean;
   isCommandBlocked?: (command: string) => boolean;
+  /**
+   * When true, the optional `- supersedes:` metadata bullet is accepted. This is
+   * set only by the re-plan flow so a failed task can be superseded by an added
+   * task; an initial Pact that names `supersedes` fails grammar validation.
+   */
+  allowSupersedes?: boolean;
+  /**
+   * Task ids that already exist outside this Pact (e.g. already-merged tasks in a
+   * re-plan). A dependency on one of these is valid even though the task is not
+   * defined in this Pact. Only set by the re-plan flow.
+   */
+  existingTaskIds?: readonly string[];
 }
 
 const REQUIRED_METADATA_KEYS = [
@@ -346,7 +365,7 @@ interface RawTaskAccumulator {
   id: string;
   title: string;
   line: number;
-  metadata: Partial<Record<MetadataKey, RawMetadataEntry>>;
+  metadata: Partial<Record<MetadataKey | "supersedes", RawMetadataEntry>>;
   dependsLine?: number;
 }
 
@@ -553,7 +572,10 @@ export function parsePact(
       const rawKey = bulletMatch[1].toLowerCase();
       const rawValue = bulletMatch[2].trim();
 
-      if (!METADATA_KEY_SET.has(rawKey)) {
+      const isSupersedesKey = rawKey === "supersedes";
+      const supersedesAllowed = isSupersedesKey && options?.allowSupersedes === true;
+
+      if (!METADATA_KEY_SET.has(rawKey) && !supersedesAllowed) {
         errors.push({
           code: PactErrorCodes.UNKNOWN_METADATA,
           line: lineNumber,
@@ -563,7 +585,7 @@ export function parsePact(
         continue;
       }
 
-      const key = rawKey as MetadataKey;
+      const key = (supersedesAllowed ? "supersedes" : rawKey) as MetadataKey | "supersedes";
       if (currentTask.metadata[key]) {
         errors.push({
           code: PactErrorCodes.DUPLICATE_METADATA,
@@ -737,6 +759,12 @@ export function parsePact(
       dependencies.push(...parsedDepends);
     }
 
+    // Optional re-plan only field: which failed task this task supersedes.
+    const supersedesEntry = acc.metadata.supersedes;
+    const supersedesValue = supersedesEntry
+      ? cleanToken(supersedesEntry.value)
+      : undefined;
+
     validatedTasks.push({
       id: taskId,
       title: acc.title,
@@ -754,11 +782,16 @@ export function parsePact(
       ruleIds,
       rules: ruleIds,
       line: acc.line,
+      ...(supersedesValue ? { supersedes: supersedesValue } : {}),
     });
   }
 
-  // Cross-task dependency validation (Requirement 12.7)
-  const definedTaskIds = new Set(accumulators.map((t) => t.id));
+  // Cross-task dependency validation (Requirement 12.7). In re-plan mode the
+  // already-existing (e.g. merged) task ids count as defined dependencies.
+  const definedTaskIds = new Set<string>(accumulators.map((t) => t.id));
+  for (const existingId of options?.existingTaskIds ?? []) {
+    definedTaskIds.add(existingId);
+  }
 
   // 1. Missing dependency check
   for (const acc of accumulators) {

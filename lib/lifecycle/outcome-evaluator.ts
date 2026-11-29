@@ -31,6 +31,8 @@ export interface TaskStateSummary {
   readonly noneMerged: boolean;
   readonly hasFailures: boolean;
   readonly hasUnfinished: boolean;
+  /** Tasks skipped because a superseding task merged (resolved re-plan). */
+  readonly superseded: number;
 }
 
 export interface FinalCheckStatus {
@@ -211,6 +213,7 @@ export function summarizeTaskStates(
     }
   }
 
+  const superseded = tasks.filter((t) => isSupersededResolved(t, tasks)).length;
   const total = tasks.length;
   const terminalCount = merged + failed + abandoned + skipped;
   const allTerminal = total > 0 && terminalCount === total;
@@ -234,7 +237,36 @@ export function summarizeTaskStates(
     noneMerged,
     hasFailures,
     hasUnfinished,
+    superseded,
   };
+}
+
+/**
+ * True when a task was skipped with a "Superseded by <id>" reason and the task
+ * it names has merged. Such a task is a resolved re-plan, not incomplete work.
+ */
+export function isSupersededResolved(
+  task: TaskItemInput,
+  allTasks: readonly TaskItemInput[]
+): boolean {
+  if (!task || typeof task !== "object") {
+    return false;
+  }
+  if (String(task.state ?? "").trim().toLowerCase() !== "skipped") {
+    return false;
+  }
+  const reason = typeof task.reason === "string" ? task.reason : "";
+  const match = /superseded by\s+(T\d+)/i.exec(reason);
+  if (!match) {
+    return false;
+  }
+  const supersedingId = match[1];
+  return allTasks.some(
+    (other) =>
+      other !== task &&
+      String(other.id ?? "") === supersedingId &&
+      String(other.state ?? "").trim().toLowerCase() === "merged"
+  );
 }
 
 function parseBool(val: unknown): boolean | null {
@@ -492,14 +524,19 @@ export function evaluateReportOutcome(
   }
 
   // Case: Some tasks were merged, but not all tasks succeeded
-  // (some tasks failed, abandoned, were skipped, or left open)
+  // (some tasks failed, abandoned, were skipped, or left open). A task skipped
+  // because a superseding task merged is a resolved re-plan, not incomplete work:
+  // it is excluded from both the skipped count and the effective total.
+  const supersededCount = summary.superseded;
+  const effectiveSkipped = Math.max(0, summary.skipped - supersededCount);
+  const effectiveTotal = Math.max(0, totalCount - supersededCount);
   const hasIncompleteTasks =
-    totalCount > 0 &&
+    effectiveTotal > 0 &&
     (failedCount > 0 ||
       summary.abandoned > 0 ||
-      summary.skipped > 0 ||
+      effectiveSkipped > 0 ||
       summary.open > 0 ||
-      mergedCount < totalCount);
+      mergedCount < effectiveTotal);
 
   if (mergedCount > 0 && hasIncompleteTasks) {
     // When some tasks succeeded but others didn't -> partial
@@ -609,6 +646,7 @@ export function evaluateReportOutcomeWithDetails(
   evidence.push(`tasks.failed:${summary.failed}`);
   evidence.push(`tasks.abandoned:${summary.abandoned}`);
   evidence.push(`tasks.skipped:${summary.skipped}`);
+  evidence.push(`tasks.superseded:${summary.superseded}`);
 
   let reasonDesc: string;
   switch (outcome) {
