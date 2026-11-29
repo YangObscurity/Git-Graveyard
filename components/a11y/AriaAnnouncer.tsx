@@ -296,7 +296,7 @@ export function AccessibilityControls() {
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs font-mono text-parchment">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-ash uppercase tracking-wider text-[11px]">
+        <span className="text-ash uppercase tracking-wider text-xs">
           Accessibility:
         </span>
         <button

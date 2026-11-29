@@ -195,7 +195,7 @@ export function UiDebugGallery({
               <Mascot role="necromancer" size={36} />
             </div>
             <div>
-              <div className="text-[10px] uppercase tracking-[0.2em] text-ash font-semibold">
+              <div className="text-xs uppercase tracking-[0.2em] text-ash font-semibold">
                 SYNTHETIC ZERO-NETWORK SHOWCASE LAB
               </div>
               <h1 className="font-serif-ritual text-2xl md:text-3xl font-bold text-bone">
@@ -287,7 +287,7 @@ export function UiDebugGallery({
         <div className="pt-4 border-t border-white/10 grid grid-cols-1 xl:grid-cols-3 gap-4">
           {/* 1. Global State Matrix Switcher */}
           <div className="space-y-1.5">
-            <div className="text-[10px] uppercase tracking-wider text-dust">
+            <div className="text-xs uppercase tracking-wider text-dust">
               Global State Matrix
             </div>
             <div className="flex flex-wrap gap-1.5" role="group" aria-label="State matrix presets">
@@ -314,7 +314,7 @@ export function UiDebugGallery({
 
           {/* 2. Viewport Width Previewer */}
           <div className="space-y-1.5">
-            <div className="text-[10px] uppercase tracking-wider text-dust">
+            <div className="text-xs uppercase tracking-wider text-dust">
               Viewport Width Previewer
             </div>
             <div className="flex flex-wrap gap-1.5" role="group" aria-label="Viewport width preview">
@@ -344,7 +344,7 @@ export function UiDebugGallery({
 
           {/* 3. Section Filter */}
           <div className="space-y-1.5">
-            <div className="text-[10px] uppercase tracking-wider text-dust">
+            <div className="text-xs uppercase tracking-wider text-dust">
               Showcase Section
             </div>
             <div className="flex flex-wrap gap-1.5">
@@ -354,7 +354,7 @@ export function UiDebugGallery({
                   setActiveSection("all");
                   setFocusedElementSlug("");
                 }}
-                className={`px-2 py-1 rounded text-[11px] border cursor-pointer ${
+                className={`px-2 py-1 rounded text-xs border cursor-pointer ${
                   activeSection === "all"
                     ? "bg-[var(--kiro-purple-soft)] border-[var(--kiro-purple)] text-bone font-semibold"
                     : "bg-neutral-900/80 border-white/10 text-ash hover:text-bone"
@@ -370,7 +370,7 @@ export function UiDebugGallery({
                     setActiveSection(sec.id);
                     setFocusedElementSlug(sec.id);
                   }}
-                  className={`px-2 py-1 rounded text-[11px] border cursor-pointer ${
+                  className={`px-2 py-1 rounded text-xs border cursor-pointer ${
                     activeSection === sec.id
                       ? "bg-[var(--kiro-purple-soft)] border-[var(--kiro-purple)] text-bone font-semibold"
                       : "bg-neutral-900/80 border-white/10 text-ash hover:text-bone"
@@ -398,14 +398,14 @@ export function UiDebugGallery({
           <button
             type="button"
             onClick={() => setActionLog([])}
-            className="text-[11px] text-dust hover:text-bone cursor-pointer"
+            className="text-xs text-dust hover:text-bone cursor-pointer"
           >
             Clear Log
           </button>
         </div>
         <div
           data-testid="ui-debug-action-log"
-          className="crypt-well p-2.5 max-h-28 overflow-y-auto text-[11px] text-parchment space-y-1"
+          className="crypt-well p-2.5 max-h-28 overflow-y-auto text-xs text-parchment space-y-1"
         >
           {actionLog.length === 0 ? (
             <div className="text-dust italic">No interactions recorded yet.</div>
@@ -444,10 +444,10 @@ export function UiDebugGallery({
                       className="h-7 rounded border border-white/15"
                       style={{ backgroundColor: swatch.hex }}
                     />
-                    <div className="text-[11px] font-semibold text-bone truncate">
+                    <div className="text-xs font-semibold text-bone truncate">
                       {swatch.name}
                     </div>
-                    <div className="text-[10px] text-dust flex justify-between gap-2">
+                    <div className="text-xs text-dust flex justify-between gap-2">
                       <span>{swatch.hex}</span>
                       <span className="truncate">{swatch.role}</span>
                     </div>
@@ -456,7 +456,7 @@ export function UiDebugGallery({
               </div>
 
               <div className="space-y-2.5">
-                <div className="text-[11px] uppercase tracking-wider text-dust">
+                <div className="text-xs uppercase tracking-wider text-dust">
                   Mascot States &amp; SealBadge
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
@@ -467,7 +467,7 @@ export function UiDebugGallery({
                         className="crypt-well p-4 flex flex-col items-center justify-center gap-2 min-h-24"
                       >
                         <Mascot role="necromancer" size={44} state={state} />
-                        <span className="text-[10px] text-ash uppercase">{state}</span>
+                        <span className="text-xs text-ash uppercase">{state}</span>
                       </div>
                     )
                   )}
@@ -477,7 +477,7 @@ export function UiDebugGallery({
                       className="crypt-well p-4 flex flex-col items-center justify-center gap-2 min-h-24"
                     >
                       <SealBadge variant={variant} size={40} />
-                      <span className="text-[10px] text-ash uppercase">
+                      <span className="text-xs text-ash uppercase">
                         SealBadge ({variant})
                       </span>
                     </div>
@@ -486,7 +486,7 @@ export function UiDebugGallery({
               </div>
 
               <div className="space-y-2.5">
-                <div className="text-[11px] uppercase tracking-wider text-dust">
+                <div className="text-xs uppercase tracking-wider text-dust">
                   Skeleton Mascot Roles
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
@@ -496,7 +496,7 @@ export function UiDebugGallery({
                       className="crypt-well p-3 flex flex-col items-center justify-center gap-2"
                     >
                       <Mascot role={role} size={40} state="idle" />
-                      <span className="text-[10px] text-ash uppercase truncate max-w-full">
+                      <span className="text-xs text-ash uppercase truncate max-w-full">
                         {role}
                       </span>
                     </div>
@@ -548,7 +548,7 @@ export function UiDebugGallery({
               </div>
 
               <div className="space-y-3">
-                <div className="text-[11px] uppercase tracking-wider text-dust">
+                <div className="text-xs uppercase tracking-wider text-dust">
                   HealthBadge Verdicts
                 </div>
                 <div className="flex flex-wrap gap-2.5">
@@ -559,7 +559,7 @@ export function UiDebugGallery({
               </div>
 
               <div className="space-y-3">
-                <div className="text-[11px] uppercase tracking-wider text-dust">
+                <div className="text-xs uppercase tracking-wider text-dust">
                   StatusPill Semantic Tones
                 </div>
                 <div className="flex flex-wrap gap-2.5">
@@ -570,7 +570,7 @@ export function UiDebugGallery({
               </div>
 
               <div className="space-y-3">
-                <div className="text-[11px] uppercase tracking-wider text-dust">
+                <div className="text-xs uppercase tracking-wider text-dust">
                   Grimoire SignalChips (click target to inspect ReceiptViewer)
                 </div>
                 <div className="flex flex-wrap gap-2.5">
@@ -589,7 +589,7 @@ export function UiDebugGallery({
               </div>
 
               <div className="space-y-2.5">
-                <div className="text-[11px] uppercase tracking-wider text-dust">
+                <div className="text-xs uppercase tracking-wider text-dust">
                   CommandRow Terminal Strips
                 </div>
                 {fixtures.commandRows.map((row, i) => (
@@ -776,14 +776,14 @@ export function UiDebugGallery({
               />
 
               <div className="space-y-2">
-                <div className="text-[11px] uppercase tracking-wider text-dust">
+                <div className="text-xs uppercase tracking-wider text-dust">
                   Standalone ReliquaryBeforeAfterTable Matrix
                 </div>
                 <ReliquaryBeforeAfterTable {...fixtures.beforeAfterTable} />
               </div>
 
               <div className="space-y-2">
-                <div className="text-[11px] uppercase tracking-wider text-dust">
+                <div className="text-xs uppercase tracking-wider text-dust">
                   Standalone ReliquaryArtifactDownloads
                 </div>
                 <ReliquaryArtifactDownloads {...fixtures.artifactDownloads} />
