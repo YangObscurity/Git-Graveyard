@@ -1,0 +1,131 @@
+{
+  "schemaVersion": "v1",
+  "baseSha": "92e1a9e06f74142b0e4852fbca5087ae58a35c4d",
+  "runId": "live-gnomon-haiku55",
+  "repoUrl": "https://github.com/paypal/gnomon",
+  "primaryLanguage": "node",
+  "packageManager": "npm",
+  "createdAt": "2026-11-29T05:21:20.434Z",
+  "healthy": false,
+  "rows": [
+    {
+      "step": "version",
+      "command": "node --version",
+      "status": "passed",
+      "exitCode": 0,
+      "durationMs": 247,
+      "logRef": "exhume-live-gnomon-haiku55-version-1795929675091",
+      "timedOut": false,
+      "oomKilled": false
+    },
+    {
+      "step": "version",
+      "command": "npm --version",
+      "status": "passed",
+      "exitCode": 0,
+      "durationMs": 608,
+      "logRef": "exhume-live-gnomon-haiku55-version-1795929675338",
+      "timedOut": false,
+      "oomKilled": false
+    },
+    {
+      "step": "install",
+      "command": "npm install --ignore-scripts",
+      "status": "passed",
+      "exitCode": 0,
+      "durationMs": 3307,
+      "logRef": "exhume-live-gnomon-haiku55-install-1795929675947",
+      "errorExcerpt": "npm notice\nnpm notice New major version of npm available! 10.9.9 -> 12.2.3\nnpm notice Changelog: https://github.com/npm/cli/releases/tag/v12.2.3\nnpm notice To update run: npm install -g npm@12.2.3\nnpm notice\n",
+      "timedOut": false,
+      "oomKilled": false
+    },
+    {
+      "step": "build",
+      "command": "build",
+      "status": "not run",
+      "reason": "no build script"
+    },
+    {
+      "step": "test",
+      "command": "npm test",
+      "status": "failed",
+      "exitCode": 1,
+      "durationMs": 1177,
+      "logRef": "exhume-live-gnomon-haiku55-test-1795929679255",
+      "errorExcerpt": "0.0108 ![REDACTED] 0.037 -- bad\nnode:internal/errors:540\n      throw error;\n      ^\n\nTypeError [ERR_INVALID_ARG_TYPE]: The \"code\" argument must be of type number. Received an instance of Error\n    at process.set [as exitCode] (node:internal/bootstrap/node:122:9)\n    at Socket.exit (node:internal/process/per_thread:235:24)\n    at Socket.emit (node:events:531:35)\n    at emitErrorNT (node:internal/streams/destroy:170:8)\n    at emitErrorCloseNT (node:internal/streams/destroy:129:3)\n    at process.processTicksAndRejections (node:internal/process/task_queues:89:21) {\n  code: 'ERR_INVALID_ARG_TYPE'\n}\n\nNode.js v22.23.5\nnode:internal/errors:540\n      throw error;\n      ^\n\nTypeError [ERR_INVALID_ARG_TYPE]: The \"code\" argument must be of type number. Received an instance of Error\n    at process.set [as exitCode] (node:internal/bootstrap/node:122:9)\n    at Socket.exit (node:internal/process/per_thread:235:24)\n    at Socket.emit (node:events:519:28)\n    at emitErrorNT (node:internal/streams/destroy:170:8)\n    at emitErrorCloseNT (node:internal/streams/destroy:129:3)\n    at process.processTicksAndRejections (node:internal/process/task_queues:89:21) {\n  code: 'ERR_INVALID_ARG_TYPE'\n}\n\nNode.js v22.23.5\n",
+      "timedOut": false,
+      "oomKilled": false
+    }
+  ],
+  "runtimes": [
+    {
+      "step": "version",
+      "command": "node --version",
+      "status": "passed",
+      "exitCode": 0,
+      "durationMs": 247,
+      "logRef": "exhume-live-gnomon-haiku55-version-1795929675091",
+      "timedOut": false,
+      "oomKilled": false
+    },
+    {
+      "step": "version",
+      "command": "npm --version",
+      "status": "passed",
+      "exitCode": 0,
+      "durationMs": 608,
+      "logRef": "exhume-live-gnomon-haiku55-version-1795929675338",
+      "timedOut": false,
+      "oomKilled": false
+    }
+  ],
+  "install": {
+    "step": "install",
+    "command": "npm install --ignore-scripts",
+    "status": "passed",
+    "exitCode": 0,
+    "durationMs": 3307,
+    "logRef": "exhume-live-gnomon-haiku55-install-1795929675947",
+    "errorExcerpt": "npm notice\nnpm notice New major version of npm available! 10.9.9 -> 12.2.3\nnpm notice Changelog: https://github.com/npm/cli/releases/tag/v12.2.3\nnpm notice To update run: npm install -g npm@12.2.3\nnpm notice\n",
+    "timedOut": false,
+    "oomKilled": false
+  },
+  "build": {
+    "step": "build",
+    "command": "build",
+    "status": "not run",
+    "reason": "no build script"
+  },
+  "test": {
+    "step": "test",
+    "command": "npm test",
+    "status": "failed",
+    "exitCode": 1,
+    "durationMs": 1177,
+    "logRef": "exhume-live-gnomon-haiku55-test-1795929679255",
+    "errorExcerpt": "0.0108 ![REDACTED] 0.037 -- bad\nnode:internal/errors:540\n      throw error;\n      ^\n\nTypeError [ERR_INVALID_ARG_TYPE]: The \"code\" argument must be of type number. Received an instance of Error\n    at process.set [as exitCode] (node:internal/bootstrap/node:122:9)\n    at Socket.exit (node:internal/process/per_thread:235:24)\n    at Socket.emit (node:events:531:35)\n    at emitErrorNT (node:internal/streams/destroy:170:8)\n    at emitErrorCloseNT (node:internal/streams/destroy:129:3)\n    at process.processTicksAndRejections (node:internal/process/task_queues:89:21) {\n  code: 'ERR_INVALID_ARG_TYPE'\n}\n\nNode.js v22.23.5\nnode:internal/errors:540\n      throw error;\n      ^\n\nTypeError [ERR_INVALID_ARG_TYPE]: The \"code\" argument must be of type number. Received an instance of Error\n    at process.set [as exitCode] (node:internal/bootstrap/node:122:9)\n    at Socket.exit (node:internal/process/per_thread:235:24)\n    at Socket.emit (node:events:519:28)\n    at emitErrorNT (node:internal/streams/destroy:170:8)\n    at emitErrorCloseNT (node:internal/streams/destroy:129:3)\n    at process.processTicksAndRejections (node:internal/process/task_queues:89:21) {\n  code: 'ERR_INVALID_ARG_TYPE'\n}\n\nNode.js v22.23.5\n",
+    "timedOut": false,
+    "oomKilled": false
+  },
+  "failureClasses": [
+    "test_failed",
+    "type_error"
+  ],
+  "failures": [
+    {
+      "class": "test_failed",
+      "step": "test",
+      "message": "Test failed with exit code 1: npm test",
+      "excerpt": "0.0108 ![REDACTED] 0.037 -- bad\nnode:internal/errors:540\n      throw error;\n      ^\n\nTypeError [ERR_INVALID_ARG_TYPE]: The \"code\" argument must be of type number. Received an instance of Error\n    at process.set [as exitCode] (node:internal/bootstrap/node:122:9)\n    at Socket.exit (node:internal/process/per_thread:235:24)\n    at Socket.emit (node:events:531:35)\n    at emitErrorNT (node:internal/streams/destroy:170:8)\n    at emitErrorCloseNT (node:internal/streams/destroy:129:3)\n    at process.processTicksAndRejections (node:internal/process/task_queues:89:21) {\n  code: 'ERR_INVALID_ARG_TYPE'\n}\n\nNode.js v22.23.5\nnode:internal/errors:540\n      throw error;\n      ^\n\nTypeError [ERR_INVALID_ARG_TYPE]: The \"code\" argument must be of type number. Received an instance of Error\n    at process.set [as exitCode] (node:internal/bootstrap/node:122:9)\n    at Socket.exit (node:internal/process/per_thread:235:24)\n    at Socket.emit (node:events:519:28)\n    at emitErrorNT (node:internal/streams/destroy:170:8)\n    at emitErrorCloseNT (node:internal/streams/destroy:129:3)\n    at process.processTicksAndRejections (node:internal/process/task_queues:89:21) {\n  code: 'ERR_INVALID_ARG_TYPE'\n}\n\nNode.js v22.23.5\n",
+      "ref": "cmd:exhume-live-gnomon-haiku55-test-1795929679255"
+    },
+    {
+      "class": "type_error",
+      "step": "test",
+      "message": "Type error detected during build or execution",
+      "excerpt": "0.0108 ![REDACTED] 0.037 -- bad\nnode:internal/errors:540\n      throw error;\n      ^\n",
+      "ref": "cmd:exhume-live-gnomon-haiku55-test-1795929679255"
+    }
+  ],
+  "sha256": "eaea9b02a6508c40b44067577740537978ee1683eb8e1f9069f80f55d540dc34"
+}
