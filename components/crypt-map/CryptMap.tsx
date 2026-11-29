@@ -109,7 +109,10 @@ export function CryptMap({
           </p>
         </div>
         <span className="font-mono text-xs text-parchment t-num">
-          {map.plots.filter((p) => p.kind === "task").length} tasks
+          {(() => {
+            const n = map.plots.filter((p) => p.kind === "task").length;
+            return `${n} ${n === 1 ? "task" : "tasks"}`;
+          })()}
         </span>
       </div>
 
