@@ -49,31 +49,108 @@ export interface UseRunStreamOptions {
   live?: boolean;
 }
 
-function reducer(view: RunView, events: readonly unknown[]): RunView {
-  return applyRunEvents(view, events);
+function isValidStreamEvent(ev: unknown): ev is { seq: number; kind: string } {
+  if (!ev || typeof ev !== "object") return false;
+  const rec = ev as { seq?: unknown; kind?: unknown };
+  return (
+    typeof rec.seq === "number" &&
+    Number.isFinite(rec.seq) &&
+    typeof rec.kind === "string" &&
+    rec.kind.trim().length > 0
+  );
 }
 
 function eventSeq(ev: unknown): number | null {
-  const seq = (ev as { seq?: unknown } | null)?.seq;
-  return typeof seq === "number" && Number.isFinite(seq) ? seq : null;
+  return isValidStreamEvent(ev) ? ev.seq : null;
 }
 
-/** Accumulates raw events by seq so views that replay them see one ordered log. */
-function eventLogReducer(log: readonly unknown[], incoming: readonly unknown[]): readonly unknown[] {
-  const fresh = incoming.filter((ev) => eventSeq(ev) !== null);
-  if (fresh.length === 0) return log;
+interface StreamReducerState {
+  log: readonly unknown[];
+  view: RunView;
+  maxSeq: number;
+}
+
+function createInitialStreamState(seed?: readonly unknown[]): StreamReducerState {
+  const initial: StreamReducerState = {
+    log: [],
+    view: createRunView(),
+    maxSeq: Number.NEGATIVE_INFINITY,
+  };
+  return seed && seed.length > 0 ? streamStateReducer(initial, seed) : initial;
+}
+
+/**
+ * Maintains one canonical seq-ordered log and derives RunView from that exact
+ * order. In-order appends reduce incrementally; out-of-order backfills rebuild
+ * the view from the sorted log so live view and replay never diverge.
+ */
+function streamStateReducer(
+  state: StreamReducerState,
+  incoming: readonly unknown[]
+): StreamReducerState {
+  const valid = incoming.filter(isValidStreamEvent);
+  if (valid.length === 0) return state;
+
+  // Fast append path: incoming batch is already strictly increasing past maxSeq.
+  let canFastAppend = true;
+  let prevSeq = state.maxSeq;
+  for (const ev of valid) {
+    if (ev.seq <= prevSeq) {
+      canFastAppend = false;
+      break;
+    }
+    prevSeq = ev.seq;
+  }
+
+  if (canFastAppend) {
+    const nextLog = state.log.length === 0 ? valid.slice() : [...state.log, ...valid];
+    const nextView = applyRunEvents(state.view, valid);
+    return {
+      log: nextLog,
+      view: nextView,
+      maxSeq: prevSeq,
+    };
+  }
+
   const bySeq = new Map<number, unknown>();
-  for (const ev of log) bySeq.set(eventSeq(ev) as number, ev);
+  for (const ev of state.log) {
+    const s = eventSeq(ev);
+    if (s !== null) bySeq.set(s, ev);
+  }
   let changed = false;
-  for (const ev of fresh) {
-    const seq = eventSeq(ev) as number;
-    if (!bySeq.has(seq)) {
-      bySeq.set(seq, ev);
+  let hasOutOfOrderInsert = false;
+  let nextMaxSeq = state.maxSeq;
+  const appended: unknown[] = [];
+
+  for (const ev of valid) {
+    if (!bySeq.has(ev.seq)) {
+      bySeq.set(ev.seq, ev);
       changed = true;
+      if (ev.seq < state.maxSeq) {
+        hasOutOfOrderInsert = true;
+      } else {
+        appended.push(ev);
+      }
+      if (ev.seq > nextMaxSeq) {
+        nextMaxSeq = ev.seq;
+      }
     }
   }
-  if (!changed) return log;
-  return [...bySeq.entries()].sort((a, b) => a[0] - b[0]).map(([, ev]) => ev);
+
+  if (!changed) return state;
+
+  const nextLog = [...bySeq.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([, ev]) => ev);
+  const nextView = hasOutOfOrderInsert
+    ? applyRunEvents(createRunView(), nextLog)
+    : applyRunEvents(state.view, appended);
+
+  return {
+    log: nextLog,
+    view: nextView,
+    maxSeq: nextMaxSeq,
+  };
 }
 
 export function useRunStream(
@@ -84,16 +161,12 @@ export function useRunStream(
 
   // Seeding in the initializer makes initialEvents visible to the first
   // render, which is what server-side rendering and tests see.
-  const [view, applyView] = useReducer(reducer, initialEvents, (seed) =>
-    applyRunEvents(createRunView(), seed ?? [])
+  const [streamState, apply] = useReducer(
+    streamStateReducer,
+    initialEvents,
+    createInitialStreamState
   );
-  const [events, applyLog] = useReducer(eventLogReducer, initialEvents, (seed) =>
-    eventLogReducer([], seed ?? [])
-  );
-  const apply = useCallback((incoming: readonly unknown[]) => {
-    applyView(incoming);
-    applyLog(incoming);
-  }, []);
+  const { view, log: events } = streamState;
   const [loading, setLoading] = useState<boolean>(live);
   const [reconnecting, setReconnecting] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);

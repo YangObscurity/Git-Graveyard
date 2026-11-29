@@ -282,11 +282,24 @@ describe("Wave 6 Legion & Run Header honesty fixes", () => {
       />
     );
     // With used & cap present but no budget.update.percent, the header shows
-    // no invented percentage and no "Not reported" meter grid: values that were
-    // not recorded collapse to a single quiet line (item 4).
+    // no invented percentage and no "Not reported" meter grid, and explains
+    // that only some budget caps/percentages were unreported.
     assert.ok(!noEventHtml.includes("Not reported"));
-    assert.ok(noEventHtml.includes("Usage and cost were not tracked for this run."));
+    assert.ok(
+      noEventHtml.includes(
+        "Some budget caps or percentages were not reported for this run."
+      )
+    );
+    assert.ok(!noEventHtml.includes("Usage and cost were not tracked for this run."));
     assert.ok(!noEventHtml.includes("width:50%"));
+
+    // When no usage, caps, or percentages exist at all, the quiet fallback note applies.
+    const emptyUsageHtml = render(
+      <LegionRunHeader runId="run-budget-empty" phase="legion" />
+    );
+    assert.ok(
+      emptyUsageHtml.includes("Usage and cost were not tracked for this run.")
+    );
 
     // Recorded budget.update.percent drives the budget bars
     const events: RunEvent[] = [

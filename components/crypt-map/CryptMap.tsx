@@ -118,13 +118,13 @@ export function CryptMap({
 
       <div
         ref={wellRef}
-        className="crypt-well relative w-full flex-1 flex items-center justify-center overflow-x-auto"
+        className="crypt-well relative w-full flex-1 flex items-center overflow-x-auto"
       >
         <div
           data-testid="crypt-map-canvas"
           data-canvas-width={layout.width}
           data-canvas-height={layout.height}
-          className="relative shrink-0"
+          className="relative shrink-0 mx-auto"
           style={{ width: `${layout.width}px`, height: `${layout.height}px` }}
         >
           <CryptEdgeLayer
@@ -176,10 +176,10 @@ export function CryptMap({
             className="absolute z-10 flex items-center justify-center"
           >
             <Altar
-              key={`altar-${altarBumpKey}`}
               altar={map.altar}
               necromancerState={map.roster.pinned.mascotState}
               bump={altarBumpKey > 0}
+              bumpKey={altarBumpKey}
               reducedMotion={reducedMotion}
               highlighted={necromancerHighlighted}
               className="w-full h-full"

@@ -8,6 +8,7 @@ export interface AltarProps {
   altar: CryptAltar;
   necromancerState?: MascotState;
   bump?: boolean;
+  bumpKey?: number;
   reducedMotion?: boolean;
   highlighted?: boolean;
   className?: string;
@@ -34,6 +35,7 @@ export function Altar({
   altar,
   necromancerState = "idle",
   bump = false,
+  bumpKey = 0,
   reducedMotion = false,
   highlighted = false,
   className = "",
@@ -54,24 +56,29 @@ export function Altar({
       aria-label={`Altar: ${phaseLabel}, ${altar.mergedTasks} of ${altar.totalTasks} merged`}
       className={`crypt-altar-core px-5 py-3 flex flex-col items-center justify-center text-center gap-1 min-w-[164px] select-none focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] focus-visible:outline-offset-2 ${
         highlighted ? "ring-2 ring-[var(--candle-flame)]" : ""
-      } ${bumpClass} ${className}`.trim()}
+      } ${className}`.trim()}
     >
-      <div className="flex items-center gap-2">
-        <Mascot
-          role="necromancer"
-          size={30}
-          state={necromancerState}
-          title="Necromancer at the Altar"
-        />
-        <span className="font-mono text-xs font-bold uppercase tracking-wider text-bone">
-          {phaseLabel}
-        </span>
-      </div>
       <div
-        data-testid="crypt-altar-counter"
-        className="font-mono text-xs font-semibold text-parchment t-num"
+        key={`altar-inner-${bumpKey}`}
+        className={`flex flex-col items-center justify-center gap-1 ${bumpClass}`.trim()}
       >
-        {altar.mergedTasks} of {altar.totalTasks} merged
+        <div className="flex items-center gap-2">
+          <Mascot
+            role="necromancer"
+            size={30}
+            state={necromancerState}
+            title="Necromancer at the Altar"
+          />
+          <span className="font-mono text-xs font-bold uppercase tracking-wider text-bone">
+            {phaseLabel}
+          </span>
+        </div>
+        <div
+          data-testid="crypt-altar-counter"
+          className="font-mono text-xs font-semibold text-parchment t-num"
+        >
+          {altar.mergedTasks} of {altar.totalTasks} merged
+        </div>
       </div>
     </div>
   );

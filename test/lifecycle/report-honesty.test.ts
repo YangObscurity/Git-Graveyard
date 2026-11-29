@@ -77,6 +77,7 @@ function createRepoFixture(
   runGit(["init", "--initial-branch=main", "."]);
   runGit(["config", "user.name", "Test Runner"]);
   runGit(["config", "user.email", "runner@example.test"]);
+  runGit(["config", "commit.gpgsign", "false"]);
 
   if (pkgJson !== null) {
     fs.writeFileSync(

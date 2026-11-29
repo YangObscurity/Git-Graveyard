@@ -385,7 +385,7 @@ export function ExhumeView({
                   value={inviteCode}
                   onChange={(e) => setInviteCode(e.target.value)}
                   placeholder="Enter invite code to unlock live Exhume"
-                  className="crypt-input flex-1"
+                  className="crypt-input flex-1 min-w-0"
                 />
                 <button
                   type="button"

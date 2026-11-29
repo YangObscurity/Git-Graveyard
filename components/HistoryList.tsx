@@ -132,6 +132,7 @@ export function describeRecordedFacts(
     run.engineVersion,
     meta.engineVersion,
     meta.engine,
+    meta.engineSha,
     extractEngineVersionFromReport(run.report),
     extractEngineVersionFromReport(run.reportMarkdown),
     extractEngineVersionFromReport(meta.report),
@@ -612,7 +613,7 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
                       ) : null}
                       {!hasRecordedFacts ? (
                         <span className="text-dust">
-                          Usage not tracked for this run
+                          Run details not recorded for this run
                         </span>
                       ) : null}
                     </div>

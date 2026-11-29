@@ -91,6 +91,8 @@ export interface CollectAllInputs {
     | readonly EventEnvelope[]
     | Iterable<EventEnvelope>
     | AsyncIterable<EventEnvelope>;
+  /** When true, collectAll skips events.ndjson so the caller can freeze a single snapshot afterwards. */
+  skipEvents?: boolean;
 }
 
 /**
@@ -603,7 +605,9 @@ export class ArtifactCollector {
     await this.collectSpecBundle(inputs?.spec);
     await this.collectCertificate(inputs?.certificate);
     await this.collectReport(inputs?.report);
-    await this.collectEvents(inputs?.events);
+    if (!inputs?.skipEvents) {
+      await this.collectEvents(inputs?.events);
+    }
 
     return this.getManifest();
   }

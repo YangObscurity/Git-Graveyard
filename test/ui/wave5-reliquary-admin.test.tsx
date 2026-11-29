@@ -241,7 +241,25 @@ describe("Task 24.9 HistoryList: a missing mode is not labelled live", () => {
     assert.ok(!html.includes("Recorded live run"));
     assert.ok(!html.includes('data-testid="history-run-mode"'));
     // With no recorded facts at all, one quiet line stands in for the grid.
-    assert.ok(html.includes("Usage not tracked for this run"));
+    assert.ok(html.includes("Run details not recorded for this run"));
+  });
+
+  it("reads engine version from metadata.engineSha in History cards", () => {
+    const html = render(
+      <HistoryList
+        initialRuns={[
+          {
+            runId: "run-engine-sha",
+            repository: "owner/repo",
+            outcome: "resurrected",
+            createdAt: 1700000000000,
+            metadata: { engineSha: "abc123def4567890" },
+          },
+        ]}
+      />
+    );
+    assert.ok(html.includes('data-testid="history-run-engine"'));
+    assert.ok(html.includes("abc123def456"));
   });
 
   it("still shows 'Recorded live run' when the record explicitly says live", () => {

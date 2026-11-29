@@ -388,9 +388,13 @@ describe("WP-WEBLIVE: web live-run backend timeouts, manual Pact approval, and r
       childProcess.execFileSync("git", ["add", "setup.py"], {
         cwd: ctx.worktreeDir,
       });
-      childProcess.execFileSync("git", ["commit", "-m", "T1"], {
-        cwd: ctx.worktreeDir,
-      });
+      childProcess.execFileSync(
+        "git",
+        ["-c", "commit.gpgsign=false", "commit", "-m", "T1"],
+        {
+          cwd: ctx.worktreeDir,
+        }
+      );
       return { ok: true, taskId: ctx.taskId, worktreeDir: ctx.worktreeDir };
     };
 
@@ -666,9 +670,13 @@ describe("WP-WEBLIVE: web live-run backend timeouts, manual Pact approval, and r
       const rel = ctx.taskId === "T3" ? "a.txt" : "b.txt";
       fs.writeFileSync(path.join(ctx.worktreeDir, rel), `${ctx.taskId} fixed\n`, "utf8");
       childProcess.execFileSync("git", ["add", rel], { cwd: ctx.worktreeDir });
-      childProcess.execFileSync("git", ["commit", "-m", ctx.taskId], {
-        cwd: ctx.worktreeDir,
-      });
+      childProcess.execFileSync(
+        "git",
+        ["-c", "commit.gpgsign=false", "commit", "-m", ctx.taskId],
+        {
+          cwd: ctx.worktreeDir,
+        }
+      );
       return { ok: true, taskId: ctx.taskId, worktreeDir: ctx.worktreeDir };
     };
 

@@ -715,22 +715,43 @@ function applyOne(draft: Draft, event: RunEvent) {
       if (taskId) {
         upsertTask(draft, taskId, verdict ? { verdict } : {});
       }
-      // The verdict names the task, not the Skeleton; record the candidate hash
-      // and the verdict on the Skeleton that carries the task so its card can
-      // show the recorded candidateSha256 instead of "pending".
+      // Prefer an explicit skeletonId on the verdict event; otherwise pick the
+      // most recently raised Skeleton carrying the task so retried tasks update
+      // the current attempt rather than a retired earlier Skeleton.
       const candidate = str(data.candidateSha256);
-      const owner = draft.skeletons.find((s) => taskId && s.taskIds.includes(taskId));
+      let owner = skeletonId
+        ? draft.skeletons.find((s) => s.skeletonId === skeletonId)
+        : undefined;
+      if (!owner && taskId) {
+        for (let i = draft.skeletons.length - 1; i >= 0; i--) {
+          if (draft.skeletons[i].taskIds.includes(taskId)) {
+            owner = draft.skeletons[i];
+            break;
+          }
+        }
+      }
       if (owner) {
         if (candidate) owner.candidateSha256 = candidate;
         if (verdict) owner.verdict = verdict;
       }
+      const verdictLower = verdict?.toLowerCase();
+      const verdictTitle =
+        verdictLower === "approve" || verdictLower === "approved"
+          ? "Warden Approved"
+          : verdictLower === "reject" ||
+            verdictLower === "rejected" ||
+            verdictLower === "changes_requested" ||
+            verdictLower === "deny" ||
+            verdictLower === "denied"
+          ? "Warden Rejected"
+          : "Warden Verdict";
       draft.channel.push({
         id: `chan-${event.seq}`,
         seq: event.seq,
         ts: ts ?? 0,
         kind,
         type: "decision",
-        title: verdict === "reject" ? "Warden Rejected" : "Warden Approved",
+        title: verdictTitle,
         text: taskId
           ? `${taskId}: ${verdict ?? "verdict recorded"}`
           : verdict ?? "Verdict recorded",
@@ -1131,6 +1152,29 @@ function isRunEvent(value: unknown): value is RunEvent {
     typeof (value as RunEvent).seq === "number" &&
     typeof (value as RunEvent).kind === "string"
   );
+}
+
+/**
+ * Creates a deep-copied snapshot of a RunView so callers building indexed
+ * checkpoints can mutate a working draft in O(1) per event while keeping
+ * snapshots isolated.
+ */
+export function cloneRunView(view: RunView): RunView {
+  return toDraft(view);
+}
+
+/**
+ * Applies a single event in place to a mutable RunView draft. Returns true
+ * when the event was valid and had an unseen seq, or false when ignored.
+ */
+export function applyRunEventMutable(view: RunView, rawEvent: unknown): boolean {
+  if (!isRunEvent(rawEvent)) return false;
+  const draft = view as Draft;
+  if (draft.seen.has(rawEvent.seq)) return false;
+  draft.seen.add(rawEvent.seq);
+  if (rawEvent.seq > draft.lastSeq) draft.lastSeq = rawEvent.seq;
+  applyOne(draft, rawEvent);
+  return true;
 }
 
 /**

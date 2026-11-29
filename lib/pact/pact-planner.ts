@@ -91,6 +91,12 @@ export interface PactPlannerOptions {
    */
   coverageTasks?: readonly PactTask[];
   /**
+   * Re-plan mode: existing task ids that are valid external dependency targets
+   * (e.g. merged tasks). Kept distinct from `existingTaskIds` / `coverageTasks`
+   * so added tasks cannot depend on an unreplaced failed task.
+   */
+  allowedExternalDependencyIds?: readonly string[];
+  /**
    * Re-plan mode: existing ids that have not merged. A reply that reuses one of
    * them with a changed task is a revised retry of it: it gets the next new id
    * and supersedes the original, instead of being dropped as an echo.
@@ -339,7 +345,43 @@ ${signalLines}
  * Builds the follow-up message sent once when the first Pact fails grammar validation.
  * Quotes the parser error and restates the task grammar rules enforced by parsePact.
  */
-export function buildGrammarRetryPrompt(errorMessage: string): string {
+export function buildGrammarRetryPrompt(
+  errorMessage: string,
+  options?: {
+    isRevision?: boolean;
+    allowSupersedes?: boolean;
+    existingTaskIds?: readonly string[];
+    allowedExternalDependencyIds?: readonly string[];
+  }
+): string {
+  if (options?.isRevision && options.existingTaskIds && options.existingTaskIds.length > 0) {
+    let maxExisting = 0;
+    for (const id of options.existingTaskIds) {
+      const m = /^T(\d+)$/.exec(id);
+      if (m) maxExisting = Math.max(maxExisting, parseInt(m[1], 10));
+    }
+    const allowedDeps = options.allowedExternalDependencyIds ?? options.existingTaskIds;
+    const depRule =
+      allowedDeps.length > 0
+        ? `\`- depends:\` may only name valid existing task IDs (${allowedDeps.join(", ")}) or other new tasks in this reply, or be left empty. Dependencies must not form a cycle.`
+        : `\`- depends:\` may only name other new tasks in this reply, or be left empty. Dependencies must not form a cycle.`;
+    const supersedesRule = options.allowSupersedes
+      ? `\n   - \`- supersedes:\` should name the failed/blocked task IDs that the added task replaces.`
+      : "";
+    return `Your Pact revision failed grammar validation with this parser error:
+> ${errorMessage}
+
+Output ONLY the ADDITIONAL tasks again, fixing the error while following these exact re-plan grammar rules:
+1. Task headers must use \`- [ ] T<n>. <Title>\` with new, unique task IDs continuing after T${maxExisting} (starting at T${maxExisting + 1}) and a non-empty title.
+2. Every task must include all 6 metadata bullets (\`role\`, \`depends\`, \`files\`, \`accept\`, \`hard\`, \`rules\`) with no unknown or duplicate keys:
+   - \`- role:\` must be strictly \`bonesetter\` or \`soul-stitcher\`.
+   - ${depRule}
+   - \`- files:\` must list one or more repository-relative file paths (non-empty, not outside the repo).
+   - \`- accept:\` must be a non-empty allowed acceptance command.
+   - \`- hard:\` must be \`yes\` or \`no\`.
+   - \`- rules:\` must cite only valid rule IDs (\`M1\` through \`M6\`) or be empty.${supersedesRule}`;
+  }
+
   return `Your Pact failed grammar validation with this parser error:
 > ${errorMessage}
 
@@ -429,6 +471,7 @@ export function extractAndParsePact(
   options?: {
     allowSupersedes?: boolean;
     existingTaskIds?: readonly string[];
+    allowedExternalDependencyIds?: readonly string[];
     replaceableTasks?: readonly PactTask[];
   }
 ): {
@@ -518,10 +561,15 @@ export function extractAndParsePact(
     const replaceable = new Map(
       (options?.replaceableTasks ?? []).map((t) => [t.id, t] as const)
     );
+    const normDeps = (t: PactTask): string =>
+      [...(t.dependencies ?? t.depends ?? t.dependsOn ?? [])].sort().join("\n");
     const sameTask = (a: PactTask, b: PactTask): boolean =>
       a.title.trim() === b.title.trim() &&
+      a.role === b.role &&
+      Boolean(a.hard) === Boolean(b.hard) &&
       (a.acceptanceCommand || a.accept) === (b.acceptanceCommand || b.accept) &&
-      [...a.files].sort().join("\n") === [...b.files].sort().join("\n");
+      [...a.files].sort().join("\n") === [...b.files].sort().join("\n") &&
+      normDeps(a) === normDeps(b);
     let nextNum =
       Math.max(
         maxExisting,
@@ -571,6 +619,20 @@ export function extractAndParsePact(
           `already exists. Reply with ADDITIONAL tasks only; ids must be new and continue ` +
           `after the highest existing id (T${maxExisting}), starting at T${maxExisting + 1}.`
       );
+    }
+    if (options?.allowedExternalDependencyIds) {
+      const allowedDeps = new Set<string>([
+        ...options.allowedExternalDependencyIds,
+        ...fresh.map((t) => t.id),
+      ]);
+      for (const t of fresh) {
+        const badDep = t.dependencies.find((depId) => !allowedDeps.has(depId));
+        if (badDep) {
+          throw new PactPlannerGrammarError(
+            `Re-plan task ${t.id} depends on unavailable task '${badDep}'. Depend only on merged tasks or tasks added in this revision.`
+          );
+        }
+      }
     }
     return {
       markdown: renderPact(fresh),
@@ -764,12 +826,17 @@ async function executePlannerWorkflow(
   const parseOptions = {
     allowSupersedes: options.allowSupersedes === true,
     existingTaskIds: options.coverageTasks?.map((t) => t.id),
+    allowedExternalDependencyIds: options.allowedExternalDependencyIds,
     replaceableTasks: options.replaceableTaskIds
       ? (options.coverageTasks ?? []).filter((t) =>
           (options.replaceableTaskIds as readonly string[]).includes(t.id)
         )
       : undefined,
   };
+  const computeCoverageTasks = (addedTasks: readonly PactTask[]): PactTask[] =>
+    options.coverageTasks
+      ? [...options.coverageTasks, ...addedTasks]
+      : [...addedTasks];
   const prompt = isRevision
     ? (options.revisionPrompt ?? buildPlannerRevisionPrompt(options))
     : buildPlannerPrompt(options);
@@ -807,7 +874,12 @@ async function executePlannerWorkflow(
           throw parseErr;
         }
         const grammarRetryRaw = await options.sessionClient.prompt(
-          buildGrammarRetryPrompt(parseErr.message)
+          buildGrammarRetryPrompt(parseErr.message, {
+            isRevision,
+            allowSupersedes: options.allowSupersedes === true,
+            existingTaskIds: parseOptions.existingTaskIds,
+            allowedExternalDependencyIds: parseOptions.allowedExternalDependencyIds,
+          })
         );
         parsedPact = extractAndParsePact(grammarRetryRaw, parseOptions);
       }
@@ -815,7 +887,7 @@ async function executePlannerWorkflow(
       // One retry: tell the live session what is uncovered. The fail-closed
       // coverage check in step 4 still decides the final outcome.
       const firstCoverage = verifyDeathCertificateCoverage(
-        [...(options.coverageTasks ?? parsedPact.tasks)],
+        computeCoverageTasks(parsedPact.tasks),
         options.deathCertificate
       );
       if (!firstCoverage.ok) {
@@ -859,7 +931,7 @@ async function executePlannerWorkflow(
   // 4. Verify DeathCertificate failure coverage via PactService.verifyDeathCertificateCoverage (fail-closed).
   // Re-plan mode verifies coverage over the union of the already-merged tasks and the added tasks.
   const coverageResult = verifyDeathCertificateCoverage(
-    [...(options.coverageTasks ?? parsedPact.tasks)],
+    computeCoverageTasks(parsedPact.tasks),
     options.deathCertificate
   );
   if (!coverageResult.ok) {

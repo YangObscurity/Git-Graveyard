@@ -2130,8 +2130,10 @@ export class GitService {
       typeof optionsOrRunId === "string"
         ? { runId: optionsOrRunId, taskId, gitDir, worktreeDir }
         : optionsOrRunId;
+    const runRoot =
+      options.runDir ?? path.join(this.runsDir, String(options.runId ?? ""));
     const lockKey = path.resolve(
-      options.gitDir ?? path.join(this.runsDir, String(options.runId ?? ""), "git")
+      options.gitDir ?? path.join(runRoot, "git")
     );
     return withRepoWorktreeLock(lockKey, () => this.#removeTaskWorktreeUnlocked(options));
   }

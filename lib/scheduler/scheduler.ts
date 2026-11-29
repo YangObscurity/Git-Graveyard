@@ -397,8 +397,19 @@ export class Scheduler {
   ): { added: ScheduledTask[]; rejected: Array<{ id: string; reason: string }> } {
     const added: ScheduledTask[] = [];
     const rejected: Array<{ id: string; reason: string }> = [];
-    const knownIds = new Set<string>(this._taskMap.keys());
+    const existingIds = new Set<string>(this._taskMap.keys());
+    const seenBatchIds = new Set<string>();
 
+    interface ValidatedCandidate {
+      id: string;
+      raw: PactTask;
+      role: PactRole;
+      deps: string[];
+    }
+    const candidates: ValidatedCandidate[] = [];
+
+    // Pass 1: validate individual task fields and uniqueness before checking
+    // cross-task dependencies so valid forward dependencies in the same batch work.
     for (let i = 0; i < tasks.length; i++) {
       const raw = tasks[i];
       const id = typeof raw?.id === "string" ? raw.id.trim() : "";
@@ -414,7 +425,7 @@ export class Scheduler {
         reject(`Invalid task id '${id}' (expected T<n>)`);
         continue;
       }
-      if (knownIds.has(id)) {
+      if (existingIds.has(id) || seenBatchIds.has(id)) {
         reject(`Duplicate task id '${id}'`);
         continue;
       }
@@ -425,15 +436,6 @@ export class Scheduler {
         continue;
       }
 
-      const deps = Array.from(
-        new Set(raw.dependencies ?? raw.depends ?? raw.dependsOn ?? [])
-      );
-      const unknownDep = deps.find((depId) => !knownIds.has(depId));
-      if (unknownDep) {
-        reject(`Task ${id} depends on unknown task '${unknownDep}'`);
-        continue;
-      }
-
       const files = raw.files ?? raw.filesInScope ?? [];
       const outside = files.find((filePath) => isPathOutsideRepo(filePath));
       if (outside) {
@@ -441,6 +443,80 @@ export class Scheduler {
         continue;
       }
 
+      const deps = Array.from(
+        new Set(raw.dependencies ?? raw.depends ?? raw.dependsOn ?? [])
+      );
+      if (deps.includes(id)) {
+        reject(`Task ${id} cannot depend on itself`);
+        continue;
+      }
+
+      seenBatchIds.add(id);
+      candidates.push({ id, raw, role, deps });
+    }
+
+    // Pass 2: iteratively prune candidates whose dependency is unknown or rejected.
+    const surviving = new Map<string, ValidatedCandidate>(
+      candidates.map((c) => [c.id, c])
+    );
+    let pruned = true;
+    while (pruned) {
+      pruned = false;
+      for (const [id, cand] of [...surviving.entries()]) {
+        const unknownDep = cand.deps.find(
+          (depId) => !existingIds.has(depId) && !surviving.has(depId)
+        );
+        if (unknownDep) {
+          surviving.delete(id);
+          rejected.push({
+            id,
+            reason: `Task ${id} depends on unknown task '${unknownDep}'`,
+          });
+          pruned = true;
+        }
+      }
+    }
+
+    // Pass 3: reject any cycle members among surviving batch tasks (Kahn's algorithm).
+    const inDegree = new Map<string, number>();
+    const batchDependents = new Map<string, string[]>();
+    for (const [id, cand] of surviving.entries()) {
+      const batchDeps = cand.deps.filter((depId) => surviving.has(depId));
+      inDegree.set(id, batchDeps.length);
+      for (const depId of batchDeps) {
+        const list = batchDependents.get(depId) ?? [];
+        list.push(id);
+        batchDependents.set(depId, list);
+      }
+    }
+    const topoQueue: string[] = [];
+    for (const [id, deg] of inDegree.entries()) {
+      if (deg === 0) topoQueue.push(id);
+    }
+    const acyclicIds = new Set<string>();
+    while (topoQueue.length > 0) {
+      const current = topoQueue.shift()!;
+      acyclicIds.add(current);
+      for (const nextId of batchDependents.get(current) ?? []) {
+        const nextDeg = (inDegree.get(nextId) ?? 1) - 1;
+        inDegree.set(nextId, nextDeg);
+        if (nextDeg === 0) topoQueue.push(nextId);
+      }
+    }
+    for (const [id] of [...surviving.entries()]) {
+      if (!acyclicIds.has(id)) {
+        surviving.delete(id);
+        rejected.push({
+          id,
+          reason: `Task ${id} participates in a dependency cycle`,
+        });
+      }
+    }
+
+    // Commit all surviving candidates in original declaration order.
+    for (const cand of candidates) {
+      if (!surviving.has(cand.id)) continue;
+      const { id, raw, role, deps } = cand;
       const accept = raw.acceptanceCommand ?? raw.accept ?? "";
       const isHard = Boolean(raw.hard || raw.hardFlag || raw.hardRaw === "yes");
       const modelTier: AllowedModelId = isHard
@@ -476,7 +552,6 @@ export class Scheduler {
 
       this._tasks.push(scheduled);
       this._taskMap.set(scheduled.id, scheduled);
-      knownIds.add(scheduled.id);
       added.push(scheduled);
     }
 
@@ -500,54 +575,147 @@ export class Scheduler {
     return { added, rejected };
   }
 
+  private parseSupersedesIds(supersedes?: string): string[] {
+    return String(supersedes ?? "")
+      .split(/[\s,]+/)
+      .map((id) => id.trim())
+      .filter((id) => id.length > 0);
+  }
+
   /**
-   * When a task merges, any failed task it supersedes moves to `skipped` with a
-   * "Superseded by <id>" reason. `failed` is terminal in the normal whitelist, so
-   * the supersede transition sets the state directly and emits a task.state event.
+   * When a task merges, any failed/blocked task it supersedes moves to `skipped`
+   * with a "Superseded by <id>" reason, its open blocker asks are resolved, and
+   * its blocked dependents are rewired to the merged replacements. State changes
+   * are staged first and returned in `planned` so the caller emits all events and
+   * rolls back atomically on emit failure.
    */
-  private applySupersede(mergedTaskId: string): void {
+  private stageSupersede(
+    mergedTaskId: string,
+    planned: Array<{
+      target: ScheduledTask;
+      from: TaskState;
+      to: TaskState;
+      reason?: string;
+    }>
+  ): void {
     const merged = this._taskMap.get(mergedTaskId);
     if (!merged || !merged.supersedes) {
       return;
     }
     const reason = `Superseded by ${mergedTaskId}`;
-    const ids = String(merged.supersedes)
-      .split(/[\s,]+/)
-      .map((id) => id.trim())
-      .filter((id) => id.length > 0);
+    const ids = this.parseSupersedesIds(merged.supersedes);
+    const mergedSupersedesSet = new Set(ids);
+
+    // An intermediate replacement task (e.g. T2 replacing T1) that itself failed
+    // and is superseded by a later replacement (e.g. T3 replacing T1 and T2)
+    // must not permanently block T1 from resolving once T3 merges.
+    const isTaskSupersededByMerged = (candidate: ScheduledTask): boolean => {
+      if (candidate.state === "skipped") return true;
+      if (
+        (candidate.state === "failed" || candidate.state === "blocked") &&
+        mergedSupersedesSet.has(candidate.id)
+      ) {
+        return true;
+      }
+      const nextReplacements = this._tasks.filter(
+        (t) => t.id !== candidate.id && this.parseSupersedesIds(t.supersedes).includes(candidate.id)
+      );
+      return (
+        nextReplacements.length > 0 &&
+        nextReplacements.every((r) => r.state === "merged")
+      );
+    };
+
     for (const id of ids) {
       const target = this._taskMap.get(id);
       if (!target || (target.state !== "failed" && target.state !== "blocked")) {
         continue;
       }
-      // Every task that replaces this one must merge first; until then the
-      // replacement is incomplete.
-      const replacements = this._tasks.filter((t) =>
-        String(t.supersedes ?? "")
-          .split(/[\s,]+/)
-          .includes(id)
+      const allReplacements = this._tasks.filter((t) =>
+        this.parseSupersedesIds(t.supersedes).includes(id)
       );
-      if (replacements.some((t) => t.state !== "merged")) {
+      const activeReplacements = allReplacements.filter(
+        (t) => t.state === "merged" || !isTaskSupersededByMerged(t)
+      );
+      if (
+        activeReplacements.length === 0 ||
+        activeReplacements.some((t) => t.state !== "merged")
+      ) {
         continue;
       }
+
       const previous = target.state;
       target.previousState = previous;
       target.state = "skipped";
       target.rejectionReason = reason;
-      this.emitTaskStateEvent(target, "skipped", previous, {
-        actor: this._actor,
+      target.blockedBy = undefined;
+      this.resolveAsksForTask(target.id, reason);
+      planned.push({
+        target,
+        from: previous,
+        to: "skipped",
         reason,
       });
+
       // Tasks that were blocked only because the replaced task failed now
-      // depend on its replacements instead, which have merged (Req 23.10).
-      const replacementIds = replacements.map((t) => t.id);
+      // depend on its merged replacements instead (Req 23.10).
+      const replacementIds = activeReplacements.map((t) => t.id);
       for (const depId of [...target.dependents]) {
         const dep = this._taskMap.get(depId);
         if (!dep || dep.state !== "blocked" || ids.includes(depId)) {
           continue;
         }
-        const rewired = dep.dependencies.flatMap((d) => (d === id ? replacementIds : [d]));
-        this.replanDependency(depId, [...new Set(rewired)]);
+        const rewired = [...new Set(dep.dependencies.flatMap((d) => (d === id ? replacementIds : [d])))];
+        for (const oldDepId of dep.dependencies) {
+          const oldDep = this._taskMap.get(oldDepId);
+          if (oldDep) {
+            oldDep.dependents = oldDep.dependents.filter((x) => x !== depId);
+          }
+        }
+        dep.dependencies = rewired;
+        for (const newDepId of rewired) {
+          const newDep = this._taskMap.get(newDepId);
+          if (newDep && !newDep.dependents.includes(depId)) {
+            newDep.dependents.push(depId);
+          }
+        }
+        dep.blockedBy = undefined;
+        this.resolveAsksForTask(depId, "re-plan");
+
+        let hasFailedDep = false;
+        let allMerged = true;
+        for (const dId of rewired) {
+          const dTask = this._taskMap.get(dId);
+          if (
+            dTask &&
+            (dTask.state === "failed" ||
+              dTask.state === "abandoned" ||
+              dTask.state === "skipped")
+          ) {
+            hasFailedDep = true;
+            dep.blockedBy = [dId];
+            break;
+          }
+          if (!dTask || dTask.state !== "merged") {
+            allMerged = false;
+          }
+        }
+        const depPrev = dep.state;
+        const depNext: TaskState = hasFailedDep
+          ? "blocked"
+          : allMerged
+          ? "ready"
+          : "pending";
+        if (depNext !== depPrev) {
+          dep.previousState = depPrev;
+          dep.state = depNext;
+          planned.push({
+            target: dep,
+            from: depPrev,
+            to: depNext,
+            reason: `Dependencies updated after ${id} superseded by ${mergedTaskId}`,
+          });
+        }
       }
     }
   }
@@ -813,24 +981,37 @@ export class Scheduler {
     // Atomicity: record states of the task and each dependent before any change (B-3, N-4)
     const originalTaskState = task.state;
     const originalTaskPreviousState = task.previousState;
-    const recordedDependentStates = new Map<
+    const recordedTaskSnapshots = new Map<
       string,
-      { state: TaskState; previousState?: TaskState }
+      {
+        state: TaskState;
+        previousState?: TaskState;
+        rejectionReason?: string;
+        blockedBy?: string[];
+        dependencies: string[];
+        dependents: string[];
+      }
     >();
 
-    for (const depTaskId of task.dependents) {
-      const depTask = this._taskMap.get(depTaskId);
-      if (depTask) {
-        recordedDependentStates.set(depTaskId, {
-          state: depTask.state,
-          previousState: depTask.previousState,
-        });
-      }
+    for (const t of this._tasks) {
+      recordedTaskSnapshots.set(t.id, {
+        state: t.state,
+        previousState: t.previousState,
+        rejectionReason: t.rejectionReason,
+        blockedBy: t.blockedBy ? [...t.blockedBy] : undefined,
+        dependencies: [...t.dependencies],
+        dependents: [...t.dependents],
+      });
     }
+    const recordedAskSnapshots = this._asks.map((a) => ({
+      ask: a,
+      resolved: a.resolved,
+      resolution: a.resolution,
+    }));
 
     // Ordered state and events: every state change is applied before any
     // task.state event is emitted, and the events are then emitted in order
-    // (merged first, then the released dependents). (B-3, N-A4)
+    // (merged first, then released dependents and supersede updates). (B-3, N-A4)
     const planned: Array<{
       target: ScheduledTask;
       from: TaskState;
@@ -866,6 +1047,10 @@ export class Scheduler {
         change.target.previousState = change.from;
         change.target.state = change.to;
       }
+
+      // Phase 2b: stage supersede transitions and dependency rewrites inside
+      // the same rollback scope as the merge itself.
+      this.stageSupersede(task.id, planned);
     } catch (err) {
       releaseError = err;
     }
@@ -875,13 +1060,14 @@ export class Scheduler {
         task,
         originalTaskState,
         originalTaskPreviousState,
-        recordedDependentStates,
+        recordedTaskSnapshots,
+        recordedAskSnapshots,
         releaseError
       );
     }
 
     // Phase 3: emit the task.state events in order: merged for the task
-    // first, then one ready event per released dependent.
+    // first, then one event per released dependent / superseded target.
     let compensationInvoked = false;
     const doAsyncCompensation = (err: unknown) => {
       if (compensationInvoked || this._inCompensationRollback) {
@@ -894,7 +1080,8 @@ export class Scheduler {
           task,
           originalTaskState,
           originalTaskPreviousState,
-          recordedDependentStates,
+          recordedTaskSnapshots,
+          recordedAskSnapshots,
           err
         );
       } finally {
@@ -936,7 +1123,8 @@ export class Scheduler {
         task,
         originalTaskState,
         originalTaskPreviousState,
-        recordedDependentStates,
+        recordedTaskSnapshots,
+        recordedAskSnapshots,
         err
       );
     }
@@ -953,10 +1141,6 @@ export class Scheduler {
         (error: unknown) => ({ ok: false as const, error })
       );
     }
-
-    // A merged re-plan task supersedes the failed task it names: move that task
-    // to `skipped` with a "Superseded by <id>" reason.
-    this.applySupersede(task.id);
 
     return Object.assign(Object.create(task), task, {
       ok: true,
@@ -979,26 +1163,47 @@ export class Scheduler {
     task: ScheduledTask,
     originalTaskState: TaskState,
     originalTaskPreviousState: TaskState | undefined,
-    recordedDependentStates: Map<
+    recordedTaskSnapshots: Map<
       string,
-      { state: TaskState; previousState?: TaskState }
+      {
+        state: TaskState;
+        previousState?: TaskState;
+        rejectionReason?: string;
+        blockedBy?: string[];
+        dependencies: string[];
+        dependents: string[];
+      }
     >,
+    recordedAskSnapshots: Array<{
+      ask: SchedulerAsk;
+      resolved: boolean;
+      resolution?: string;
+    }>,
     err: unknown
   ): MergeTaskResult & ScheduledTask {
     const errMsg = err instanceof Error ? err.message : String(err);
     const stateAtFailure = task.state;
 
     try {
-      // Rollback: restore every recorded state.
-      task.state = originalTaskState;
-      task.previousState = originalTaskPreviousState;
-      for (const [depTaskId, saved] of recordedDependentStates.entries()) {
-        const depTask = this._taskMap.get(depTaskId);
-        if (depTask) {
-          depTask.state = saved.state;
-          depTask.previousState = saved.previousState;
+      // Rollback: restore every recorded task and ask state (including any
+      // superseded targets and rewired dependencies).
+      for (const [snapTaskId, saved] of recordedTaskSnapshots.entries()) {
+        const snapTask = this._taskMap.get(snapTaskId);
+        if (snapTask) {
+          snapTask.state = saved.state;
+          snapTask.previousState = saved.previousState;
+          snapTask.rejectionReason = saved.rejectionReason;
+          snapTask.blockedBy = saved.blockedBy ? [...saved.blockedBy] : undefined;
+          snapTask.dependencies = [...saved.dependencies];
+          snapTask.dependents = [...saved.dependents];
         }
       }
+      for (const savedAsk of recordedAskSnapshots) {
+        savedAsk.ask.resolved = savedAsk.resolved;
+        savedAsk.ask.resolution = savedAsk.resolution;
+      }
+      task.state = originalTaskState;
+      task.previousState = originalTaskPreviousState;
 
       // Append the compensating task.state event back to in_review.
       this.emitTaskStateEvent(task, originalTaskState, stateAtFailure, {
@@ -1546,6 +1751,9 @@ export class Scheduler {
     const ask = this._asks.find((a) => a.askId === askId);
     if (!ask) {
       throw new Error(`Ask not found: ${askId}`);
+    }
+    if (ask.resolved) {
+      throw new Error(`Ask already resolved: ${askId}`);
     }
 
     ask.resolved = true;

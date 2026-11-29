@@ -182,13 +182,21 @@ describe("ChannelGraph component", () => {
     assert.ok(dispatchMatch && approvedMatch);
     assert.ok(Number(approvedMatch[1]) > Number(dispatchMatch[1]));
 
-    // One aggregated curve per directed (from, to) pair; totals equal the sum of
-    // the underlying per-kind counts and every underlying test id still exists.
+    // One aggregated curve per directed (from, to) pair whose endpoints exist;
+    // totals equal the sum of underlying per-kind counts and every underlying
+    // test id still exists.
     const aggregated = parseAggregatedEdges(html);
-    const distinctPairs = new Set(graph.edges.map((e) => `${e.from}\u0000${e.to}`));
-    assert.ok(
-      aggregated.length <= distinctPairs.size,
-      `expected <= ${distinctPairs.size} aggregated curves, got ${aggregated.length}`
+    const nodeIdSet = new Set(graph.nodes.map((n) => n.id));
+    const expectedPairs = new Set(
+      graph.edges
+        .filter((e) => nodeIdSet.has(e.from) && nodeIdSet.has(e.to))
+        .map((e) => `${e.from}\u0000${e.to}`)
+    );
+    const actualPairs = new Set(aggregated.map((a) => `${a.from}\u0000${a.to}`));
+    assert.deepEqual(
+      actualPairs,
+      expectedPairs,
+      `expected exact directed pairs ${[...expectedPairs].join(", ")}, got ${[...actualPairs].join(", ")}`
     );
     const underlying = parseUnderlyingCounts(html);
     for (const agg of aggregated) {
@@ -255,17 +263,24 @@ describe("ChannelGraph component", () => {
         graph.nodes.length,
         `${label}: expected all ${graph.nodes.length} nodes parsed`
       );
-      const distinctPairs = new Set(
-        graph.edges.map((e) => `${e.from}\u0000${e.to}`)
+      const nodeIdSet = new Set(graph.nodes.map((n) => n.id));
+      const expectedPairs = new Set(
+        graph.edges
+          .filter((e) => nodeIdSet.has(e.from) && nodeIdSet.has(e.to))
+          .map((e) => `${e.from}\u0000${e.to}`)
+      );
+      const actualPairs = new Set(
+        aggregated.map((a) => `${a.from}\u0000${a.to}`)
       );
       assert.equal(
         labels.length,
         aggregated.length,
         `${label}: expected one chip per aggregated curve`
       );
-      assert.ok(
-        aggregated.length <= distinctPairs.size,
-        `${label}: aggregated curves must not exceed distinct directed pairs`
+      assert.deepEqual(
+        actualPairs,
+        expectedPairs,
+        `${label}: rendered directed pairs must match valid graph edge pairs`
       );
 
       for (let i = 0; i < nodes.length; i++) {

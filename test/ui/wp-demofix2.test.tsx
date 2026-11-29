@@ -153,7 +153,7 @@ describe("WP-DEMOFIX2 item 4: Skeleton card honesty", () => {
     const html = renderCard(
       skeleton({ role: "planner", taskIds: [], candidateSha256: null, verdict: null })
     );
-    assert.ok(!html.includes("WARDEN:"));
+    assert.ok(!html.includes("Warden:"));
     assert.ok(!html.includes("candidateSha256:"));
   });
 

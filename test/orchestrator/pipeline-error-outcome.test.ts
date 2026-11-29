@@ -58,6 +58,7 @@ function createTestRepo(runId: string): {
   runGit(["init", "--initial-branch=main", "."]);
   runGit(["config", "user.name", "Test Runner"]);
   runGit(["config", "user.email", "runner@example.test"]);
+  runGit(["config", "commit.gpgsign", "false"]);
 
   fs.writeFileSync(
     path.join(gitDir, "package.json"),

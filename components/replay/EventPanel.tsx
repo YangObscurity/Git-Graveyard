@@ -12,7 +12,11 @@ function formatUtcTimestamp(ts: number | null): {
   if (ts === null || !Number.isFinite(ts)) {
     return { label: "Not reported" };
   }
-  const iso = new Date(ts).toISOString();
+  const date = new Date(ts);
+  if (Number.isNaN(date.getTime())) {
+    return { label: "Not reported" };
+  }
+  const iso = date.toISOString();
   return {
     label: `${iso.slice(0, 10)} ${iso.slice(11, 19)} UTC`,
     iso,
