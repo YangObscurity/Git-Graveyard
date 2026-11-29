@@ -1184,6 +1184,26 @@ function assertHeadNotGraveyard(
   }
 }
 
+const repoWorktreeLocks = new Map<string, Promise<unknown>>();
+
+/** Runs `fn` after every earlier call holding the same repository key has settled. */
+async function withRepoWorktreeLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const previous = repoWorktreeLocks.get(key) ?? Promise.resolve();
+  const run = previous.then(fn, fn);
+  const settled = run.then(
+    () => undefined,
+    () => undefined
+  );
+  repoWorktreeLocks.set(key, settled);
+  try {
+    return await run;
+  } finally {
+    if (repoWorktreeLocks.get(key) === settled) {
+      repoWorktreeLocks.delete(key);
+    }
+  }
+}
+
 export class GitService {
   public static readonly GIT_HOOKS_FLAG = GIT_HOOKS_FLAG;
   public static readonly GIT_FSMONITOR_FLAG = GIT_FSMONITOR_FLAG;
@@ -1921,7 +1941,22 @@ export class GitService {
     return res.stdout.trim();
   }
 
+  /**
+   * Creates a task worktree. Worktree creation writes shared repository state
+   * (branch refs, the worktree registry and the shared `.git/config` through
+   * `git config` run inside the new worktree), so concurrent calls on one
+   * repository can fail with "could not lock config file". Calls on the same
+   * repository are therefore serialized.
+   */
   public async createTaskWorktree(
+    options: CreateTaskWorktreeOptions
+  ): Promise<TaskWorktreeResult> {
+    const runRoot = options.runDir ?? path.join(this.runsDir, options.runId);
+    const key = path.resolve(options.gitDir ?? path.join(runRoot, "git"));
+    return withRepoWorktreeLock(key, () => this.#createTaskWorktreeUnlocked(options));
+  }
+
+  async #createTaskWorktreeUnlocked(
     options: CreateTaskWorktreeOptions
   ): Promise<TaskWorktreeResult> {
     const { runId, taskId } = options;
@@ -2050,6 +2085,13 @@ export class GitService {
       typeof optionsOrRunId === "string"
         ? { runId: optionsOrRunId, taskId, gitDir, worktreeDir }
         : optionsOrRunId;
+    const lockKey = path.resolve(
+      options.gitDir ?? path.join(this.runsDir, String(options.runId ?? ""), "git")
+    );
+    return withRepoWorktreeLock(lockKey, () => this.#removeTaskWorktreeUnlocked(options));
+  }
+
+  async #removeTaskWorktreeUnlocked(options: RemoveTaskWorktreeOptions): Promise<void> {
 
     const runId = assertValidSegmentId(options.runId, "runId");
     const resolvedTaskId = assertValidSegmentId(options.taskId, "taskId");
