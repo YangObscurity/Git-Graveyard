@@ -82,7 +82,7 @@ export function LegionWaitingRoomCard({
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="crypt-well rounded-xl p-4 sm:p-5 space-y-1.5">
           <div className="text-xs uppercase tracking-wider text-[var(--fg-dust)]">
-            Catacomb Slot Position
+            Queue position
           </div>
           <div className="font-mono text-2xl font-bold text-[var(--fg-bone)] tabular-nums">
             {displayPosition}
