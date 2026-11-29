@@ -1574,13 +1574,46 @@ export class RunOrchestrator extends EventEmitter {
         scheduler,
       };
 
-      let finalCheckRes: FinalCheckResult;
-      if (this.options.finalCheckRunner) {
-        finalCheckRes = await this.options.finalCheckRunner(finalCheckCtx);
-      } else {
-        finalCheckRes = await this.defaultFinalCheckRunner(finalCheckCtx);
-      }
+      const runFinalCheck = async (): Promise<FinalCheckResult> =>
+        this.options.finalCheckRunner
+          ? await this.options.finalCheckRunner(finalCheckCtx)
+          : await this.defaultFinalCheckRunner(finalCheckCtx);
+
+      let finalCheckRes: FinalCheckResult = await runFinalCheck();
       handle.finalCheckResult = finalCheckRes;
+
+      // Every task merged but the repository still fails its own check: that is
+      // the same dead end as a failed task. Re-plan once from the final check's
+      // real output, run the added tasks, and check again.
+      while (!(finalCheckRes.passed ?? finalCheckRes.ok ?? false)) {
+        if (isFatal() || (handle as any).killedReason || getKillReason() || getStopReason()) {
+          break;
+        }
+        const replanned = await this.tryReplanAfterFinalCheck(runId, handle, finalCheckRes);
+        if (!replanned) {
+          break;
+        }
+        this.emitEvent({
+          runId,
+          kind: "final_check.result",
+          actor: "RunOrchestrator",
+          data: {
+            passed: false,
+            installPassed: finalCheckRes.installPassed,
+            buildPassed: finalCheckRes.buildPassed,
+            hasBuild: finalCheckRes.hasBuild,
+            testsPassed: finalCheckRes.testsPassed,
+            hasTests: finalCheckRes.hasTests,
+            superseded: true,
+          },
+        });
+        const again = await dispatcher.run();
+        if (again.status === "stopped" || again.status === "failed") {
+          break;
+        }
+        finalCheckRes = await runFinalCheck();
+        handle.finalCheckResult = finalCheckRes;
+      }
 
       this.emitEvent({
         runId,
@@ -2313,6 +2346,129 @@ export class RunOrchestrator extends EventEmitter {
       });
     }
 
+    return true;
+  }
+
+  /**
+   * Re-plan after a failed final check (all tasks merged, the repository's own
+   * install, build or tests still fail). Uses the same budget, Planner session,
+   * approval and scheduling path as a re-plan after a failed task.
+   */
+  private async tryReplanAfterFinalCheck(
+    runId: string,
+    handle: RunExecutionHandle,
+    finalCheckRes: FinalCheckResult
+  ): Promise<boolean> {
+    const scheduler = handle.scheduler;
+    if (!scheduler) return false;
+    const skip = (reason: string): false => {
+      this.emitEvent({
+        runId,
+        kind: "replan.skipped",
+        actor: "necromancer",
+        data: { reason, trigger: "final_check", refs: [] },
+      });
+      return false;
+    };
+    if (scheduler.isStopRequested || scheduler.isBudgetExceeded || this.isStoppedState) {
+      return skip("stopped");
+    }
+    if (finalCheckRes.installPassed === false) {
+      // A repository that no longer installs needs a dependency task, which the
+      // failed-task path already covers; the final check has nothing new to add.
+    }
+    const budget = this.replanBudgets.get(runId) ?? 0;
+    if (budget <= 0) {
+      return skip("budget_used");
+    }
+    this.replanBudgets.set(runId, budget - 1);
+    this.emitEvent({
+      runId,
+      kind: "replan.started",
+      actor: "necromancer",
+      data: { trigger: "final_check", refs: [] },
+    });
+
+    const rows = ((finalCheckRes as any).details?.beforeAfterRows ?? []) as Array<{
+      key?: string;
+      label?: string;
+      after?: { status?: string; command?: string; output?: string | null; exitCode?: number | null };
+    }>;
+    const failingRows = rows.filter(
+      (r) => r?.after && typeof r.after.status === "string" && /fail/i.test(r.after.status)
+    );
+    const coverageTasks: PactTask[] = scheduler
+      .getTasks()
+      .map((t) => this.scheduledTaskToPactTask(t));
+    const merged = scheduler.getMergedTasks();
+    const files = this.listRepoFilesAtHead(runId);
+
+    const lines: string[] = [];
+    lines.push("# Re-plan after a failed final check");
+    lines.push("");
+    lines.push(
+      "Every approved task merged, but the repository's own final check still fails. " +
+        "Add ADDITIONAL tasks only, in the existing Pact grammar, that make it pass. New task " +
+        "ids continue after the highest existing id. Added tasks may list test files in `files` " +
+        "(for example to replace APIs removed from the language or its test framework), may " +
+        "depend only on merged tasks or each other, and must not weaken, skip or delete tests."
+    );
+    lines.push("");
+    lines.push("## Failing final-check steps");
+    for (const r of failingRows) {
+      const out = typeof r.after?.output === "string" ? r.after.output : "";
+      const tail = redactText(out.split("\n").slice(-80).join("\n"));
+      lines.push(`### ${r.label ?? r.key ?? "step"}: \`${r.after?.command ?? ""}\` (exit ${r.after?.exitCode ?? "unknown"})`);
+      lines.push("```");
+      lines.push(tail.trim().length > 0 ? tail : "(no output recorded)");
+      lines.push("```");
+    }
+    if (failingRows.length === 0) {
+      lines.push("(no failing step output recorded)");
+    }
+    lines.push("");
+    lines.push("## Merged tasks");
+    for (const t of merged) {
+      lines.push(`- ${t.id}: ${t.title}`);
+    }
+    lines.push("");
+    lines.push("## Repository files at the integration head");
+    lines.push(files.slice(0, 400).join("\n"));
+    const prompt = lines.join("\n");
+
+    let added: PactTask[];
+    try {
+      added = await this.runReplanPlanner(runId, handle, prompt, coverageTasks);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return skip(`planner_failed: ${redactText(msg).slice(0, 400)}`);
+    }
+    if (!Array.isArray(added) || added.length === 0) {
+      return skip("planner_added_no_tasks");
+    }
+    const approved = await this.approveReplanTasks(runId, handle, added);
+    if (!approved) {
+      return skip("not_approved");
+    }
+    const result = scheduler.addTasks(added);
+    if (result.added.length === 0) {
+      return skip(
+        `tasks_rejected: ${redactText(JSON.stringify((result as { rejected?: unknown }).rejected ?? null)).slice(0, 400)}`
+      );
+    }
+    if (this.options.planRunner) {
+      this.emitEvent({
+        runId,
+        kind: "pact.revised",
+        actor: "planner",
+        data: {
+          pactVersion: handle.pactDraft?.version ?? 1,
+          tasks: result.added,
+          feedback: prompt,
+          refs: [],
+        },
+      });
+    }
     return true;
   }
 
