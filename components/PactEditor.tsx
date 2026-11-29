@@ -324,6 +324,8 @@ export function PactEditor({
   });
 
   const inFlightRef = useRef<boolean>(false);
+  const hasLoadedInitialTasksRef = useRef<boolean>(tasks.length > 0);
+  const hasLocalDraftEditsRef = useRef<boolean>(false);
   const editorStateRef = useRef({
     tasksCount: tasks.length,
     status,
@@ -414,23 +416,32 @@ export function PactEditor({
       const snap = editorStateRef.current;
       const shouldUpdateDraftBody =
         !isBackground ||
-        snap.tasksCount === 0 ||
+        (!hasLoadedInitialTasksRef.current && !hasLocalDraftEditsRef.current) ||
         snap.status === "drafting" ||
         snap.isRevising ||
         (typeof pactData.pactVersion === "number" &&
           pactData.pactVersion > snap.pactVersion &&
           !snap.editingTaskId &&
           !snap.showMarkdownEditor &&
-          !snap.newTaskOpen);
+          !snap.newTaskOpen &&
+          !hasLocalDraftEditsRef.current);
 
-      if (typeof pactData.pactVersion === "number") {
-        setPactVersion(pactData.pactVersion);
-      }
-      if (shouldUpdateDraftBody && Array.isArray(pactData.tasks)) {
-        setTasks(pactData.tasks);
-      }
-      if (shouldUpdateDraftBody && typeof pactData.markdown === "string") {
-        setMarkdown(pactData.markdown);
+      if (shouldUpdateDraftBody) {
+        if (typeof pactData.pactVersion === "number") {
+          setPactVersion(pactData.pactVersion);
+        }
+        if (Array.isArray(pactData.tasks)) {
+          setTasks(pactData.tasks);
+          if (pactData.tasks.length > 0) {
+            hasLoadedInitialTasksRef.current = true;
+          }
+        }
+        if (typeof pactData.markdown === "string") {
+          setMarkdown(pactData.markdown);
+        }
+        if (!isBackground) {
+          hasLocalDraftEditsRef.current = false;
+        }
       }
       // The Kiro spec trio travels with the Pact when the run has it. A file
       // that is missing or an empty string stays empty and is shown as such.
@@ -783,6 +794,7 @@ export function PactEditor({
     if (targetTask && isTaskLocked(targetTask).locked) {
       return;
     }
+    hasLocalDraftEditsRef.current = true;
     const updated = tasks.filter((t) => t.id !== taskId);
     setTasks(updated);
     setDisabledTaskIds((prev) => prev.filter((id) => id !== taskId));

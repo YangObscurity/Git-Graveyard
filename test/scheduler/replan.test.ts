@@ -429,9 +429,13 @@ async function runReplanFlow(opts: FlowOptions): Promise<FlowResult> {
         : "VERSION = '1.0'\n";
     fs.writeFileSync(filePath, body, "utf8");
     childProcess.execFileSync("git", ["add", rel], { cwd: ctx.worktreeDir });
-    childProcess.execFileSync("git", ["commit", "-m", ctx.taskId], {
-      cwd: ctx.worktreeDir,
-    });
+    childProcess.execFileSync(
+      "git",
+      ["-c", "commit.gpgsign=false", "commit", "-m", ctx.taskId],
+      {
+        cwd: ctx.worktreeDir,
+      }
+    );
     return { ok: true, taskId: ctx.taskId, worktreeDir: ctx.worktreeDir };
   };
 

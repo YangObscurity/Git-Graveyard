@@ -100,7 +100,6 @@ export const UNATTENDED_PRESET_APPROVALS: ReadonlyArray<{ pattern: string; descr
   { pattern: "head *", description: "read a file (read-only)" },
   { pattern: "tail *", description: "read a file (read-only)" },
   { pattern: "wc *", description: "count lines (read-only)" },
-  { pattern: "find *", description: "find files (read-only)" },
   { pattern: "grep *", description: "search files (read-only)" },
   { pattern: "pip install", description: "install Python packages from PyPI" },
   { pattern: "pip3 install", description: "install Python packages from PyPI" },
@@ -371,6 +370,44 @@ async function main(): Promise<void> {
       [os.tmpdir(), `/tmp`],
     ];
 
+    // Verify the source events.ndjson artifact matches the frozen digest
+    // recorded in artifact.ready before sanitizing and exporting.
+    const eventsReadyEvents = storedEvents.filter((ev) => {
+      if (ev.kind !== "artifact.ready") return false;
+      const d = (ev.data ?? {}) as Record<string, unknown>;
+      return d.kind === "events" || d.fileName === "events.ndjson" || d.artifact === "events";
+    });
+    const latestEventsReady = eventsReadyEvents[eventsReadyEvents.length - 1];
+    const frozenEventsReadyData = (latestEventsReady?.data ?? {}) as Record<string, unknown>;
+    const frozenEventsReadySha =
+      typeof frozenEventsReadyData.sha256 === "string"
+        ? frozenEventsReadyData.sha256
+        : null;
+    const frozenEventsReadyBytes =
+      typeof frozenEventsReadyData.byteSize === "number"
+        ? frozenEventsReadyData.byteSize
+        : typeof frozenEventsReadyData.bytes === "number"
+        ? frozenEventsReadyData.bytes
+        : null;
+    if (!frozenEventsReadySha) {
+      throw new Error(
+        `Missing frozen artifact.ready sha256 for events.ndjson in run '${args.runId}'`
+      );
+    }
+    const rawEventsSrcPath = path.join(artifactsSrcDir, "events.ndjson");
+    const rawEventsSrcSha = sha256File(rawEventsSrcPath);
+    const rawEventsSrcBytes = fs.statSync(rawEventsSrcPath).size;
+    if (
+      rawEventsSrcSha !== frozenEventsReadySha ||
+      (frozenEventsReadyBytes !== null && rawEventsSrcBytes !== frozenEventsReadyBytes)
+    ) {
+      throw new Error(
+        `Source events.ndjson artifact changed after freeze in '${args.runId}': ` +
+          `expected sha256=${frozenEventsReadySha} (${frozenEventsReadyBytes ?? "unknown"}B), ` +
+          `got sha256=${rawEventsSrcSha} (${rawEventsSrcBytes}B)`
+      );
+    }
+
     const exportedArtifactHashes: Record<string, { sha256: string; bytes: number }> = {};
     for (const file of requiredArtifacts) {
       const rawContent = fs.readFileSync(path.join(artifactsSrcDir, file), "utf-8");
@@ -394,30 +431,6 @@ async function main(): Promise<void> {
       redactedEventsLines.join("\n") + (redactedEventsLines.length ? "\n" : ""),
       "utf-8"
     );
-    // Keep artifacts/events.ndjson a frozen snapshot: it is hashed and recorded
-    // as the events artifact, so it must be the bytes as they were when the
-    // artifact was frozen (before run.done/admin.publish were appended). The
-    // full event log keeps living at the run's top-level events.ndjson, which
-    // is not an artifact. This keeps the recorded sha256 verifiable.
-    const recordedEventsSha = exportedArtifactHashes["events.ndjson"]?.sha256;
-    if (recordedEventsSha) {
-      const frozenEventsPath = path.join(
-        args.outputDir,
-        "artifacts",
-        "events.ndjson"
-      );
-      if (sha256File(frozenEventsPath) !== recordedEventsSha) {
-        // The source artifact was rewritten after its hash was recorded; keep
-        // the frozen bytes the hash commits to rather than the rewritten file.
-        const recordedEventsBytes = exportedArtifactHashes["events.ndjson"].bytes;
-        const frozenRaw = fs.readFileSync(frozenEventsPath, "utf-8");
-        if (Buffer.byteLength(frozenRaw, "utf-8") !== recordedEventsBytes) {
-          throw new Error(
-            `events.ndjson artifact changed after recording in ${args.outputDir}`
-          );
-        }
-      }
-    }
 
     const cleanRun = sanitizeJsonValue(
       {
@@ -465,7 +478,15 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((err) => {
-  console.error("Live resurrection run failed:", err instanceof Error ? err.stack : String(err));
-  process.exit(1);
-});
+const isDirectInvocation =
+  typeof process !== "undefined" &&
+  Array.isArray(process.argv) &&
+  typeof process.argv[1] === "string" &&
+  /run-live-resurrection\.(?:ts|js|mjs|cjs)$/.test(process.argv[1]);
+
+if (isDirectInvocation) {
+  main().catch((err) => {
+    console.error("Live resurrection run failed:", err instanceof Error ? err.stack : String(err));
+    process.exit(1);
+  });
+}

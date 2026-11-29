@@ -206,6 +206,27 @@ function LegionRunHeaderView({
       ? Math.max(0, Math.min(100, budgetPercent))
       : null;
 
+  const hasToolCallsUsage =
+    typeof toolCallsUsed === "number" && toolCallsUsed > 0;
+  const showToolCallsMeter =
+    Boolean(toolCallsCap) || toolCallsPercent !== null || hasToolCallsUsage;
+
+  const hasWallClockUsage =
+    typeof wallClockMinutes === "number" && wallClockMinutes > 0;
+  const showWallClockMeter =
+    Boolean(wallClockCapMinutes) ||
+    wallClockPercent !== null ||
+    hasWallClockUsage;
+
+  const hasCreditsUsage = creditsUsed !== null && creditsUsed !== undefined;
+  const showCreditsMeter = hasCreditsUsage || creditsPercent !== null;
+
+  const hasAnyTrackedMeter =
+    overallBudgetPercent !== null ||
+    showToolCallsMeter ||
+    showWallClockMeter ||
+    showCreditsMeter;
+
   const hasUnreportedValue =
     overallBudgetPercent === null ||
     toolCallsPercent === null ||
@@ -472,7 +493,7 @@ function LegionRunHeaderView({
           </div>
         ) : null}
 
-        {toolCallsCap || toolCallsPercent !== null ? (
+        {showToolCallsMeter ? (
           <div className="crypt-well rounded-xl p-3 space-y-2">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider">
@@ -481,6 +502,10 @@ function LegionRunHeaderView({
               {toolCallsCap ? (
                 <span className="font-mono text-[var(--fg-bone)] tabular-nums font-medium">
                   {toolCallsUsed} / {toolCallsCap}
+                </span>
+              ) : hasToolCallsUsage ? (
+                <span className="font-mono text-[var(--fg-bone)] tabular-nums font-medium">
+                  {toolCallsUsed}
                 </span>
               ) : null}
             </div>
@@ -497,7 +522,7 @@ function LegionRunHeaderView({
           </div>
         ) : null}
 
-        {wallClockCapMinutes || wallClockPercent !== null ? (
+        {showWallClockMeter ? (
           <div className="crypt-well rounded-xl p-3 space-y-2">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider">
@@ -506,6 +531,10 @@ function LegionRunHeaderView({
               {wallClockCapMinutes ? (
                 <span className="font-mono text-[var(--fg-bone)] tabular-nums font-medium">
                   {wallClockMinutes}m / {wallClockCapMinutes}m
+                </span>
+              ) : hasWallClockUsage ? (
+                <span className="font-mono text-[var(--fg-bone)] tabular-nums font-medium">
+                  {wallClockMinutes}m
                 </span>
               ) : null}
             </div>
@@ -522,15 +551,17 @@ function LegionRunHeaderView({
           </div>
         ) : null}
 
-        {creditsUsed !== null && creditsUsed !== undefined ? (
+        {showCreditsMeter ? (
           <div className="crypt-well rounded-xl p-3 space-y-2">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider">
                 Credits Meter
               </span>
-              <span className="font-mono text-[var(--fg-bone)] tabular-nums font-medium">
-                {creditsText}
-              </span>
+              {hasCreditsUsage ? (
+                <span className="font-mono text-[var(--fg-bone)] tabular-nums font-medium">
+                  {creditsText}
+                </span>
+              ) : null}
             </div>
             {creditsPercent !== null ? (
               <div className="h-1.5 w-full rounded-full bg-[var(--bg-abyss)] overflow-hidden border border-[var(--border-hairline)]">
@@ -551,7 +582,9 @@ function LegionRunHeaderView({
           className="text-xs text-[var(--fg-ash)]"
           data-testid="legion-not-reported-note"
         >
-          Usage and cost were not tracked for this run.
+          {hasAnyTrackedMeter
+            ? "Some budget caps or percentages were not reported for this run."
+            : "Usage and cost were not tracked for this run."}
           {creditsNotReported ? " Credits are not reported by the CLI." : ""}
         </p>
       )}

@@ -355,9 +355,10 @@ export function layoutCryptPlots<T extends CryptLayoutPlotInput>(
   } else {
     const n = measuredTasks.length;
     const maxTaskW = Math.max(...measuredTasks.map((t) => t.width));
+    const gridColGap = CRYPT_MIN_GAP + 4;
     const maxCols = Math.max(
       1,
-      Math.floor((availWidth + CRYPT_MIN_GAP) / (maxTaskW + CRYPT_MIN_GAP))
+      Math.floor((availWidth + gridColGap) / (maxTaskW + gridColGap))
     );
     const sideSpaceLeft = altarX - CRYPT_MIN_GAP - CRYPT_EDGE_PAD;
     const sideSpaceRight = width - CRYPT_EDGE_PAD - (altarX + altarW + CRYPT_MIN_GAP);
@@ -1164,6 +1165,34 @@ export function placeLabels(
         if (!hasCollision(candidate)) {
           chosen = candidate;
           break;
+        }
+      }
+    }
+
+    if (!chosen && bounds) {
+      let bestDistSq = Number.POSITIVE_INFINITY;
+      const pad = 4;
+      const minX = pad;
+      const maxX = Math.max(pad, bounds.width - size.width - pad);
+      const minY = pad;
+      const maxY = Math.max(pad, bounds.height - size.height - pad);
+      for (let gx = minX; gx <= maxX; gx += 16) {
+        for (let gy = minY; gy <= maxY; gy += 16) {
+          const candidate = clampToBounds({
+            x: gx,
+            y: gy,
+            width: size.width,
+            height: size.height,
+          });
+          if (!hasCollision(candidate)) {
+            const dx = candidate.x + size.width / 2 - anchor.x;
+            const dy = candidate.y + size.height / 2 - anchor.y;
+            const d2 = dx * dx + dy * dy;
+            if (d2 < bestDistSq) {
+              bestDistSq = d2;
+              chosen = candidate;
+            }
+          }
         }
       }
     }

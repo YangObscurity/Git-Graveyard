@@ -207,7 +207,7 @@ describe("LegionSkeletonCard settled states and Warden verdict", () => {
     assert.ok(html.includes("[DONE] completed"));
     // The planner produces no candidate and is never reviewed: both fields are
     // omitted rather than shown as "not reported" / "pending".
-    assert.ok(!html.includes("WARDEN:"));
+    assert.ok(!html.includes("Warden:"));
     assert.ok(!html.includes("candidateSha256:"));
     assert.ok(!html.includes(">approved<"));
   });

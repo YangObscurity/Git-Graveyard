@@ -38,6 +38,7 @@ export interface TaskStateSummary {
 export interface FinalCheckStatus {
   installPassed?: boolean | null;
   buildPassed?: boolean | null;
+  hasBuild?: boolean | null;
   testsPassed?: boolean | null;
   hasTests?: boolean | null;
   install?: unknown;
@@ -56,6 +57,7 @@ export interface ReportOutcomeEvaluationInput {
   failedTasksCount?: number | null;
   totalTasksCount?: number | null;
 
+  hasBuild?: boolean | null;
   hasTests?: boolean | null;
   repoHasTests?: boolean | null;
   installPassed?: boolean | null;
@@ -255,7 +257,12 @@ export function isSupersededResolved(
   if (String(task.state ?? "").trim().toLowerCase() !== "skipped") {
     return false;
   }
-  const reason = typeof task.reason === "string" ? task.reason : "";
+  const reason =
+    typeof task.reason === "string"
+      ? task.reason
+      : typeof task.rejectionReason === "string"
+      ? task.rejectionReason
+      : "";
   const match = /superseded by\s+(T\d+)/i.exec(reason);
   if (!match) {
     return false;
@@ -460,6 +467,13 @@ export function evaluateReportOutcome(
     input.finalCheck?.buildPassed ??
     parseBool(input.finalCheck?.build);
 
+  let hasBuild: boolean | null = null;
+  if (typeof input.hasBuild === "boolean") {
+    hasBuild = input.hasBuild;
+  } else if (typeof input.finalCheck?.hasBuild === "boolean") {
+    hasBuild = input.finalCheck.hasBuild;
+  }
+
   const testVal =
     input.finalCheck?.test ??
     input.finalCheck?.tests;
@@ -548,7 +562,7 @@ export function evaluateReportOutcome(
   // Requirement 26.14 & 41.3: When the repository has no tests and the final_check build passes,
   // assign resurrected_build_only.
   if (hasTests === false) {
-    if (buildPassed === true) {
+    if (buildPassed === true && hasBuild !== false) {
       return "resurrected_build_only";
     }
     if (installPassed === true && buildPassed === false) {
@@ -562,8 +576,10 @@ export function evaluateReportOutcome(
   }
 
   // Requirement 26.3: When evaluating for resurrected, assign resurrected only
-  // when final_check build and repository tests have passed.
-  if (buildPassed === true && testsPassed === true) {
+  // when final_check build (when applicable) and repository tests have passed.
+  const buildSatisfied =
+    buildPassed === true || (hasBuild === false && installPassed === true);
+  if (buildSatisfied && testsPassed === true) {
     return "resurrected";
   }
 
@@ -577,10 +593,10 @@ export function evaluateReportOutcome(
   // If all tasks merged and build passed, but tests are null/unspecified:
   // if hasTests is not false, require tests to pass for resurrected.
   if (mergedCount > 0 && !hasIncompleteTasks) {
-    if (buildPassed === true && testsPassed === true) {
+    if (buildSatisfied && testsPassed === true) {
       return "resurrected";
     }
-    if (buildPassed === true && hasTests === false) {
+    if (buildPassed === true && hasBuild !== false && hasTests === false) {
       return "resurrected_build_only";
     }
     if (installPassed === true) {
@@ -626,17 +642,17 @@ export function evaluateReportOutcomeWithDetails(
     | null,
   options?: Partial<ReportOutcomeEvaluationInput>
 ): ReportOutcomeResult {
-  const summary = summarizeTaskStates(
-    typeof tasksOrInput === "object" &&
-      tasksOrInput !== null &&
-      "tasks" in tasksOrInput
+  const normalizedTasks =
+    (typeof tasksOrInput === "object" &&
+    tasksOrInput !== null &&
+    "tasks" in tasksOrInput
       ? (tasksOrInput as ReportOutcomeEvaluationInput).tasks
       : (tasksOrInput as
           | readonly TaskItemInput[]
           | readonly TaskState[]
           | TaskStateMap
-          | null)
-  );
+          | null)) ?? options?.tasks ?? null;
+  const summary = summarizeTaskStates(normalizedTasks);
 
   const outcome = evaluateReportOutcome(tasksOrInput, options);
 
@@ -651,7 +667,10 @@ export function evaluateReportOutcomeWithDetails(
   let reasonDesc: string;
   switch (outcome) {
     case "resurrected":
-      reasonDesc = "All tasks merged, and final check build and tests passed";
+      reasonDesc =
+        summary.superseded > 0
+          ? "All active tasks merged (with superseded tasks resolved), and final check passed"
+          : "All tasks merged, and final check build and tests passed";
       break;
     case "resurrected_build_only":
       reasonDesc = "All tasks merged, repository has no tests, and build passed";

@@ -3,7 +3,8 @@ import type { EventEnvelope } from "@/lib/events/types";
 import { redactText } from "@/lib/security/redactor";
 import { summarizeEvent } from "@/lib/ui/event-summary";
 import {
-  applyRunEvents,
+  applyRunEventMutable,
+  cloneRunView,
   createRunView,
   openAsks,
   pendingApprovals,
@@ -409,7 +410,7 @@ function cloneCryptFoldState(state: CryptFoldState): CryptFoldState {
   for (const [k, v] of state.channelEdges) channelEdges.set(k, { ...v });
 
   return {
-    runView: state.runView,
+    runView: cloneRunView(state.runView),
     appliedCount: state.appliedCount,
     lastEventSeq: state.lastEventSeq,
     taskOrder: [...state.taskOrder],
@@ -635,6 +636,8 @@ function approvalResolutionEdgeKind(data: Record<string, unknown>): "approved" |
   if (
     decision === "approved" ||
     decision === "approve" ||
+    decision === "approve_once" ||
+    decision === "approve_pattern" ||
     decision === "allow" ||
     decision === "allowed" ||
     data.approved === true
@@ -679,18 +682,41 @@ function stepCryptFold(state: CryptFoldState, rawEvent: unknown): void {
     rawSkeletonId ?? (kind.startsWith("skeleton.") ? sessionId : undefined);
   const explicitTaskId = str(event.taskId) ?? str(data.taskId);
 
-  // Feed run-model reducer; synthesize skeletonId when only sessionId was provided.
+  // Feed run-model reducer in place (O(1) per step); skip duplicate seq before
+  // mutating appliedCount or channel/graph state.
   const eventForRunModel: RunEvent =
     !rawSkeletonId && effectiveSkeletonId
       ? { ...event, skeletonId: effectiveSkeletonId }
       : event;
-  state.runView = applyRunEvents(state.runView, [eventForRunModel]);
+  if (!applyRunEventMutable(state.runView, eventForRunModel)) {
+    state.currentChannelEdge = null;
+    state.lastPulse = null;
+    return;
+  }
 
   state.appliedCount += 1;
   state.lastEventSeq = event.seq;
   state.currentRawEvent = event;
   state.currentChannelEdge = null;
   state.lastPulse = null;
+
+  // Sync timestamp-expired approvals from runView BEFORE applying fresh
+  // skeleton activity (e.g., skeleton.tool_call) so earlier expiries cannot
+  // overwrite a newer activity reset.
+  for (const approval of state.runView.approvals) {
+    if (
+      approval.status === "resolved" &&
+      approval.resolution === "denied (expired)" &&
+      !state.countedExpiredApprovals.has(approval.approvalId)
+    ) {
+      state.countedExpiredApprovals.add(approval.approvalId);
+      const skel = approval.skeletonId ?? state.approvalToSkeleton.get(approval.approvalId);
+      if (skel) {
+        const extra = state.skeletonExtras.get(skel);
+        if (extra) extra.consecutiveExpiredApprovals += 1;
+      }
+    }
+  }
 
   const actorLower = typeof event.actor === "string" ? event.actor.trim().toLowerCase() : "";
   if (
@@ -818,10 +844,19 @@ function stepCryptFold(state: CryptFoldState, rawEvent: unknown): void {
       }
 
       if (nextState === "running") {
+        const latestSkel = latestSkeletonForTask(state, explicitTaskId);
+        const latestIsActive = (() => {
+          if (!latestSkel) return false;
+          const extra = state.skeletonExtras.get(latestSkel);
+          if (extra?.explicitlyTerminated) return false;
+          const runSkel = state.runView.skeletons.find((s) => s.skeletonId === latestSkel);
+          const sState = runSkel?.state?.toLowerCase() ?? "";
+          return !TERMINAL_SKELETON_STATES.has(sState) && !FAILED_SKELETON_STATES.has(sState);
+        })();
         const targetSkeleton =
           (effectiveSkeletonId && state.skeletonExtras.has(effectiveSkeletonId)
             ? effectiveSkeletonId
-            : null) ?? latestSkeletonForTask(state, explicitTaskId);
+            : null) ?? (latestIsActive ? latestSkel : null);
         if (targetSkeleton) {
           state.pendingDispatchTasks.delete(explicitTaskId);
           channelRef = recordChannelEdge(state, "necromancer", targetSkeleton, "dispatch", event.seq);
@@ -1087,22 +1122,6 @@ function stepCryptFold(state: CryptFoldState, rawEvent: unknown): void {
     );
   }
 
-  // Sync timestamp-expired approvals from runView for consecutive-expiry stall detection.
-  for (const approval of state.runView.approvals) {
-    if (
-      approval.status === "resolved" &&
-      approval.resolution === "denied (expired)" &&
-      !state.countedExpiredApprovals.has(approval.approvalId)
-    ) {
-      state.countedExpiredApprovals.add(approval.approvalId);
-      const skel = approval.skeletonId ?? state.approvalToSkeleton.get(approval.approvalId);
-      if (skel) {
-        const extra = state.skeletonExtras.get(skel);
-        if (extra) extra.consecutiveExpiredApprovals += 1;
-      }
-    }
-  }
-
   if (actorLower === "warden" || kind.startsWith("warden.")) {
     markWardenPresent(state);
   }
@@ -1191,11 +1210,17 @@ function buildCurrentEventDetail(event: RunEvent | null): CurrentEventDetail | n
   if (kind.startsWith("message.") || kind === "progress.report") {
     const from = str(data.from) ?? str(event.actor);
     const to = str(data.to);
-    const cc = str(data.cc);
+    const ccRaw = data.cc;
+    const ccList = Array.isArray(ccRaw)
+      ? ccRaw.map(str).filter((v): v is string => Boolean(v))
+      : str(ccRaw)
+      ? [str(ccRaw)!]
+      : [];
+    const ccText = ccList.map((item) => redactText(item)).join(", ");
     if (from || to) {
       lines.push(
         `From: ${from ? redactText(from) : "Not reported"} -> To: ${to ? redactText(to) : "Not reported"}${
-          cc ? ` (cc: ${redactText(cc)})` : ""
+          ccText ? ` (cc: ${ccText})` : ""
         }`
       );
     }
@@ -1238,7 +1263,12 @@ function buildCurrentEventDetail(event: RunEvent | null): CurrentEventDetail | n
     const cwd = str(data.cwd);
     if (cwd) lines.push(`Cwd: \`${redactText(cwd)}\``);
     const expiresAt = num(data.expiresAt);
-    if (expiresAt !== undefined) lines.push(`Expires at: ${new Date(expiresAt).toISOString()}`);
+    if (expiresAt !== undefined) {
+      const expiresDate = new Date(expiresAt);
+      if (!Number.isNaN(expiresDate.getTime())) {
+        lines.push(`Expires at: ${expiresDate.toISOString()}`);
+      }
+    }
     const decision = str(data.decision);
     if (decision) lines.push(`Decision: ${redactText(decision)}`);
     const reason = str(data.reason);
@@ -1449,12 +1479,14 @@ function finalizeCryptMap(state: CryptFoldState): CryptMap {
   }
 
   if (staffResidents.length > 0) {
+    const runFinished = state.runView.phase === "done";
     const staffWaiting = staffResidents.some((r) => needsYouSkeletonIds.has(r.id));
-    const staffRunning = staffResidents.some((r) => r.mascotState === "working");
+    const staffRunning =
+      !runFinished && staffResidents.some((r) => r.mascotState === "working");
     // The Staff plot (planner) is done once its work finished or the run
     // finished, never "Pending" after the run is done (Requirement 26 / UI).
     const staffDone =
-      state.runView.phase === "done" ||
+      runFinished ||
       (staffResidents.length > 0 && staffResidents.every((r) => r.retired));
     plots.push({
       id: "staff",

@@ -200,7 +200,14 @@ describe("RunOrchestrator defaultFinalCheckRunner: Python & empty repos", () => 
     });
 
     assert.equal(calls.length, 2);
-    assert.deepEqual(calls[0].argv, ["pip", "install", "-r", "requirements.txt"]);
+    assert.deepEqual(calls[0].argv, [
+      "pip",
+      "install",
+      "-r",
+      "requirements.txt",
+      "-r",
+      "requirements-dev.txt",
+    ]);
     assert.deepEqual(calls[1].argv, ["python", "-m", "pytest"]);
     for (const call of calls) {
       assert.deepEqual(call.env, BOX_COMMAND_ENV);

@@ -35,6 +35,12 @@ export interface ReplayStageProps {
    */
   cursor?: number;
   onCursorChange?: (nextCursor: number) => void;
+  /**
+   * Optional controlled playback state so a parent player (ReplayPlayer)
+   * owns play/pause cleanly without dual timers fighting over the cursor.
+   */
+  playing?: boolean;
+  onPlayingChange?: (nextPlaying: boolean) => void;
 }
 
 const INTRO_DURATION_MS = 10_000;
@@ -54,6 +60,8 @@ export function ReplayStage({
   className = "",
   cursor: controlledCursor,
   onCursorChange,
+  playing: controlledPlaying,
+  onPlayingChange,
 }: ReplayStageProps) {
   const total = events.length;
   const resolvedInitialCursor =
@@ -82,13 +90,40 @@ export function ReplayStage({
     },
     []
   );
-  const [playing, setPlaying] = useState<boolean>(autoplayIntro && total > 0);
-  const [pacing, setPacing] = useState<ReplayPacing>("even");
-  const [speed, setSpeed] = useState<ReplaySpeed>(autoplayIntro ? 2 : 1);
+  const [internalPlaying, setInternalPlaying] = useState<boolean>(
+    autoplayIntro && total > 0
+  );
+  const isPlayingControlled = typeof controlledPlaying === "boolean";
   const [introActive, setIntroActive] = useState<boolean>(
     autoplayIntro && total > 0
   );
-  const [isFollowingLive, setIsFollowingLive] = useState<boolean>(false);
+  // While intro is active or when uncontrolled, stage runs its own timer; when
+  // controlled by a parent player outside intro, playing mirrors the parent.
+  const playing = isPlayingControlled
+    ? Boolean(controlledPlaying) || introActive
+    : internalPlaying;
+  const onPlayingChangeRef = useRef(onPlayingChange);
+  onPlayingChangeRef.current = onPlayingChange;
+  const playingRef = useRef(playing);
+  playingRef.current = playing;
+  const setPlaying = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      const value =
+        typeof next === "function"
+          ? (next as (prev: boolean) => boolean)(playingRef.current)
+          : next;
+      playingRef.current = value;
+      setInternalPlaying(value);
+      onPlayingChangeRef.current?.(value);
+    },
+    []
+  );
+  const [pacing, setPacing] = useState<ReplayPacing>("even");
+  const [speed, setSpeed] = useState<ReplaySpeed>(autoplayIntro ? 2 : 1);
+  const [isFollowingLive, setIsFollowingLive] = useState<boolean>(
+    Boolean(live && !autoplayIntro && initialCursor === undefined)
+  );
+  const consumedIntroTriggerRef = useRef<number>(0);
   const [hoveredSkeletonId, setHoveredSkeletonId] = useState<string | null>(
     defaultHoveredSkeletonId
   );
@@ -173,24 +208,40 @@ export function ReplayStage({
     prevEventsLengthRef.current = total;
   }, [total, isFollowingLive, cursor]);
 
-  // Trigger intro when introTrigger increments
+  // Trigger intro once per distinct positive introTrigger value (waiting until events exist)
   useEffect(() => {
-    if (introTrigger <= 0 || total === 0) return;
+    if (
+      introTrigger <= 0 ||
+      total === 0 ||
+      consumedIntroTriggerRef.current === introTrigger
+    ) {
+      return;
+    }
+    consumedIntroTriggerRef.current = introTrigger;
     setIsFollowingLive(false);
     setCursor(0);
     setSpeed(2);
-    setPlaying(true);
     setIntroActive(true);
-  }, [introTrigger, total]);
+    setInternalPlaying(true);
+    onPlayingChangeRef.current?.(false);
+  }, [introTrigger, total, setCursor]);
 
   const stopIntro = useCallback(() => {
     setIntroActive((wasIntro) => {
       if (wasIntro) {
-        setPlaying(false);
+        setInternalPlaying(false);
       }
       return false;
     });
   }, []);
+
+  // Cancel intro automatically if parent starts playback so two timers never race
+  useEffect(() => {
+    if (controlledPlaying === true && introActive) {
+      setIntroActive(false);
+      setInternalPlaying(false);
+    }
+  }, [controlledPlaying, introActive]);
 
   // Intro 10-second timer + cancel on any pointer / key / wheel input
   useEffect(() => {
@@ -198,7 +249,7 @@ export function ReplayStage({
 
     const timer = setTimeout(() => {
       setIntroActive(false);
-      setPlaying(false);
+      setInternalPlaying(false);
     }, INTRO_DURATION_MS);
 
     let armed = false;
@@ -209,7 +260,7 @@ export function ReplayStage({
     const onInput = () => {
       if (!armed) return;
       setIntroActive(false);
-      setPlaying(false);
+      setInternalPlaying(false);
     };
 
     window.addEventListener("pointerdown", onInput, { capture: true });
@@ -225,12 +276,17 @@ export function ReplayStage({
     };
   }, [introActive]);
 
-  // Playback timer driven by replay-clock nextDelayMs
+  // Playback timer driven by replay-clock nextDelayMs.
+  // When parent owns playback (isPlayingControlled && !introActive), parent drives the cursor.
+  const stageDrivesTimer = introActive || (!isPlayingControlled && internalPlaying);
   useEffect(() => {
-    if (!playing) return;
+    if (!stageDrivesTimer) return;
     if (cursor >= total) {
-      setPlaying(false);
+      setInternalPlaying(false);
       setIntroActive(false);
+      if (!isPlayingControlled) {
+        onPlayingChangeRef.current?.(false);
+      }
       return;
     }
 
@@ -243,7 +299,7 @@ export function ReplayStage({
     }, delay);
 
     return () => clearTimeout(timer);
-  }, [playing, cursor, total, events, pacing, speed]);
+  }, [stageDrivesTimer, isPlayingControlled, cursor, total, events, pacing, speed, setCursor]);
 
   // Step pulse + brief working target + merge draw/bump (skipped under reducedMotion)
   useEffect(() => {
@@ -281,8 +337,11 @@ export function ReplayStage({
         cleanups.push(() => {
           clearTimeout(startWorking);
           clearTimeout(stopWorking);
+          setBrieflyWorkingId((cur) => (cur === targetId ? null : cur));
         });
       }
+    } else if (cursor !== prevCursor) {
+      setBrieflyWorkingId(null);
     }
 
     const prevMergedIds = prevMergedIdsRef.current;
@@ -300,11 +359,16 @@ export function ReplayStage({
         const clearDraw = setTimeout(() => {
           setRecentlyMergedPlotIds(new Set());
         }, MERGE_DRAW_MS);
-        cleanups.push(() => clearTimeout(clearDraw));
+        cleanups.push(() => {
+          clearTimeout(clearDraw);
+          setRecentlyMergedPlotIds(new Set());
+        });
       }
       if (cryptMap.altar.mergedTasks > prevMergedCount) {
         setAltarBumpKey((k) => k + 1);
       }
+    } else if (cursor !== prevCursor) {
+      setRecentlyMergedPlotIds(new Set());
     }
 
     return () => {
@@ -312,23 +376,33 @@ export function ReplayStage({
     };
   }, [cursor, currentPulse, cryptMap.plots, cryptMap.altar.mergedTasks, reducedMotion]);
 
-  const handleCursorChange = useCallback((next: number) => {
-    const clamped = Math.max(0, Math.min(total, Math.floor(next)));
-    setCursor(clamped);
-    if (clamped < total) {
-      setIsFollowingLive(false);
-    }
-  }, [total]);
+  const handleCursorChange = useCallback(
+    (next: number) => {
+      const clamped = Math.max(0, Math.min(total, Math.floor(next)));
+      setIntroActive(false);
+      setPlaying(false);
+      setCursor(clamped);
+      if (clamped < total) {
+        setIsFollowingLive(false);
+      }
+    },
+    [total, setCursor, setPlaying]
+  );
 
   const handleTogglePlay = useCallback(() => {
     setIsFollowingLive(false);
-    setPlaying((prev) => {
-      if (!prev && cursor >= total && total > 0) {
-        setCursor(0);
-      }
-      return !prev;
-    });
-  }, [cursor, total]);
+    if (introActive) {
+      setIntroActive(false);
+      setInternalPlaying(false);
+      onPlayingChangeRef.current?.(false);
+      return;
+    }
+    const nextPlaying = !playingRef.current;
+    if (nextPlaying && cursor >= total && total > 0) {
+      setCursor(0);
+    }
+    setPlaying(nextPlaying);
+  }, [introActive, cursor, total, setCursor, setPlaying]);
 
   const handleJumpLive = useCallback(() => {
     setIntroActive(false);

@@ -2,6 +2,7 @@
 // Requirements: 11, 12, 13, 23, 24, 25, 26, 27, 28, 29, 30, 41
 
 import { execFileSync } from "node:child_process";
+import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -1031,6 +1032,7 @@ export class RunOrchestrator extends EventEmitter {
         (handle as { killedReason?: string }).killedReason
     ).finally(() => {
       this.host.unregisterFatalHandler(runId);
+      this.replanBudgets.delete(runId);
       this.pactWaitWakers.delete(runId);
       this.runDeferreds.delete(runId);
       this.activeRuns.delete(runId);
@@ -1733,7 +1735,8 @@ export class RunOrchestrator extends EventEmitter {
         baselineTestsPassed:
           handle.deathCertificate?.test?.status === "passed"
             ? true
-            : handle.deathCertificate?.test
+            : handle.deathCertificate?.test?.status === "failed" ||
+              handle.deathCertificate?.install?.status === "failed"
             ? false
             : null,
         workerRunner: this.options.workerRunner,
@@ -1820,8 +1823,19 @@ export class RunOrchestrator extends EventEmitter {
       // Every task merged but the repository still fails its own check: that is
       // the same dead end as a failed task. Re-plan once from the final check's
       // real output, run the added tasks, and check again.
-      while (!(finalCheckRes.passed ?? finalCheckRes.ok ?? false)) {
-        if (isFatal() || (handle as any).killedReason || getKillReason() || getStopReason()) {
+      while (!this.isFinalCheckPassed(finalCheckRes)) {
+        if (
+          isFatal() ||
+          (handle as any).killedReason ||
+          getKillReason() ||
+          (handle as any).stopRequestedReason ||
+          getStopReason() ||
+          dispatcher.stopped ||
+          dispatcher.gracefulStopped ||
+          scheduler.isStopRequested ||
+          scheduler.isBudgetExceeded ||
+          this.budgetBlocksDispatch(budgetGovernor, scheduler)
+        ) {
           break;
         }
         const replanned = await this.tryReplanAfterFinalCheck(runId, handle, finalCheckRes);
@@ -1843,19 +1857,28 @@ export class RunOrchestrator extends EventEmitter {
           },
         });
         const again = await dispatcher.run();
-        if (again.status === "stopped" || again.status === "failed") {
+        if (
+          again.status === "stopped" ||
+          again.status === "failed" ||
+          isFatal() ||
+          (handle as any).killedReason ||
+          getKillReason() ||
+          (handle as any).stopRequestedReason ||
+          getStopReason()
+        ) {
           break;
         }
         finalCheckRes = await runFinalCheck();
         handle.finalCheckResult = finalCheckRes;
       }
 
+      const finalCheckPassed = this.isFinalCheckPassed(finalCheckRes);
       this.emitEvent({
         runId,
         kind: "final_check.result",
         actor: "RunOrchestrator",
         data: {
-          passed: finalCheckRes.passed ?? finalCheckRes.ok ?? false,
+          passed: finalCheckPassed,
           installPassed: finalCheckRes.installPassed,
           buildPassed: finalCheckRes.buildPassed,
           hasBuild: finalCheckRes.hasBuild,
@@ -1866,6 +1889,50 @@ export class RunOrchestrator extends EventEmitter {
 
       if (isFatal()) {
         return await this.finalizeAborted(runId, lm, "error", "Fatal quarantine", handle);
+      }
+
+      const postCheckKillReason = (handle as any).killedReason ?? getKillReason();
+      if (postCheckKillReason || (lm.outcome as string | null) === "killed") {
+        lm.setOutcome("killed");
+        return await this.executeEarlyExit(
+          runId,
+          handle,
+          "killed",
+          postCheckKillReason ?? "Killed",
+          gitDir,
+          runDir,
+          baseSha
+        );
+      }
+
+      const postCheckStopReason =
+        (handle as any).stopRequestedReason ?? getStopReason();
+      const postCheckBudgetExceeded =
+        scheduler.isBudgetExceeded ||
+        this.budgetBlocksDispatch(budgetGovernor, scheduler);
+      if (
+        postCheckStopReason ||
+        dispatcher.stopped ||
+        dispatcher.gracefulStopped ||
+        scheduler.isStopRequested ||
+        postCheckBudgetExceeded
+      ) {
+        const earlyOutcome: RunOutcome = postCheckBudgetExceeded
+          ? "budget_stopped"
+          : "cancelled";
+        lm.setOutcome(earlyOutcome);
+        return await this.executeEarlyExit(
+          runId,
+          handle,
+          earlyOutcome,
+          postCheckStopReason ??
+            scheduler.stopReason ??
+            scheduler.budgetReason ??
+            (postCheckBudgetExceeded ? "Budget exceeded" : "Stopped"),
+          gitDir,
+          runDir,
+          baseSha
+        );
       }
 
       // 6. Report phase
@@ -1879,6 +1946,7 @@ export class RunOrchestrator extends EventEmitter {
         outcome: lm.outcome ?? undefined,
         installPassed: finalCheckRes.installPassed,
         buildPassed: finalCheckRes.buildPassed,
+        hasBuild: finalCheckRes.hasBuild,
         testsPassed: finalCheckRes.testsPassed,
         hasTests: finalCheckRes.hasTests,
         tasks: mappedTasks,
@@ -1909,15 +1977,7 @@ export class RunOrchestrator extends EventEmitter {
         testsPassed: finalCheckRes.testsPassed,
         hasTests: finalCheckRes.hasTests,
         verifyResult: {
-          passed: Boolean(
-            finalCheckRes.passed ??
-              finalCheckRes.ok ??
-              (finalCheckRes.installPassed === true &&
-                (finalCheckRes.hasBuild === false ||
-                  finalCheckRes.buildPassed === true) &&
-                (finalCheckRes.hasTests === false ||
-                  finalCheckRes.testsPassed === true))
-          ),
+          passed: finalCheckPassed,
           installPassed: finalCheckRes.installPassed,
           buildPassed: finalCheckRes.buildPassed,
           hasBuild: finalCheckRes.hasBuild,
@@ -1965,6 +2025,7 @@ export class RunOrchestrator extends EventEmitter {
             markdown: reportArtifacts.report.markdown,
             findings: reportArtifacts.report.data,
           },
+          skipEvents: true,
         });
         // Freeze the events artifact from the events recorded so far. Later
         // events (run.done, admin.publish) append to the run's top-level
@@ -1981,6 +2042,7 @@ export class RunOrchestrator extends EventEmitter {
           certificate: handle.deathCertificate,
           report: { markdown: reportArtifacts.report.markdown },
           events: [],
+          skipEvents: Boolean(collector.getArtifact("events")),
         });
       }
       handle.manifest = manifest;
@@ -2192,6 +2254,12 @@ export class RunOrchestrator extends EventEmitter {
       );
     } finally {
       this.runStartTimes.delete(runId);
+      this.replanBudgets.delete(runId);
+      try {
+        handle.dispatcher?.dispose?.();
+      } catch {
+        // ignore dispose errors
+      }
       // The run is over: drop its gateway registrations so a later run cannot inherit them.
       try {
         (this.host.gateway as any)?.clearRunGracefulStop?.(runId);
@@ -2379,6 +2447,7 @@ export class RunOrchestrator extends EventEmitter {
           markdown: reportMarkdown,
           findings: reportFindings,
         },
+        skipEvents: true,
       });
       // Freeze the events artifact from the events recorded so far; later
       // events append to the top-level log, never to this artifact.
@@ -2523,11 +2592,34 @@ export class RunOrchestrator extends EventEmitter {
     return DEFAULT_PACT_IDLE_LIMIT_MS;
   }
 
+  private isFinalCheckPassed(res: FinalCheckResult): boolean {
+    return Boolean(
+      res.passed ??
+        res.ok ??
+        (res.installPassed === true &&
+          (res.hasBuild === false || res.buildPassed === true) &&
+          (res.hasTests === false || res.testsPassed === true))
+    );
+  }
+
+  private isRunHaltedForReplan(
+    handle: RunExecutionHandle,
+    scheduler: Scheduler
+  ): boolean {
+    return (
+      scheduler.isStopRequested ||
+      scheduler.isBudgetExceeded ||
+      this.isStoppedState ||
+      Boolean((handle as any).stopRequestedReason) ||
+      Boolean((handle as any).killedReason)
+    );
+  }
+
   /**
    * Bounded re-plan: called by the dispatcher before the run drains. When a task
-   * failed at maxAttempts and the re-plan budget is not used up, the Necromancer
-   * adds tasks from the real failure evidence instead of letting the run go
-   * partial. Returns true when tasks were added and the loop must keep running.
+   * failed at maxAttempts (or stalled) and the re-plan budget is not used up, the
+   * Necromancer adds tasks from the real failure evidence instead of letting the
+   * run go partial. Returns true when tasks were added and the loop must keep running.
    */
   private async tryReplanBeforeComplete(
     runId: string,
@@ -2546,17 +2638,24 @@ export class RunOrchestrator extends EventEmitter {
     if (!scheduler) {
       return false;
     }
+    const stalledTasks = scheduler
+      .getTasks()
+      .filter(
+        (t) =>
+          t.state === "rejected" &&
+          /^stalled:/i.test(t.rejectionReason ?? "")
+      );
+    const failed = [...scheduler.getFailedTasks(), ...stalledTasks];
     // Kill / stop / budget stops never re-plan.
-    if (scheduler.isStopRequested || scheduler.isBudgetExceeded || this.isStoppedState) {
-      return scheduler.getFailedTasks().length > 0 ? skip("stopped") : false;
+    if (this.isRunHaltedForReplan(handle, scheduler)) {
+      return failed.length > 0 ? skip("stopped") : false;
     }
 
     const budget = this.replanBudgets.get(runId) ?? 0;
     if (budget <= 0) {
-      return scheduler.getFailedTasks().length > 0 ? skip("budget_used") : false;
+      return failed.length > 0 ? skip("budget_used") : false;
     }
 
-    const failed = scheduler.getFailedTasks();
     if (failed.length === 0) {
       return false;
     }
@@ -2584,6 +2683,9 @@ export class RunOrchestrator extends EventEmitter {
       const msg = err instanceof Error ? err.message : String(err);
       return skip(`planner_failed: ${redactText(msg).slice(0, 400)}`, task.id);
     }
+    if (this.isRunHaltedForReplan(handle, scheduler)) {
+      return skip("stopped", task.id);
+    }
     if (!Array.isArray(added) || added.length === 0) {
       return skip("planner_added_no_tasks", task.id);
     }
@@ -2594,9 +2696,12 @@ export class RunOrchestrator extends EventEmitter {
       added = added.map((t) => ({ ...t, supersedes: evidence.replacedIds.join(", ") }));
     }
 
-    const approved = await this.approveReplanTasks(runId, handle, added);
-    if (!approved) {
+    const approval = await this.decideReplanApproval(runId, handle, added);
+    if (!approval.approved) {
       return skip("not_approved", task.id);
+    }
+    if (this.isRunHaltedForReplan(handle, scheduler)) {
+      return skip("stopped", task.id);
     }
 
     const result = scheduler.addTasks(added);
@@ -2607,6 +2712,8 @@ export class RunOrchestrator extends EventEmitter {
         task.id
       );
     }
+
+    this.commitApprovedReplanTasks(runId, handle, result.added, approval.actor);
 
     // The live planner path emits pact.revised inside revisePactWithPlanner; the
     // injected planRunner path does not, so emit it here with the added tasks.
@@ -2721,12 +2828,18 @@ export class RunOrchestrator extends EventEmitter {
       const msg = err instanceof Error ? err.message : String(err);
       return skip(`planner_failed: ${redactText(msg).slice(0, 400)}`);
     }
+    if (this.isRunHaltedForReplan(handle, scheduler)) {
+      return skip("stopped");
+    }
     if (!Array.isArray(added) || added.length === 0) {
       return skip("planner_added_no_tasks");
     }
-    const approved = await this.approveReplanTasks(runId, handle, added);
-    if (!approved) {
+    const approval = await this.decideReplanApproval(runId, handle, added);
+    if (!approval.approved) {
       return skip("not_approved");
+    }
+    if (this.isRunHaltedForReplan(handle, scheduler)) {
+      return skip("stopped");
     }
     const result = scheduler.addTasks(added);
     if (result.added.length === 0) {
@@ -2734,6 +2847,7 @@ export class RunOrchestrator extends EventEmitter {
         `tasks_rejected: ${redactText(JSON.stringify((result as { rejected?: unknown }).rejected ?? null)).slice(0, 400)}`
       );
     }
+    this.commitApprovedReplanTasks(runId, handle, result.added, approval.actor);
     if (this.options.planRunner) {
       this.emitEvent({
         runId,
@@ -2769,18 +2883,34 @@ export class RunOrchestrator extends EventEmitter {
     const lines: string[] = [];
     lines.push("# Re-plan after a failed task");
     lines.push("");
-    // Tasks that can no longer start because they depend on the failed one are
-    // replaced in the same re-plan, so the run does not stall behind them.
-    const blockedDependents = scheduler
-      .getTasks()
-      .filter((t) => t.state === "blocked")
-      .map((t) => t.id);
     // A re-plan task that failed in turn still carries the ids it was meant to
     // replace; the next re-plan supersedes the whole chain, so one merge clears it.
-    const chain = supersededChain(scheduler.getTasks(), task.id).filter((id) => {
-      const t = scheduler.getTasks().find((x) => x.id === id);
+    const allTasks = scheduler.getTasks();
+    const chain = supersededChain(allTasks, task.id).filter((id) => {
+      const t = allTasks.find((x) => x.id === id);
       return t !== undefined && (t.state === "failed" || t.state === "blocked");
     });
+    // Scope blocked dependents transitively to tasks depending on this failure
+    // chain, rather than grabbing unrelated blocked branches.
+    const failureSeeds = new Set<string>([task.id, ...chain]);
+    const blockedByFailure = new Set<string>();
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const candidate of allTasks) {
+        if (
+          candidate.state === "blocked" &&
+          !blockedByFailure.has(candidate.id) &&
+          candidate.dependencies.some(
+            (depId) => failureSeeds.has(depId) || blockedByFailure.has(depId)
+          )
+        ) {
+          blockedByFailure.add(candidate.id);
+          grew = true;
+        }
+      }
+    }
+    const blockedDependents = [...blockedByFailure];
     const supersedeIds = [...new Set([task.id, ...chain, ...blockedDependents])];
     const blockers = this.collectBlockerReports(runId, task.id);
     lines.push(
@@ -2919,14 +3049,52 @@ export class RunOrchestrator extends EventEmitter {
 
   /** Tail (<=80 lines, redacted) of the most recent failing command log for a task. */
   private collectFailingCommandTail(runId: string, taskId: string): string {
-    const events =
-      this.host.eventStore?.getEvents?.(runId, { kinds: ["command.result"] }) ??
-      [];
+    const allEvents = this.host.eventStore?.getEvents?.(runId) ?? [];
+    const skeletonToTask = new Map<string, string>();
+    for (const ev of allEvents) {
+      const data = (ev.data ?? {}) as Record<string, unknown>;
+      const skel =
+        typeof (ev as { skeletonId?: unknown }).skeletonId === "string"
+          ? ((ev as { skeletonId: string }).skeletonId)
+          : typeof data.skeletonId === "string"
+          ? data.skeletonId
+          : undefined;
+      const tId =
+        typeof (ev as { taskId?: unknown }).taskId === "string"
+          ? ((ev as { taskId: string }).taskId)
+          : typeof data.taskId === "string"
+          ? data.taskId
+          : undefined;
+      if (skel && tId) {
+        skeletonToTask.set(skel, tId);
+      }
+    }
+
+    const events = allEvents.filter((ev) => ev.kind === "command.result");
     let lastLogRef: string | undefined;
     for (const ev of events) {
       const data = (ev.data ?? {}) as Record<string, unknown>;
-      const evTask = (ev as { taskId?: string }).taskId ?? data.taskId;
-      if (typeof evTask === "string" && evTask !== taskId) {
+      const directTask =
+        typeof (ev as { taskId?: unknown }).taskId === "string"
+          ? ((ev as { taskId: string }).taskId)
+          : typeof data.taskId === "string"
+          ? data.taskId
+          : undefined;
+      const evSkeleton =
+        typeof (ev as { skeletonId?: unknown }).skeletonId === "string"
+          ? ((ev as { skeletonId: string }).skeletonId)
+          : typeof data.skeletonId === "string"
+          ? data.skeletonId
+          : undefined;
+      const resolvedTask =
+        directTask ?? (evSkeleton ? skeletonToTask.get(evSkeleton) : undefined);
+      if (resolvedTask !== undefined) {
+        if (resolvedTask !== taskId) {
+          continue;
+        }
+      } else if (evSkeleton !== undefined || skeletonToTask.size > 0) {
+        // Event belongs to an unmapped skeleton or lacks task attribution while
+        // other skeletons/tasks are tracked: never attribute it to taskId.
         continue;
       }
       const exitCode = typeof data.exitCode === "number" ? data.exitCode : undefined;
@@ -3035,11 +3203,14 @@ export class RunOrchestrator extends EventEmitter {
       handle.deathCertificate ?? createFallbackDeathCertificate(runId, "HEAD");
 
     if (this.options.planRunner) {
+      const stubSupervisor = {
+        getVerifiedModel: () => getAssignedModelForRole("planner"),
+      } as unknown as SkeletonSupervisor;
       const ctx: PlanRunnerContext = {
         runId,
         deathCertificate,
         baseSha: "HEAD",
-        supervisor: undefined as unknown as SkeletonSupervisor,
+        supervisor: stubSupervisor,
         emitEvent: (evt) => {
           this.emitEvent(evt);
         },
@@ -3147,6 +3318,9 @@ export class RunOrchestrator extends EventEmitter {
         revisionPrompt,
         allowSupersedes: true,
         coverageTasks,
+        allowedExternalDependencyIds: (handle.scheduler?.getTasks() ?? [])
+          .filter((t) => t.state === "merged")
+          .map((t) => t.id),
         replaceableTaskIds: (handle.scheduler?.getTasks() ?? [])
           .filter((t) => t.state !== "merged")
           .map((t) => t.id),
@@ -3179,51 +3353,96 @@ export class RunOrchestrator extends EventEmitter {
   }
 
   /**
-   * Approves the added re-plan tasks. Auto-approve emits pact.approved with the
-   * added ids; otherwise the plan_change ask is raised and its default (skip)
-   * applies, so the tasks are not added.
+   * Decides whether added re-plan tasks are approved before scheduling them.
+   * When manual re-plan approval is configured, raises a `plan_change` ask and
+   * awaits the user's answer, deadline expiration, or run stop.
    */
-  private async approveReplanTasks(
+  private async decideReplanApproval(
     runId: string,
     handle: RunExecutionHandle,
     added: PactTask[]
-  ): Promise<boolean> {
-    const addedIds = added.map((t) => t.id);
-    const newVersion = (handle.pactDraft?.version ?? 1) + 1;
-
+  ): Promise<{ approved: boolean; actor: string }> {
     if (
       this.options.autoApprovePact === false &&
       this.options.autoApproveReplans !== true
     ) {
-      this.raisePlanChangeAsk(runId, added);
-      return false;
+      const answer = await this.awaitPlanChangeAsk(runId, handle, added);
+      if (answer === "Add it") {
+        return { approved: true, actor: "user" };
+      }
+      if (answer === "Stop") {
+        void handle.stop("User elected to stop during re-plan review");
+      }
+      return { approved: false, actor: "user" };
     }
 
+    return { approved: true, actor: "auto-approver" };
+  }
+
+  /**
+   * Commits Scheduler-accepted re-plan tasks to `handle.pactDraft` (tasks,
+   * rendered markdown, sha256, version) and emits `pact.approved` strictly for
+   * the accepted task IDs.
+   */
+  private commitApprovedReplanTasks(
+    runId: string,
+    handle: RunExecutionHandle,
+    acceptedTasks: readonly ScheduledTask[],
+    actor: string
+  ): void {
+    const acceptedIds = acceptedTasks.map((t) => t.id);
+    const newVersion = (handle.pactDraft?.version ?? 1) + 1;
+    if (handle.pactDraft) {
+      const addedPactTasks = acceptedTasks.map((t) =>
+        this.scheduledTaskToPactTask(t)
+      );
+      const updatedTasks = [...handle.pactDraft.tasks, ...addedPactTasks];
+      const updatedMarkdown = renderPact(updatedTasks);
+      const updatedSha256 = crypto
+        .createHash("sha256")
+        .update(updatedMarkdown)
+        .digest("hex");
+      handle.pactDraft = {
+        ...handle.pactDraft,
+        version: newVersion,
+        tasks: updatedTasks,
+        markdown: updatedMarkdown,
+        sha256: updatedSha256,
+      };
+    }
     this.emitEvent({
       runId,
       kind: "pact.approved",
-      actor: "auto-approver",
-      data: { pactVersion: newVersion, approvedTaskIds: addedIds },
+      actor,
+      data: { pactVersion: newVersion, approvedTaskIds: acceptedIds },
     });
-    if (handle.pactDraft) {
-      handle.pactDraft = { ...handle.pactDraft, version: newVersion };
-    }
-    return true;
   }
 
-  /** Raises the existing plan_change ask for added tasks (best effort). */
-  private raisePlanChangeAsk(runId: string, added: PactTask[]): void {
-    const askManager =
+  /**
+   * Raises a `plan_change` ask and waits until it is answered, expires at its
+   * deadline (defaulting to "Skip it"), or the run stops.
+   */
+  private async awaitPlanChangeAsk(
+    runId: string,
+    handle: RunExecutionHandle,
+    added: PactTask[]
+  ): Promise<string> {
+    const askManager = (
       (this.host as { askManager?: unknown }).askManager ??
-      (this.host.gateway as { askManager?: unknown } | undefined)?.askManager;
-    if (
-      !askManager ||
-      typeof (askManager as { raiseAsk?: unknown }).raiseAsk !== "function"
-    ) {
-      return;
+      (this.host.gateway as { askManager?: unknown } | undefined)?.askManager
+    ) as
+      | {
+          raiseAsk?: (input: unknown) => { askId?: string; expiresAt?: number };
+          getAsk?: (askId: string) => { status?: string; answer?: string } | undefined;
+          expireUnansweredAsks?: (rId?: string) => unknown;
+        }
+      | undefined;
+    if (!askManager || typeof askManager.raiseAsk !== "function") {
+      return "Skip it";
     }
+    let ask: { askId?: string; expiresAt?: number } | undefined;
     try {
-      (askManager as { raiseAsk: (input: unknown) => unknown }).raiseAsk({
+      ask = askManager.raiseAsk({
         runId,
         kind: "plan_change",
         question: `Approve ${added.length} re-plan task(s): ${added
@@ -3232,7 +3451,44 @@ export class RunOrchestrator extends EventEmitter {
         taskId: added[0]?.id,
       });
     } catch {
-      // best effort
+      return "Skip it";
+    }
+    const askId = ask?.askId;
+    if (!askId || typeof askManager.getAsk !== "function") {
+      return "Skip it";
+    }
+    const deadline =
+      typeof ask?.expiresAt === "number" && Number.isFinite(ask.expiresAt)
+        ? ask.expiresAt
+        : Date.now() + 60_000;
+    const pollMs = Math.max(10, Math.min(200, this.options.pollIntervalMs ?? 50));
+    while (true) {
+      const current = askManager.getAsk(askId);
+      if (!current) return "Skip it";
+      if (current.status === "answered") {
+        return current.answer ?? "Skip it";
+      }
+      if (current.status === "expired") {
+        return "Skip it";
+      }
+      if (
+        this.isStoppedState ||
+        handle.scheduler?.isStopRequested ||
+        handle.scheduler?.isBudgetExceeded ||
+        Boolean((handle as any).stopRequestedReason) ||
+        Boolean((handle as any).killedReason)
+      ) {
+        return "Skip it";
+      }
+      if (Date.now() > deadline) {
+        try {
+          askManager.expireUnansweredAsks?.(runId);
+        } catch {
+          // best effort
+        }
+        return "Skip it";
+      }
+      await new Promise((resolve) => setTimeout(resolve, pollMs));
     }
   }
 
@@ -3661,8 +3917,6 @@ export class RunOrchestrator extends EventEmitter {
                 null,
               command: buildCmd.join(" "),
             };
-          } else if (installPassed === true && hasBuild === false) {
-            buildPassed = true;
           }
 
           if (installPassed === true && hasTests === true && testCmd.length > 0) {
@@ -3677,7 +3931,13 @@ export class RunOrchestrator extends EventEmitter {
             const dur = Date.now() - t0;
             const code = typeof res.exitCode === "number" ? res.exitCode : 1;
             lastExitCode = code;
-            if (isPython && isPytestCollectExitCode5(code)) {
+            const baselineHadPassingTests =
+              beforeRowsMeta?.test?.status === "passed";
+            if (
+              isPython &&
+              isPytestCollectExitCode5(code) &&
+              !baselineHadPassingTests
+            ) {
               hasTests = false;
               testsPassed = null;
               testCell = {

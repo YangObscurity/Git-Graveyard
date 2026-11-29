@@ -469,11 +469,11 @@ export class TaskDispatcher {
     if (signal.runId && signal.runId !== this.runId) {
       return;
     }
-    const active =
-      (signal.skeletonId
-        ? this.findActiveBySkeleton(signal.skeletonId)
-        : undefined) ??
-      (signal.taskId ? this.activeTasks.get(signal.taskId) : undefined);
+    const active = signal.skeletonId
+      ? this.findActiveBySkeleton(signal.skeletonId)
+      : signal.taskId
+      ? this.activeTasks.get(signal.taskId)
+      : undefined;
     if (!active) {
       return;
     }
@@ -511,9 +511,11 @@ export class TaskDispatcher {
         ? data.taskId
         : undefined;
 
-    const active =
-      (skeletonId ? this.findActiveBySkeleton(skeletonId) : undefined) ??
-      (taskId ? this.activeTasks.get(taskId) : undefined);
+    const active = skeletonId
+      ? this.findActiveBySkeleton(skeletonId)
+      : taskId
+      ? this.activeTasks.get(taskId)
+      : undefined;
     if (!active) {
       return;
     }
@@ -1321,6 +1323,16 @@ export class TaskDispatcher {
     }
   }
 
+  /** Releases stall monitor subscriptions when the run ends without stop(). */
+  public dispose(): void {
+    while (this.stallUnsubscribers.length > 0) {
+      const unsub = this.stallUnsubscribers.pop();
+      try {
+        unsub?.();
+      } catch {}
+    }
+  }
+
   public async stop(reason = "Dispatcher stopped"): Promise<void> {
     if (this.isStoppedState) {
       return;
@@ -1328,12 +1340,7 @@ export class TaskDispatcher {
     this.isStoppedState = true;
     this.stopReason = reason;
     this.scheduler.requestStop(reason);
-    while (this.stallUnsubscribers.length > 0) {
-      const unsub = this.stallUnsubscribers.pop();
-      try {
-        unsub?.();
-      } catch {}
-    }
+    this.dispose();
 
     const activePromises: Promise<void>[] = [];
     for (const [taskId, active] of this.activeTasks.entries()) {
@@ -1525,9 +1532,16 @@ export class TaskDispatcher {
             return this.buildResult("completed");
           }
           // Nothing is running and nothing can start: tasks are blocked behind a
-          // failed one. That is the same dead end as an all-terminal run.
+          // failed or stalled one. That is the same dead end as an all-terminal run.
+          const hasStalledTask = this.scheduler
+            .getTasks()
+            .some(
+              (t) =>
+                t.state === "rejected" &&
+                /^stalled:/i.test(t.rejectionReason ?? "")
+            );
           if (
-            this.scheduler.getFailedTasks().length > 0 &&
+            (this.scheduler.getFailedTasks().length > 0 || hasStalledTask) &&
             (await this.maybeReplanBeforeComplete())
           ) {
             continue;
@@ -2425,6 +2439,18 @@ export class TaskDispatcher {
         const runAuditTestCmd = async (tag: string) => {
           const res = await runAuditCmd(testCmd, tag);
           if (isPython && isPytestCollectExitCode5(res.exitCode)) {
+            if (
+              this.options.baselineTestsPassed === true ||
+              this.testsPassedSinceBaseline
+            ) {
+              return {
+                ok: false,
+                exitCode: res.exitCode,
+                ref: res.ref,
+                reason:
+                  "Repository tests collected 0 items (pytest exit 5) after previously passing",
+              };
+            }
             return {
               ok: true,
               ref: res.ref,
@@ -2517,7 +2543,7 @@ export class TaskDispatcher {
         const testsCheck: ReviewCheckResult =
           ranTests &&
           !rawTestsCheck.ok &&
-          this.options.baselineTestsPassed !== true &&
+          this.options.baselineTestsPassed === false &&
           !this.testsPassedSinceBaseline
             ? {
                 // No exitCode here: a non-zero exit code is read as a failed

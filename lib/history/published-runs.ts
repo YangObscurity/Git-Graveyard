@@ -196,18 +196,40 @@ function extractRecordedModels(
   return models;
 }
 
+function extractReportRunId(markdown: string): string | null {
+  const headingMatch = markdown.match(/^#\s*Run Report:\s*([^\r\n]+)/im);
+  if (headingMatch?.[1]?.trim()) {
+    return headingMatch[1].trim().replace(/^`|`$/g, "");
+  }
+  const fieldMatch = markdown.match(/Run ID:[\s*]*`?([0-9a-zA-Z._-]+)/i);
+  if (fieldMatch?.[1]?.trim()) {
+    return fieldMatch[1].trim();
+  }
+  return null;
+}
+
 /**
  * Reads the run report markdown from the run's artifact directories, when the
  * recorded bundle carries it. The engine version is parsed from this report by
  * the History card; nothing is invented when the file is absent.
  */
 function extractRunReportMarkdown(run: RunRecord): string | null {
+  const sharedOutputDir = path.resolve(process.cwd(), "output");
   for (const dir of resolveRunArtifactDirs(run.runId, run)) {
-    const candidate = path.resolve(dir, "report.md");
-    if (!candidate.startsWith(path.resolve(dir) + path.sep)) continue;
+    const resolvedDir = path.resolve(dir);
+    const candidate = path.resolve(resolvedDir, "report.md");
+    if (!candidate.startsWith(resolvedDir + path.sep)) continue;
     try {
       if (fs.existsSync(candidate)) {
-        return fs.readFileSync(candidate, "utf-8");
+        const content = fs.readFileSync(candidate, "utf-8");
+        const declaredRunId = extractReportRunId(content);
+        if (declaredRunId && declaredRunId !== run.runId) {
+          continue;
+        }
+        if (resolvedDir === sharedOutputDir && declaredRunId !== run.runId) {
+          continue;
+        }
+        return content;
       }
     } catch {
       // Try the next candidate directory.

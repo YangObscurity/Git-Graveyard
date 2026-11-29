@@ -368,6 +368,26 @@ describe("property: crypt-map fold invariants", () => {
         ],
       }
     );
+    // Direct assertion for the dropped-task example: sk-1 moves to Staff and
+    // is absent from task plots.
+    const droppedTaskEvents = materializeEvents([
+      { tag: "pact_approve", taskIds: ["T3", "T1"] },
+      { tag: "pact_draft", taskIds: ["T1"] },
+      { tag: "raise_skel", id: "sk-1", role: "planner", taskId: "T3", modelId: undefined },
+    ] as any);
+    const droppedMap = buildCryptMap(droppedTaskEvents, droppedTaskEvents.length);
+    const staffPlot = droppedMap.plots.find((p) => p.kind === "staff");
+    assert.ok(
+      staffPlot?.residents.some((r) => r.id === "sk-1"),
+      "sk-1 must be placed on the Staff plot after T3 is dropped"
+    );
+    for (const taskPlot of droppedMap.plots.filter((p) => p.kind === "task")) {
+      assert.equal(
+        taskPlot.residents.some((r) => r.id === "sk-1"),
+        false,
+        `sk-1 must not appear on task plot ${taskPlot.id}`
+      );
+    }
   });
 
   it("channel edge counts equal the number of matching events in the prefix", () => {

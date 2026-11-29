@@ -286,12 +286,23 @@ describe("property: replay-layout pure geometry invariants", () => {
       parallelIndex: 0,
       parallelCount: 1,
     });
+    const plainWithEllipseOnly = routeEdge(necromancer, worker, {
+      parallelIndex: 0,
+      parallelCount: 1,
+      ellipse,
+    });
     const hubRoute = routeEdge(necromancer, worker, {
       parallelIndex: 0,
       parallelCount: 1,
       ellipse,
       hub: "from",
     });
+
+    assert.equal(
+      plainWithEllipseOnly.d,
+      plain.d,
+      "passing ellipse without hub must leave path identical to plain routing"
+    );
 
     const outside = (p: Point2D): boolean =>
       ((p.x - ellipse.cx) / ellipse.rx) ** 2 +

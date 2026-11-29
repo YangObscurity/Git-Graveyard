@@ -21,7 +21,8 @@ function readSeq(event: unknown): number | null {
 function readTs(event: unknown): number | null {
   if (!event || typeof event !== "object") return null;
   const ts = (event as { ts?: unknown }).ts;
-  return typeof ts === "number" && Number.isFinite(ts) ? ts : null;
+  if (typeof ts !== "number" || !Number.isFinite(ts)) return null;
+  return Number.isNaN(new Date(ts).getTime()) ? null : ts;
 }
 
 function clampCursor(length: number, cursor: number): number {

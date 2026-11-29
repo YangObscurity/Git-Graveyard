@@ -398,6 +398,7 @@ export function ChannelGraph({
 
   const pulseGeom = useMemo(() => {
     if (!pulse) return null;
+    if (!showCc && pulse.channel.kind === "cc") return null;
     for (const re of renderedEdges) {
       const match = re.underlying.find(
         (u) =>
@@ -411,7 +412,7 @@ export function ChannelGraph({
     const toRect = nodeRects.get(pulse.channel.to);
     if (!fromRect || !toRect) return null;
     return routeEdge(fromRect, toRect, { parallelIndex: 0, parallelCount: 1 });
-  }, [pulse, renderedEdges, nodeRects]);
+  }, [pulse, showCc, renderedEdges, nodeRects]);
 
   useEffect(() => {
     if (reducedMotion || !pulse || !pulseGeom || pulseKey <= 0) {

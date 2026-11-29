@@ -851,6 +851,8 @@ export function ReplayPlayer({
             events={stageEvents}
             cursor={stageCursor}
             onCursorChange={handleStageCursorChange}
+            playing={isPlaying}
+            onPlayingChange={setIsPlaying}
             introTrigger={introTrigger}
           />
         </section>

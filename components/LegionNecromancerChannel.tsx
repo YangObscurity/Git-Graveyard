@@ -43,7 +43,9 @@ export function LegionNecromancerChannel({
     if (activeFilter === "all") return true;
     if (activeFilter === "decisions") return entry.type === "decision";
     if (activeFilter === "asks") return entry.type === "ask";
-    if (activeFilter === "approvals") return entry.type === "approval";
+    if (activeFilter === "approvals") {
+      return entry.type === "approval" || entry.kind === "pact.approved";
+    }
     if (activeFilter === "messages") return entry.type === "message";
     return true;
   });

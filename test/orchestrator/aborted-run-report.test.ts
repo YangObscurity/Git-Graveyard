@@ -206,17 +206,43 @@ describe("RunOrchestrator: aborted and cancelled run reports", () => {
     const handle = orchestrator.startRun(runId);
 
     // Wait until Legion is active with T1 running, then reject T1 via interrupt and cancel the run.
-    await new Promise<void>((resolve) => {
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        clearInterval(poll);
+        clearTimeout(timeout);
+      };
       const poll = setInterval(() => {
         if (
           handle.getPhase() === "legion" &&
           handle.dispatcher &&
           handle.dispatcher.getLiveCount() > 0
         ) {
-          clearInterval(poll);
+          settled = true;
+          cleanup();
           resolve();
         }
       }, 10);
+      const timeout = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error(`Timed out waiting for Legion active task (phase=${handle.getPhase()})`));
+      }, 10_000);
+      void handle.promise.then(
+        (res) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(new Error(`Run completed early before Legion active task (outcome=${res.outcome})`));
+        },
+        (err) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(err);
+        }
+      );
     });
 
     await new Promise((resolve) => setTimeout(resolve, 20));

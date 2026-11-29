@@ -1067,9 +1067,12 @@ export class ApprovalManager {
     }
 
     if (req && Date.now() > req.expiresAt) {
+      const wasUnanswered = req.status === "approval_pending";
       req.status = "denied";
       req.resolvedAt = Date.now();
-      req.deniedReason = "Approval request unanswered past deadline; treated as denied (Requirement 20.14)";
+      req.deniedReason = wasUnanswered
+        ? "Approval request unanswered past deadline; treated as denied (Requirement 20.14)"
+        : "Approval grant expired before execution";
       req.instruction = "Command was denied due to deadline expiration. Please re-plan your task.";
       this.pendingRequests.delete(approvalId);
       this.grantsByApprovalId.delete(approvalId);
@@ -1090,7 +1093,9 @@ export class ApprovalManager {
         },
       });
 
-      this.recordApprovalStall("expired_unanswered", req);
+      if (wasUnanswered) {
+        this.recordApprovalStall("expired_unanswered", req);
+      }
 
       return {
         status: "denied",
@@ -1119,11 +1124,15 @@ export class ApprovalManager {
         continue;
       }
       if (now > req.expiresAt) {
+        const wasUnanswered = req.status === "approval_pending";
         req.status = "denied";
         req.resolvedAt = now;
-        req.deniedReason = "Approval request unanswered past deadline; treated as denied (Requirement 20.14)";
+        req.deniedReason = wasUnanswered
+          ? "Approval request unanswered past deadline; treated as denied (Requirement 20.14)"
+          : "Approval grant expired before execution";
         req.instruction = "Command was denied due to deadline expiration. Please re-plan your task.";
         this.pendingRequests.delete(id);
+        this.grantsByApprovalId.delete(id);
         expired.push(req);
 
         await this.emitEvent({
@@ -1142,7 +1151,9 @@ export class ApprovalManager {
           },
         });
 
-        this.recordApprovalStall("expired_unanswered", req);
+        if (wasUnanswered) {
+          this.recordApprovalStall("expired_unanswered", req);
+        }
       }
     }
 

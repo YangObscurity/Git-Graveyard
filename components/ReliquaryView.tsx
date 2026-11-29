@@ -82,7 +82,12 @@ export function formatOutcomeBannerText(
   if (o === "resurrected") {
     const buildFailed = hasBuild === false ? false : buildPassed === false;
     if (buildFailed || testsPassed === false) {
-      if (!buildFailed && buildPassed === true && testsPassed === false) {
+      if (
+        !buildFailed &&
+        hasBuild !== false &&
+        buildPassed === true &&
+        testsPassed === false
+      ) {
         return describeOutcome("resurrected_build_only").label;
       }
       return describeOutcome("partial").label;

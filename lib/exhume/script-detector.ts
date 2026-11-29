@@ -514,7 +514,7 @@ function hasPytestInPyprojectToml(content: string): boolean {
       return true;
     }
 
-    const eqIdx = trimmed.indexOf("=");
+    const eqIdx = findUnquotedEquals(trimmed);
     const valuePart = eqIdx >= 0 ? trimmed.slice(eqIdx + 1) : trimmed;
     const keyPart = eqIdx >= 0 ? trimmed.slice(0, eqIdx).trim().toLowerCase() : "";
 
@@ -545,6 +545,80 @@ function hasPytestInPyprojectToml(content: string): boolean {
   }
 
   return false;
+}
+
+function findUnquotedEquals(line: string): number {
+  let quote: '"' | "'" | null = null;
+  let escaped = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (quote) {
+      if (ch === "\\" && quote === '"') {
+        escaped = true;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === "=") {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function serializeTomlValue(value: unknown): string | null {
+  if (typeof value === "string") {
+    return JSON.stringify(value);
+  }
+  if (typeof value === "number" || typeof value === "boolean") {
+    return String(value);
+  }
+  if (Array.isArray(value)) {
+    const items = value
+      .map((item) => serializeTomlValue(item))
+      .filter((item): item is string => item !== null);
+    return `[${items.join(", ")}]`;
+  }
+  return null;
+}
+
+function serializePyprojectObjectToToml(
+  obj: Record<string, unknown>,
+  prefix: string[] = []
+): string {
+  const lines: string[] = [];
+  const subTables: Array<[string, Record<string, unknown>]> = [];
+
+  if (prefix.length > 0) {
+    lines.push(`[${prefix.join(".")}]`);
+  }
+
+  for (const [key, value] of Object.entries(obj)) {
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      subTables.push([key, value as Record<string, unknown>]);
+      continue;
+    }
+    const serialized = serializeTomlValue(value);
+    if (serialized !== null) {
+      lines.push(`${key} = ${serialized}`);
+    }
+  }
+
+  for (const [key, table] of subTables) {
+    if (lines.length > 0) {
+      lines.push("");
+    }
+    lines.push(serializePyprojectObjectToToml(table, [...prefix, key]));
+  }
+
+  return lines.join("\n");
 }
 
 function hasPytestInPipfile(content: string): boolean {
@@ -1041,9 +1115,15 @@ export function inspectPythonManifests(
       pyprojectContent: pyprojectActual,
       pipfileContent: pipfileActual,
     });
+    const allMatchDefaultUnittestPattern = testFiles.every((filePath) => {
+      const base = normalizeFilePath(filePath).split("/").pop() ?? "";
+      return /^test.*\.py$/i.test(base);
+    });
     const testCommand = usesPytest
       ? ["python", "-m", "pytest"]
-      : ["python", "-m", "unittest", "discover", "-v"];
+      : allMatchDefaultUnittestPattern
+      ? ["python", "-m", "unittest", "discover", "-v"]
+      : ["python", "-m", "unittest", "-v", ...testFiles];
     test = {
       hasTests: true,
       testCommand,
@@ -1098,15 +1178,23 @@ export function inspectPythonManifests(
     ];
   } else {
     // pip
-    const reqFile =
-      detectedManifests.find(
-        (m) =>
-          normalizeFilePath(m) === "requirements.txt" ||
-          normalizeFilePath(m).endsWith("/requirements.txt")
-      ) ??
-      detectedManifests.find((m) => {
-        const b = m.split("/").pop() ?? "";
-        return b.startsWith("requirements") && b.endsWith(".txt");
+    const reqFiles = detectedManifests
+      .filter((m) => {
+        const b = normalizeFilePath(m).split("/").pop() ?? "";
+        return (
+          b === "requirements.txt" ||
+          (b.startsWith("requirements") && b.endsWith(".txt")) ||
+          b.endsWith("-requirements.txt") ||
+          b.endsWith("_requirements.txt")
+        );
+      })
+      .sort((a, b) => {
+        const aNorm = normalizeFilePath(a);
+        const bNorm = normalizeFilePath(b);
+        const aPrimary = aNorm === "requirements.txt" || aNorm.endsWith("/requirements.txt") ? 0 : 1;
+        const bPrimary = bNorm === "requirements.txt" || bNorm.endsWith("/requirements.txt") ? 0 : 1;
+        if (aPrimary !== bPrimary) return aPrimary - bPrimary;
+        return aNorm.localeCompare(bNorm);
       });
 
     const hasSetup = detectedManifests.some((m) => {
@@ -1114,8 +1202,12 @@ export function inspectPythonManifests(
       return b === "setup.py" || b === "pyproject.toml";
     });
 
-    if (reqFile) {
-      installCommand = ["pip", "install", "-r", reqFile];
+    if (reqFiles.length > 0) {
+      installCommand = [
+        "pip",
+        "install",
+        ...reqFiles.flatMap((file) => ["-r", file]),
+      ];
       installRetryCommand = hasSetup
         ? ["pip", "install", "-e", "."]
         : ["pip", "install", "."];
@@ -1181,7 +1273,9 @@ export function inspectRepositoryManifests(
     if (typeof obj.pyprojectToml === "string") {
       pyprojectContent = obj.pyprojectToml;
     } else if (obj.pyprojectToml && typeof obj.pyprojectToml === "object") {
-      pyprojectContent = JSON.stringify(obj.pyprojectToml);
+      pyprojectContent = serializePyprojectObjectToToml(
+        obj.pyprojectToml as Record<string, unknown>
+      );
     }
     if (typeof obj.setupPy === "string") {
       setupPyContent = obj.setupPy;
