@@ -38,6 +38,8 @@ export interface RunStream {
    * nothing before the component has mounted.
    */
   refresh: () => Promise<void>;
+  /** Every event applied so far, de-duplicated by seq and in seq order. */
+  events: readonly unknown[];
 }
 
 export interface UseRunStreamOptions {
@@ -51,6 +53,29 @@ function reducer(view: RunView, events: readonly unknown[]): RunView {
   return applyRunEvents(view, events);
 }
 
+function eventSeq(ev: unknown): number | null {
+  const seq = (ev as { seq?: unknown } | null)?.seq;
+  return typeof seq === "number" && Number.isFinite(seq) ? seq : null;
+}
+
+/** Accumulates raw events by seq so views that replay them see one ordered log. */
+function eventLogReducer(log: readonly unknown[], incoming: readonly unknown[]): readonly unknown[] {
+  const fresh = incoming.filter((ev) => eventSeq(ev) !== null);
+  if (fresh.length === 0) return log;
+  const bySeq = new Map<number, unknown>();
+  for (const ev of log) bySeq.set(eventSeq(ev) as number, ev);
+  let changed = false;
+  for (const ev of fresh) {
+    const seq = eventSeq(ev) as number;
+    if (!bySeq.has(seq)) {
+      bySeq.set(seq, ev);
+      changed = true;
+    }
+  }
+  if (!changed) return log;
+  return [...bySeq.entries()].sort((a, b) => a[0] - b[0]).map(([, ev]) => ev);
+}
+
 export function useRunStream(
   runId: string,
   options: UseRunStreamOptions = {}
@@ -59,9 +84,16 @@ export function useRunStream(
 
   // Seeding in the initializer makes initialEvents visible to the first
   // render, which is what server-side rendering and tests see.
-  const [view, apply] = useReducer(reducer, initialEvents, (seed) =>
+  const [view, applyView] = useReducer(reducer, initialEvents, (seed) =>
     applyRunEvents(createRunView(), seed ?? [])
   );
+  const [events, applyLog] = useReducer(eventLogReducer, initialEvents, (seed) =>
+    eventLogReducer([], seed ?? [])
+  );
+  const apply = useCallback((incoming: readonly unknown[]) => {
+    applyView(incoming);
+    applyLog(incoming);
+  }, []);
   const [loading, setLoading] = useState<boolean>(live);
   const [reconnecting, setReconnecting] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -181,5 +213,5 @@ export function useRunStream(
     };
   }, [runId]);
 
-  return { view, loading, reconnecting, loadError, lastEventSeq: view.lastSeq, refresh };
+  return { view, loading, reconnecting, loadError, lastEventSeq: view.lastSeq, refresh, events };
 }

@@ -29,6 +29,12 @@ export interface ReplayStageProps {
   defaultHoveredSkeletonId?: string | null;
   defaultRosterOpen?: boolean;
   className?: string;
+  /**
+   * Optional controlled cursor. When set, the stage shows this position and
+   * reports every move through onCursorChange instead of keeping its own.
+   */
+  cursor?: number;
+  onCursorChange?: (nextCursor: number) => void;
 }
 
 const INTRO_DURATION_MS = 10_000;
@@ -46,6 +52,8 @@ export function ReplayStage({
   defaultHoveredSkeletonId = null,
   defaultRosterOpen = false,
   className = "",
+  cursor: controlledCursor,
+  onCursorChange,
 }: ReplayStageProps) {
   const total = events.length;
   const resolvedInitialCursor =
@@ -55,7 +63,25 @@ export function ReplayStage({
       ? 0
       : total;
 
-  const [cursor, setCursor] = useState<number>(resolvedInitialCursor);
+  const [internalCursor, setInternalCursor] = useState<number>(resolvedInitialCursor);
+  const isControlled = typeof controlledCursor === "number";
+  const cursor = isControlled
+    ? Math.max(0, Math.min(total, Math.floor(controlledCursor as number)))
+    : internalCursor;
+  const cursorRef = useRef(cursor);
+  cursorRef.current = cursor;
+  const onCursorChangeRef = useRef(onCursorChange);
+  onCursorChangeRef.current = onCursorChange;
+  const setCursor = useCallback(
+    (next: number | ((prev: number) => number)) => {
+      const value =
+        typeof next === "function" ? (next as (prev: number) => number)(cursorRef.current) : next;
+      cursorRef.current = value;
+      setInternalCursor(value);
+      onCursorChangeRef.current?.(value);
+    },
+    []
+  );
   const [playing, setPlaying] = useState<boolean>(autoplayIntro && total > 0);
   const [pacing, setPacing] = useState<ReplayPacing>("even");
   const [speed, setSpeed] = useState<ReplaySpeed>(autoplayIntro ? 2 : 1);
