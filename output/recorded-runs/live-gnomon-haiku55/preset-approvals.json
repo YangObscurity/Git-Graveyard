@@ -1,0 +1,74 @@
+{
+  "note": "Run-scoped approvals the Owner granted before this unattended recording (Requirement 20.9). Every other non-allowlisted command still needed an answer.",
+  "approvedBy": "owner (preset for unattended recording)",
+  "patterns": [
+    {
+      "pattern": "ls *",
+      "description": "list files (read-only)"
+    },
+    {
+      "pattern": "cat *",
+      "description": "read a file (read-only)"
+    },
+    {
+      "pattern": "head *",
+      "description": "read a file (read-only)"
+    },
+    {
+      "pattern": "tail *",
+      "description": "read a file (read-only)"
+    },
+    {
+      "pattern": "wc *",
+      "description": "count lines (read-only)"
+    },
+    {
+      "pattern": "find *",
+      "description": "find files (read-only)"
+    },
+    {
+      "pattern": "grep *",
+      "description": "search files (read-only)"
+    },
+    {
+      "pattern": "pip install",
+      "description": "install Python packages from PyPI"
+    },
+    {
+      "pattern": "pip3 install",
+      "description": "install Python packages from PyPI"
+    },
+    {
+      "pattern": "python -m pip",
+      "description": "install Python packages from PyPI"
+    },
+    {
+      "pattern": "python3 -m pip",
+      "description": "install Python packages from PyPI"
+    },
+    {
+      "pattern": "python setup.py",
+      "description": "build or test a Python package"
+    },
+    {
+      "pattern": "python3 setup.py",
+      "description": "build or test a Python package"
+    },
+    {
+      "pattern": "npm install",
+      "description": "install npm packages"
+    },
+    {
+      "pattern": "npm run",
+      "description": "run a package.json script"
+    },
+    {
+      "pattern": "npx *",
+      "description": "run a package binary from the registry"
+    },
+    {
+      "pattern": "node *",
+      "description": "run a repository script with Node"
+    }
+  ]
+}
