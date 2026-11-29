@@ -500,10 +500,11 @@ export function extractAndParsePact(
         maxExisting = Math.max(maxExisting, parseInt(m[1], 10));
       }
     }
-    const invalid = parseResult.tasks.filter((t) => {
-      if (existing.has(t.id)) {
-        return true;
-      }
+    // A Planner handed the previous Pact often echoes it back before its new
+    // tasks. Existing ids are already scheduled, so an echo is dropped, not
+    // treated as an error; only the new tasks are kept.
+    const fresh = parseResult.tasks.filter((t) => !existing.has(t.id));
+    const invalid = fresh.filter((t) => {
       const m = /^T(\d+)$/.exec(t.id);
       return m ? parseInt(m[1], 10) <= maxExisting : true;
     });
@@ -513,6 +514,17 @@ export function extractAndParsePact(
           `(T${maxExisting}): ${invalid.map((t) => t.id).join(", ")}`
       );
     }
+    if (fresh.length === 0) {
+      throw new PactPlannerGrammarError(
+        `Re-plan added no task: every id (${parseResult.tasks.map((t) => t.id).join(", ")}) ` +
+          `already exists. Reply with ADDITIONAL tasks only; ids must be new and continue ` +
+          `after the highest existing id (T${maxExisting}), starting at T${maxExisting + 1}.`
+      );
+    }
+    return {
+      markdown: renderPact(fresh),
+      tasks: fresh,
+    };
   }
 
   return {

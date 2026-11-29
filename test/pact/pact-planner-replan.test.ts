@@ -83,6 +83,24 @@ const REPLAN_COLLISION = `# Tasks
   - supersedes: T1
 `;
 
+const REPLAN_ECHO_THEN_NEW = `# Tasks
+- [ ] T1. Original task echoed back
+  - role: bonesetter
+  - depends:
+  - files: setup.py
+  - accept: python -m pip install -e .
+  - hard: no
+  - rules: M1
+- [ ] T2. Fix deprecated assertions
+  - role: soul-stitcher
+  - depends: T1
+  - files: tests/test_pyfin.py
+  - accept: python -m unittest discover -s tests
+  - hard: no
+  - rules: M2
+  - supersedes: T1
+`;
+
 const INITIAL_WITH_SUPERSEDES = `# Tasks
 - [ ] T1. Fix
   - role: soul-stitcher
@@ -180,5 +198,26 @@ describe("revisePactWithPlanner: re-plan mode", () => {
     assert.equal(result.tasks[0].id, "T2");
     assert.equal(prompts.length, 2);
     assert.match(prompts[1], /continue after the highest existing id/i);
+  });
+
+  it("drops echoed existing tasks and keeps only the new ones, without a retry", async () => {
+    const { client, prompts } = createRecordingClient([REPLAN_ECHO_THEN_NEW]);
+
+    const result = await revisePactWithPlanner({
+      runId: "run-replan-01",
+      deathCertificate: createDeathCertificate(),
+      previousPact: "T1",
+      previousVersion: 1,
+      allowSupersedes: true,
+      coverageTasks: [EXISTING_T1],
+      sessionClient: client,
+    });
+
+    assert.equal(result.ok, true);
+    assert.deepEqual(
+      result.tasks.map((t) => t.id),
+      ["T2"]
+    );
+    assert.equal(prompts.length, 1);
   });
 });
