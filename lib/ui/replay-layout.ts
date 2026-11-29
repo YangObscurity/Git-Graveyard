@@ -1048,15 +1048,22 @@ export function routeEdge(
   const ellipse = options.ellipse;
   const hub = options.hub ?? null;
   if (ellipse && hub && ellipse.rx > 0 && ellipse.ry > 0) {
-    const hubCenter = hub === "from" ? c1 : c2;
+    // Place the control point just outside the ellipse, in the direction of
+    // the edge's midpoint (measured in ellipse space), so the curve hugs the
+    // rim instead of crossing the centre and never leaves the canvas.
     const otherCenter = hub === "from" ? c2 : c1;
-    const hubIsTop = hubCenter.y <= ellipse.cy;
-    const sign = hubIsTop ? -1 : 1;
-    const dxo = otherCenter.x - hubCenter.x;
-    const reach = clamp(Math.hypot(dxo, otherCenter.y - hubCenter.y) * 0.5, 60, 150);
+    const mid = { x: (c1.x + c2.x) / 2, y: (c1.y + c2.y) / 2 };
+    let ux = (mid.x - ellipse.cx) / ellipse.rx;
+    let uy = (mid.y - ellipse.cy) / ellipse.ry;
+    if (Math.hypot(ux, uy) < 1e-3) {
+      ux = (otherCenter.x - ellipse.cx) / ellipse.rx;
+      uy = (otherCenter.y - ellipse.cy) / ellipse.ry;
+    }
+    const angle = Math.atan2(uy, ux);
+    const rimScale = 1.18 + (side < 0 ? 0.06 : 0);
     ctrl = {
-      x: hubCenter.x + dxo * 0.5 + sign * reach * 0.35,
-      y: hubCenter.y + sign * (ellipse.ry + reach),
+      x: ellipse.cx + ellipse.rx * rimScale * Math.cos(angle),
+      y: ellipse.cy + ellipse.ry * rimScale * Math.sin(angle),
     };
   }
 
