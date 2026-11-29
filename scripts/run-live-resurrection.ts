@@ -22,6 +22,7 @@ interface CliArgs {
   maxParallel: number;
   sha: string;
   boxImage?: string;
+  presetApprovals: boolean;
 }
 
 function parseCliArgs(argv: string[]): CliArgs {
@@ -32,6 +33,7 @@ function parseCliArgs(argv: string[]): CliArgs {
   let maxParallel = 1;
   let sha = "HEAD";
   let boxImage: string | undefined;
+  let presetApprovals = false;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -51,6 +53,8 @@ function parseCliArgs(argv: string[]): CliArgs {
       sha = argv[++i];
     } else if (arg === "--box-image" && i + 1 < argv.length) {
       boxImage = argv[++i];
+    } else if (arg === "--preset-approvals") {
+      presetApprovals = true;
     }
   }
 
@@ -73,8 +77,36 @@ function parseCliArgs(argv: string[]): CliArgs {
     maxParallel,
     sha,
     boxImage,
+    presetApprovals,
   };
 }
+
+/**
+ * Run-scoped approvals (Requirement 20.9) the Owner grants in advance for an
+ * unattended recording, so routine read-only and build/test commands do not
+ * wait for an answer nobody is there to give. Hard blocks, the egress
+ * allowlist and box isolation are unchanged. Commands that would edit files
+ * outside the write tool (python -c, sed, tee, echo >) are deliberately absent.
+ */
+export const UNATTENDED_PRESET_APPROVALS: ReadonlyArray<{ pattern: string; description: string }> = [
+  { pattern: "ls *", description: "list files (read-only)" },
+  { pattern: "cat *", description: "read a file (read-only)" },
+  { pattern: "head *", description: "read a file (read-only)" },
+  { pattern: "tail *", description: "read a file (read-only)" },
+  { pattern: "wc *", description: "count lines (read-only)" },
+  { pattern: "find *", description: "find files (read-only)" },
+  { pattern: "grep *", description: "search files (read-only)" },
+  { pattern: "pip install", description: "install Python packages from PyPI" },
+  { pattern: "pip3 install", description: "install Python packages from PyPI" },
+  { pattern: "python -m pip", description: "install Python packages from PyPI" },
+  { pattern: "python3 -m pip", description: "install Python packages from PyPI" },
+  { pattern: "python setup.py", description: "build or test a Python package" },
+  { pattern: "python3 setup.py", description: "build or test a Python package" },
+  { pattern: "npm install", description: "install npm packages" },
+  { pattern: "npm run", description: "run a package.json script" },
+  { pattern: "npx *", description: "run a package binary from the registry" },
+  { pattern: "node *", description: "run a repository script with Node" },
+];
 
 function resolvePinnedBoxImage(explicit?: string): string {
   const candidate = explicit ?? process.env.INSTABOX_DOCKER_IMAGE ?? "node:22-bookworm";
@@ -233,6 +265,33 @@ async function main(): Promise<void> {
       },
     });
     runStore.useInviteCode(inviteCode);
+
+    if (args.presetApprovals) {
+      const approvals = (host as any).gateway?.approvalManager;
+      if (!approvals || typeof approvals.addPatternApproval !== "function") {
+        throw new Error("--preset-approvals: the gateway exposes no approval manager");
+      }
+      for (const entry of UNATTENDED_PRESET_APPROVALS) {
+        approvals.addPatternApproval(args.runId, entry.pattern, {
+          approvedBy: "owner (preset for unattended recording)",
+          description: entry.description,
+        });
+      }
+      fs.mkdirSync(args.outputDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(args.outputDir, "preset-approvals.json"),
+        JSON.stringify(
+          {
+            note: "Run-scoped approvals the Owner granted before this unattended recording (Requirement 20.9). Every other non-allowlisted command still needed an answer.",
+            approvedBy: "owner (preset for unattended recording)",
+            patterns: UNATTENDED_PRESET_APPROVALS,
+          },
+          null,
+          2
+        ) + "\n",
+        "utf-8"
+      );
+    }
 
     console.log(
       JSON.stringify({
