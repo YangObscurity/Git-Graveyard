@@ -2,6 +2,7 @@
 
 import React from "react";
 import type { TaskNode } from "./TaskGraph";
+import { taskVerdictLabel } from "./TaskGraph";
 import { StateGlyph } from "./ui/StateGlyph";
 import { StatusPill } from "./ui/StatusPill";
 
@@ -11,8 +12,8 @@ export interface TaskTableProps {
   onSelectTask?: (taskId: string) => void;
 }
 
-function verdictLabel(verdict?: string | null): string {
-  return verdict && verdict.length > 0 ? verdict : "pending";
+function verdictLabel(verdict: string | null | undefined, state: string): string {
+  return taskVerdictLabel(verdict, state);
 }
 
 function stateTone(state: string): "emerald" | "amber" | "crimson" | "neutral" {
@@ -74,7 +75,13 @@ export function TaskTable({ tasks, selectedTaskId, onSelectTask }: TaskTableProp
           {tasks.map((t) => {
             const selected = selectedTaskId === t.taskId;
             const sTone = stateTone(t.state);
-            const vTone = verdictTone(t.verdict);
+            const vTone = verdictTone(
+              verdictLabel(t.verdict, t.state) === "approved"
+                ? "approve"
+                : verdictLabel(t.verdict, t.state) === "rejected"
+                ? "reject"
+                : t.verdict
+            );
             const sLower = t.state.toLowerCase();
             return (
               <tr
@@ -135,7 +142,7 @@ export function TaskTable({ tasks, selectedTaskId, onSelectTask }: TaskTableProp
                 <td>
                   <StatusPill
                     tone={vTone}
-                    label={verdictLabel(t.verdict)}
+                    label={verdictLabel(t.verdict, t.state)}
                     icon={
                       <StateGlyph
                         family={

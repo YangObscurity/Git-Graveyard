@@ -163,7 +163,11 @@ function RosterItemRow({
         <div className="text-right shrink-0 space-y-0.5">
           <div
             data-testid={`roster-model-${id}`}
-            className="font-mono text-xs text-parchment max-w-[140px] truncate"
+            className={
+              isPinned
+                ? "font-mono text-xs text-parchment max-w-[160px] whitespace-normal break-words"
+                : "font-mono text-xs text-parchment max-w-[140px] truncate"
+            }
             title={modelLabel}
           >
             {modelLabel}

@@ -64,6 +64,10 @@ export function CryptPlotCard({
 }: CryptPlotCardProps) {
   const isStaff = plot.kind === "staff";
   const statusMeta = STATUS_META[plot.status];
+  // The Staff plot is not a task: a finished Staff plot reads "Done", not
+  // "Merged" (nothing was merged).
+  const statusLabel =
+    isStaff && plot.status === "merged" ? "Done" : statusMeta.label;
   const borderClass = `crypt-plot--${plot.status}`;
   const runningGlowClass =
     plot.status === "running" && !reducedMotion
@@ -197,7 +201,7 @@ export function CryptPlotCard({
       <div className="flex items-center gap-1.5 text-xs">
         <StateGlyph family={statusMeta.family} />
         <span className={`font-semibold ${statusMeta.textClass}`}>
-          {statusMeta.label}
+          {statusLabel}
         </span>
       </div>
 

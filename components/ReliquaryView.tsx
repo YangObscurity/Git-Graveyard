@@ -70,14 +70,19 @@ export interface ReliquaryViewProps {
 export function formatOutcomeBannerText(
   outcome?: RunOutcome | string | null,
   buildPassed?: boolean,
-  testsPassed?: boolean
+  testsPassed?: boolean,
+  hasBuild?: boolean
 ): string {
   const o = (outcome || "").toLowerCase();
 
-  // Requirement 38.2: show "Resurrected" only when both final-check build and repo tests passed
+  // Requirement 38.2: show "Resurrected" only when both final-check build and repo tests passed.
+  // A repository with no build script has nothing to build: that is "not
+  // applicable", not a failure, so `hasBuild === false` never downgrades the
+  // recorded outcome.
   if (o === "resurrected") {
-    if (buildPassed === false || testsPassed === false) {
-      if (buildPassed === true && testsPassed === false) {
+    const buildFailed = hasBuild === false ? false : buildPassed === false;
+    if (buildFailed || testsPassed === false) {
+      if (!buildFailed && buildPassed === true && testsPassed === false) {
         return describeOutcome("resurrected_build_only").label;
       }
       return describeOutcome("partial").label;
@@ -212,6 +217,8 @@ export function parseEventsData(events: EventEnvelope[]): {
   repo?: string;
   buildPassed?: boolean;
   testsPassed?: boolean;
+  /** Recorded final_check.result.hasBuild; false means no build script exists. */
+  hasBuild?: boolean;
   tasks?: Record<string, TaskLedgerItem>;
   artifacts?: ReliquaryArtifactItem[];
   reportCheck?: ReliquaryReportCheckInfo;
@@ -225,6 +232,7 @@ export function parseEventsData(events: EventEnvelope[]): {
   let certRepo: string | undefined = undefined;
   let finalBuildPassed: boolean | undefined = undefined;
   let finalTestsPassed: boolean | undefined = undefined;
+  let finalHasBuild: boolean | undefined = undefined;
   let repCheck: ReliquaryReportCheckInfo | undefined = undefined;
   let certPrimaryLanguage: string | undefined = undefined;
   let certPackageManager: string | undefined = undefined;
@@ -320,6 +328,7 @@ export function parseEventsData(events: EventEnvelope[]): {
       const d = ev.data as Record<string, unknown>;
       if (typeof d?.buildPassed === "boolean") finalBuildPassed = d.buildPassed;
       if (typeof d?.testsPassed === "boolean") finalTestsPassed = d.testsPassed;
+      if (typeof d?.hasBuild === "boolean") finalHasBuild = d.hasBuild;
     }
 
     if (ev.kind === "run.phase") {
@@ -470,6 +479,7 @@ export function parseEventsData(events: EventEnvelope[]): {
     repo: certRepo,
     buildPassed: finalBuildPassed,
     testsPassed: finalTestsPassed,
+    hasBuild: finalHasBuild,
     tasks: Object.keys(discoveredTasks).length > 0 ? discoveredTasks : undefined,
     artifacts: discoveredArtifacts.length > 0 ? discoveredArtifacts : undefined,
     reportCheck: repCheck,
@@ -542,6 +552,9 @@ export function ReliquaryView({
   );
   const [eventTestsPassed, setEventTestsPassed] = useState<boolean | undefined>(
     initialParsed?.testsPassed
+  );
+  const [eventHasBuild, setEventHasBuild] = useState<boolean | undefined>(
+    initialParsed?.hasBuild
   );
 
   const [pushInfo, setPushInfo] = useState<ReliquaryPushInfo | undefined>(propPush);
@@ -654,6 +667,7 @@ export function ReliquaryView({
         if (parsed.repo) setRepo(parsed.repo);
         if (parsed.buildPassed !== undefined) setEventBuildPassed(parsed.buildPassed);
         if (parsed.testsPassed !== undefined) setEventTestsPassed(parsed.testsPassed);
+        if (parsed.hasBuild !== undefined) setEventHasBuild(parsed.hasBuild);
         if (parsed.tasks) setTasks(Object.values(parsed.tasks));
         if (parsed.artifacts) setArtifacts(parsed.artifacts);
         if (parsed.reportCheck) setReportCheckInfo(parsed.reportCheck);
@@ -818,6 +832,9 @@ export function ReliquaryView({
           if (parsed.testsPassed !== undefined) {
             setEventTestsPassed(parsed.testsPassed);
           }
+          if (parsed.hasBuild !== undefined) {
+            setEventHasBuild(parsed.hasBuild);
+          }
           if ((!runData?.tasks || runData.tasks.length === 0) && parsed.tasks) {
             setTasks(Object.values(parsed.tasks));
           }
@@ -929,17 +946,31 @@ export function ReliquaryView({
   const testsRow = beforeAfterRows?.find((r) => r.key === "tests_repo");
 
   const buildStatus = buildRow?.after?.status?.toLowerCase();
-  const buildPassed: boolean | undefined =
-    buildStatus && buildStatus !== "not run"
-      ? buildStatus.includes("pass")
-      : eventBuildPassed;
+  // A build step that does not exist ("not run (no build script)") is not a
+  // failure: it is not applicable. Only a status that actually ran counts.
+  const buildRecorded =
+    buildStatus !== undefined &&
+    buildStatus !== "not run" &&
+    !buildStatus.includes("no build script");
+  const buildPassed: boolean | undefined = buildRecorded
+    ? buildStatus!.includes("pass")
+    : eventBuildPassed;
   const testsStatus = testsRow?.after?.status?.toLowerCase();
   const testsPassed: boolean | undefined =
     testsStatus && testsStatus !== "not run"
       ? testsStatus.includes("pass")
       : eventTestsPassed;
+  // `hasBuild: false` from the final check means the repository has no build
+  // script, so there was nothing to build.
+  const hasBuild: boolean | undefined =
+    eventHasBuild ?? (buildRecorded ? true : undefined);
 
-  const outcomeBannerText = formatOutcomeBannerText(outcome, buildPassed, testsPassed);
+  const outcomeBannerText = formatOutcomeBannerText(
+    outcome,
+    buildPassed,
+    testsPassed,
+    hasBuild
+  );
 
   // Requirement 38.3: When outcome is partial, list what works and what does not from before/after table
   const normalizedOutcome = (outcome || "").toLowerCase();
@@ -984,7 +1015,10 @@ export function ReliquaryView({
     for (const r of beforeAfterRows) {
       const aft = r.after;
       const s = aft.status.toLowerCase();
-      if (s.includes("pass") || s === "clean" || s === "present" || s === "modern") {
+      if (s.includes("no build script")) {
+        // A build step that does not exist is not applicable, never a failure.
+        worksList.push(`${r.label}: not applicable (no build script)`);
+      } else if (s.includes("pass") || s === "clean" || s === "present" || s === "modern") {
         worksList.push(`${r.label} passed`);
       } else if (s.includes("fail") || s === "error" || s === "missing") {
         doesNotWorkList.push(`${r.label} failed`);

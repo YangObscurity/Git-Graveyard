@@ -584,9 +584,17 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
                         </span>
                       ) : null}
                       {engineLabel ? (
-                        <span data-testid="history-run-engine" className="text-dust">
+                        <span
+                          data-testid="history-run-engine"
+                          className="text-dust"
+                          title={engineLabel}
+                        >
                           Engine:{" "}
-                          <span className="text-parchment">{engineLabel}</span>
+                          <span className="text-parchment">
+                            {engineLabel.length > 12
+                              ? engineLabel.slice(0, 12)
+                              : engineLabel}
+                          </span>
                         </span>
                       ) : null}
                       {meta.roles.length > 0 ? (

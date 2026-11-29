@@ -22,7 +22,7 @@ export interface TaskGraphProps {
 }
 
 const NODE_WIDTH = 208;
-const NODE_HEIGHT = 82;
+const NODE_HEIGHT = 92;
 const COL_GAP = 52;
 const ROW_GAP = 22;
 const PADDING = 16;
@@ -146,6 +146,21 @@ export function taskVerdictIndicator(verdict?: string | null): string {
 }
 
 /**
+ * The Warden badge for a task. A merged task was approved (the merge only
+ * happens after an approve verdict), so it never shows "pending".
+ */
+export function taskVerdictLabel(
+  verdict: string | null | undefined,
+  state: string
+): string {
+  const v = (verdict ?? "").toLowerCase();
+  if (v === "approve" || v === "approved" || v === "pass") return "approved";
+  if (v === "reject" || v === "rejected" || v === "fail" || v === "failed") return "rejected";
+  if (normalizeGraphNodeState(state) === "merged") return "approved";
+  return "pending";
+}
+
+/**
  * Interactive directed acyclic task graph. Nodes are real buttons managed as a
  * roving-tabindex group (Tab enters/exits cleanly; Arrow keys, Home, and End
  * traverse nodes) and edges are drawn from each dependency to the task that
@@ -220,7 +235,14 @@ export function TaskGraph({ tasks, selectedTaskId, onSelectTask }: TaskGraphProp
           const selected = selectedTaskId === t.taskId;
           const rovingProps = getItemProps(t.taskId, index);
           const stateIcon = taskStateIndicator(t.state);
-          const verdictIcon = taskVerdictIndicator(t.verdict);
+          const verdictLabel = taskVerdictLabel(t.verdict, t.state);
+          const verdictIcon = taskVerdictIndicator(
+            verdictLabel === "approved"
+              ? "approve"
+              : verdictLabel === "rejected"
+              ? "reject"
+              : t.verdict
+          );
           const normalizedState = normalizeGraphNodeState(t.state);
           const stateColor =
             normalizedState === "merged" || normalizedState === "running"
@@ -266,6 +288,7 @@ export function TaskGraph({ tasks, selectedTaskId, onSelectTask }: TaskGraphProp
                 t.state
               )} ${selected ? "ring-2 ring-[var(--focus-ring)] ring-offset-2 ring-offset-[var(--bg-abyss)]" : ""}`}
               style={{
+                position: "absolute",
                 left: `${p.x}px`,
                 top: `${p.y}px`,
                 width: `${NODE_WIDTH}px`,
@@ -287,11 +310,15 @@ export function TaskGraph({ tasks, selectedTaskId, onSelectTask }: TaskGraphProp
               </span>
               <span
                 className={`text-xs px-2 py-0.5 rounded-md border inline-flex items-center gap-1 ${verdictToneClass(
-                  t.verdict
+                  verdictLabel === "approved"
+                    ? "approve"
+                    : verdictLabel === "rejected"
+                    ? "reject"
+                    : t.verdict
                 )}`}
               >
                 <span aria-hidden="true">{verdictIcon}</span>
-                <span>Warden: {t.verdict || "pending"}</span>
+                <span>Warden: {verdictLabel}</span>
               </span>
             </button>
           );
