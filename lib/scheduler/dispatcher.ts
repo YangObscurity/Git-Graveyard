@@ -1514,6 +1514,14 @@ export class TaskDispatcher {
             }
             return this.buildResult("completed");
           }
+          // Nothing is running and nothing can start: tasks are blocked behind a
+          // failed one. That is the same dead end as an all-terminal run.
+          if (
+            this.scheduler.getFailedTasks().length > 0 &&
+            (await this.maybeReplanBeforeComplete())
+          ) {
+            continue;
+          }
           return this.buildResult("idle");
         }
         await this.delay(this.pollIntervalMs);

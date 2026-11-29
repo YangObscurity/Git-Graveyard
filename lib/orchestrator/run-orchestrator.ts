@@ -2335,13 +2335,26 @@ export class RunOrchestrator extends EventEmitter {
     const lines: string[] = [];
     lines.push("# Re-plan after a failed task");
     lines.push("");
+    // Tasks that can no longer start because they depend on the failed one are
+    // replaced in the same re-plan, so the run does not stall behind them.
+    const blockedDependents = scheduler
+      .getTasks()
+      .filter((t) => t.state === "blocked")
+      .map((t) => t.id);
+    const supersedeIds = [task.id, ...blockedDependents];
     lines.push(
       `The task below failed after exhausting its attempts. Add ADDITIONAL tasks only, ` +
         `in the existing Pact grammar, that supersede it. New task ids continue after the ` +
         `highest existing id. Added tasks may list test files in \`files\`, may depend only ` +
-        `on merged tasks or each other, and MUST name the failed task they supersede with ` +
-        `\`- supersedes: ${task.id}\`.`
+        `on merged tasks or each other, and MUST name the tasks they supersede with ` +
+        `\`- supersedes: ${supersedeIds.join(", ")}\` (list every id the new tasks replace).`
     );
+    if (blockedDependents.length > 0) {
+      lines.push(
+        `These tasks are blocked because they depend on ${task.id}; cover their work in the ` +
+          `added tasks too: ${blockedDependents.join(", ")}.`
+      );
+    }
     lines.push("");
     lines.push("## Failed task");
     lines.push(`- id: ${task.id}`);
