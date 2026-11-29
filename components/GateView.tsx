@@ -109,6 +109,8 @@ export function GateView() {
   const [repoUrl, setRepoUrl] = useState("");
   const [inviteCode, setInviteCode] = useState("");
   const [commitSha, setCommitSha] = useState("");
+  const repoInputRef = React.useRef<HTMLInputElement | null>(null);
+  const diagnoseBtnRef = React.useRef<HTMLButtonElement | null>(null);
 
   const [healthStatus, setHealthStatus] = useState<string | null>(null);
   const [queueLength, setQueueLength] = useState<number>(0);
@@ -178,6 +180,45 @@ export function GateView() {
   const isUnavailable =
     healthStatus === "unavailable" ||
     badgeText === "Live runs: unavailable";
+
+  /**
+   * One-click repository suggestions. Clicking one fills the URL field and
+   * focuses the Diagnose button; it never starts a run by itself. Each reason
+   * is drawn from the recorded evidence of a real run.
+   */
+  const SUGGESTED_REPOS: ReadonlyArray<{ url: string; label: string; reason: string }> = [
+    {
+      url: "https://github.com/opendoor-labs/pyfin",
+      label: "opendoor-labs/pyfin",
+      reason: "Python 2 era: numpy 1.8 will not install on Python 3.12",
+    },
+    {
+      url: "https://github.com/paypal/gnomon",
+      label: "paypal/gnomon",
+      reason: "npm test crashes on Node 22",
+    },
+    {
+      url: "https://github.com/floatdrop/gulp-plumber",
+      label: "floatdrop/gulp-plumber",
+      reason: "primordials is not defined on Node 22",
+    },
+    {
+      url: "https://github.com/nlhepler/pydot",
+      label: "nlhepler/pydot",
+      reason: "MIT, dormant since 2015: Python 2 syntax in pydot/__init__.py",
+    },
+  ];
+
+  function applySuggestion(url: string) {
+    setRepoUrl(url);
+    setFormError(null);
+    setFormSuccess(null);
+    // Focus the Diagnose button so the visitor can run the autopsy in one more
+    // keystroke; this never starts a run.
+    requestAnimationFrame(() => {
+      diagnoseBtnRef.current?.focus();
+    });
+  }
 
   function handleAutopsy(e?: React.FormEvent) {
     if (e) {
@@ -385,6 +426,7 @@ export function GateView() {
                   <input
                     id="repo-url-input"
                     data-testid="repo-url-input"
+                    ref={repoInputRef}
                     type="text"
                     value={repoUrl}
                     onChange={(e) => setRepoUrl(e.target.value)}
@@ -394,6 +436,36 @@ export function GateView() {
                     className="crypt-input"
                   />
                 </div>
+              </div>
+
+              {/* One-click repository suggestions (fills the field, never starts a run) */}
+              <div
+                data-testid="gate-suggestions"
+                className="space-y-2"
+                aria-label="Try a dead repository"
+              >
+                <p className="text-xs font-semibold text-[var(--fg-parchment)]">
+                  Try a dead repository
+                </p>
+                <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {SUGGESTED_REPOS.map((s) => (
+                    <li key={s.url}>
+                      <button
+                        type="button"
+                        data-testid={`gate-suggestion-${s.label}`}
+                        onClick={() => applySuggestion(s.url)}
+                        className="w-full text-left crypt-well rounded-xl px-3 py-2 border border-[var(--border-hairline)] hover:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] transition-colors cursor-pointer"
+                      >
+                        <span className="block font-mono text-xs font-semibold text-bone break-all">
+                          {s.label}
+                        </span>
+                        <span className="block text-xs text-[var(--fg-ash)] mt-0.5">
+                          {s.reason}
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
@@ -499,6 +571,7 @@ export function GateView() {
                 <button
                   type="button"
                   onClick={handleAutopsy}
+                  ref={diagnoseBtnRef}
                   data-testid="submit-diagnose-autopsy"
                   className="crypt-btn-ghost text-xs"
                 >

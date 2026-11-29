@@ -92,7 +92,6 @@ export function ReplayStage({
   const [hoveredSkeletonId, setHoveredSkeletonId] = useState<string | null>(
     defaultHoveredSkeletonId
   );
-  const [rosterOpen, setRosterOpen] = useState<boolean>(defaultRosterOpen);
   const [detectedReducedMotion, setDetectedReducedMotion] =
     useState<boolean>(false);
 
@@ -344,6 +343,8 @@ export function ReplayStage({
     cryptMap.roster.groups.stalled.length +
     cryptMap.roster.groups.standingBy.length +
     cryptMap.roster.groups.retired.length;
+  void rosterCount;
+  void defaultRosterOpen;
 
   return (
     <div
@@ -361,19 +362,6 @@ export function ReplayStage({
             ? "Following live run stream"
             : "Synchronized replay stage"}
         </div>
-
-        <button
-          type="button"
-          data-testid="replay-stage-roster-toggle"
-          aria-expanded={rosterOpen}
-          onClick={() => {
-            stopIntro();
-            setRosterOpen((v) => !v);
-          }}
-          className="crypt-btn-ghost crypt-btn-sm min-[1680px]:hidden"
-        >
-          {rosterOpen ? `Hide roster (${rosterCount})` : `Roster (${rosterCount})`}
-        </button>
       </div>
 
       <div className="replay-stage-grid replay-stage-grid--with-roster">
@@ -421,8 +409,9 @@ export function ReplayStage({
           <EventPanel current={cryptMap.current} />
         </div>
 
-        {/* Third column on >=1680px, or drawer when toggled below 1680px */}
-        <div className={rosterOpen ? "block" : "hidden min-[1680px]:block"}>
+        {/* The Roster is a full-width row below the stage so it never squeezes
+            the Crypt map and Channels. */}
+        <div>
           <Roster
             roster={cryptMap.roster}
             hoveredSkeletonId={hoveredSkeletonId}

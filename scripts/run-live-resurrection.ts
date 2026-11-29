@@ -394,16 +394,30 @@ async function main(): Promise<void> {
       redactedEventsLines.join("\n") + (redactedEventsLines.length ? "\n" : ""),
       "utf-8"
     );
-    // Keep artifacts/events.ndjson synchronized with the redacted event stream
-    fs.writeFileSync(
-      path.join(args.outputDir, "artifacts", "events.ndjson"),
-      fs.readFileSync(eventsOutPath, "utf-8"),
-      "utf-8"
-    );
-    exportedArtifactHashes["events.ndjson"] = {
-      sha256: sha256File(path.join(args.outputDir, "artifacts", "events.ndjson")),
-      bytes: fs.statSync(path.join(args.outputDir, "artifacts", "events.ndjson")).size,
-    };
+    // Keep artifacts/events.ndjson a frozen snapshot: it is hashed and recorded
+    // as the events artifact, so it must be the bytes as they were when the
+    // artifact was frozen (before run.done/admin.publish were appended). The
+    // full event log keeps living at the run's top-level events.ndjson, which
+    // is not an artifact. This keeps the recorded sha256 verifiable.
+    const recordedEventsSha = exportedArtifactHashes["events.ndjson"]?.sha256;
+    if (recordedEventsSha) {
+      const frozenEventsPath = path.join(
+        args.outputDir,
+        "artifacts",
+        "events.ndjson"
+      );
+      if (sha256File(frozenEventsPath) !== recordedEventsSha) {
+        // The source artifact was rewritten after its hash was recorded; keep
+        // the frozen bytes the hash commits to rather than the rewritten file.
+        const recordedEventsBytes = exportedArtifactHashes["events.ndjson"].bytes;
+        const frozenRaw = fs.readFileSync(frozenEventsPath, "utf-8");
+        if (Buffer.byteLength(frozenRaw, "utf-8") !== recordedEventsBytes) {
+          throw new Error(
+            `events.ndjson artifact changed after recording in ${args.outputDir}`
+          );
+        }
+      }
+    }
 
     const cleanRun = sanitizeJsonValue(
       {

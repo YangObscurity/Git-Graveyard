@@ -1779,10 +1779,14 @@ export class RunOrchestrator extends EventEmitter {
             markdown: reportArtifacts.report.markdown,
             findings: reportArtifacts.report.data,
           },
-          events: this.host.eventStore
-            ? this.host.eventStore.getEvents(runId)
-            : [],
         });
+        // Freeze the events artifact from the events recorded so far. Later
+        // events (run.done, admin.publish) append to the run's top-level
+        // events.ndjson, never to this frozen artifact, so its hash holds.
+        await collector.collectEventsSnapshot(
+          this.host.eventStore ? this.host.eventStore.getEvents(runId) : []
+        );
+        manifest = collector.getManifest();
       } catch (_err) {
         // Fallback artifact generation
         manifest = await collector.collectAll({
@@ -2189,8 +2193,13 @@ export class RunOrchestrator extends EventEmitter {
           markdown: reportMarkdown,
           findings: reportFindings,
         },
-        events: this.host.eventStore ? this.host.eventStore.getEvents(runId) : [],
       });
+      // Freeze the events artifact from the events recorded so far; later
+      // events append to the top-level log, never to this artifact.
+      await collector.collectEventsSnapshot(
+        this.host.eventStore ? this.host.eventStore.getEvents(runId) : []
+      );
+      manifest = collector.getManifest();
     } catch {
       manifest = collector.getManifest();
     }
