@@ -1024,14 +1024,14 @@ h1.font-serif-ritual {
 
   @media (min-width: 1280px) {
     .replay-stage-panes {
-      grid-template-columns: minmax(0, 55fr) minmax(0, 45fr);
+      grid-template-columns: minmax(0, 56fr) minmax(0, 44fr);
     }
   }
 
-  @media (min-width: 1680px) {
-    .replay-stage-grid--with-roster {
-      grid-template-columns: minmax(0, 1fr) 360px;
-    }
+  /* The Roster is a full-width row below the stage at every width, so the
+     Crypt map and Channels keep the room they need as the pitch's centerpiece. */
+  .replay-stage-grid--with-roster {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .crypt-plot-headstone {

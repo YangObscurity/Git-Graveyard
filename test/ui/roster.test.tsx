@@ -63,5 +63,12 @@ describe("Roster component", () => {
       html,
       /data-testid="roster-model-skel-T1-01"[^>]*>claude-opus-5\.5<\/div>/
     );
+
+    // The Necromancer is the orchestrator and calls no model: it shows
+    // "No model (orchestrator)", never "Not reported".
+    assert.match(
+      html,
+      /data-testid="roster-model-necromancer"[^>]*>No model \(orchestrator\)<\/div>/
+    );
   });
 });

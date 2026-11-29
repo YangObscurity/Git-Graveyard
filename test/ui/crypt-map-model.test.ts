@@ -394,3 +394,23 @@ describe("crypt-map-model: channel graph all edge kinds and endpoint dropping", 
     assert.deepEqual(atDenied.current, { from: "owner", to: "sk-1", kind: "denied" });
   });
 });
+
+describe("crypt-map-model: staff plot and necromancer model", () => {
+  it("staff plot is done (not pending) once the run is done", () => {
+    const events = loadT40();
+    const map = buildCryptMap(events, events.length);
+    const staff = map.plots.find((p) => p.kind === "staff");
+    assert.ok(staff, "expected a staff plot");
+    // The t40 run is done; the planner retired, so the staff plot must not be
+    // stuck on "pending" after the run finished.
+    assert.notEqual(staff!.status, "pending");
+    assert.equal(staff!.status, "merged");
+  });
+
+  it("necromancer roster row carries no model (orchestrator), never a reported model", () => {
+    const events = loadT40();
+    const map = buildCryptMap(events, events.length);
+    assert.equal(map.roster.pinned.id, "necromancer");
+    assert.equal(map.roster.pinned.modelId, null);
+  });
+});

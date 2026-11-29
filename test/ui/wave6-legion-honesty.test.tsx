@@ -281,7 +281,11 @@ describe("Wave 6 Legion & Run Header honesty fixes", () => {
         creditsCap={10}
       />
     );
-    assert.ok(noEventHtml.includes("Not reported"));
+    // With used & cap present but no budget.update.percent, the header shows
+    // no invented percentage and no "Not reported" meter grid: values that were
+    // not recorded collapse to a single quiet line (item 4).
+    assert.ok(!noEventHtml.includes("Not reported"));
+    assert.ok(noEventHtml.includes("Usage and cost were not tracked for this run."));
     assert.ok(!noEventHtml.includes("width:50%"));
 
     // Recorded budget.update.percent drives the budget bars

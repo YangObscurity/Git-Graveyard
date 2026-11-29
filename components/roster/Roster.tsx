@@ -108,7 +108,11 @@ function RosterItemRow({
   const badge = stateBadgeMeta(mascotState, groupKey);
   const roleLabel = isPinned ? "Necromancer" : role ?? "Not reported";
   const taskLabel = isPinned ? "Orchestrator" : taskId ?? "Staff";
-  const modelLabel = modelId ?? "Not reported";
+  // The Necromancer is the orchestrator and calls no model, so it has no model
+  // by design. A field that does not apply is omitted, never "Not reported".
+  const modelLabel = isPinned
+    ? "No model (orchestrator)"
+    : modelId ?? "Not reported";
   const seqLabel = lastEventSeq !== null ? `#${lastEventSeq}` : "Not reported";
   const summaryLabel = lastSummary ?? "Not reported";
 
