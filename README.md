@@ -27,7 +27,7 @@ Millions of good repositories are not broken because the idea stopped working. T
 **Git-Graveyard** treats a resurrection as a ceremony with a witness at every step. You paste a GitHub URL. The Necromancer exhumes the repository in a sealed container, the Planner writes a Kiro spec for the repair, a crew of skeletons (each its own `kiro-cli` session) fixes one task at a time, and an independent Warden audits every change before it merges. What you get back is a patch, a report and a replayable log, and every value in it was actually measured.
 
 > [!IMPORTANT]
-> **Real runs, recorded.** `paypal/gnomon` was resurrected live with Claude Haiku 5.5: `npm test` crashed on Node 22, one Soul-stitcher fixed it, the Warden approved it, and the repository's own tests passed in the final check. Replay it frame by frame without any API key: [`/replay/live-gnomon-haiku55`](#-try-it-in-two-minutes).
+> **Real runs, recorded.** `paypal/gnomon` was resurrected live with Claude Haiku 5.5: `npm test` crashed on Node 22, one Soul-stitcher fixed it, the Warden approved it, and the repository's own tests passed in the final check. Replay it frame by frame without any API key: [`/replay/live-gnomon-haiku55`](#-try-it-in-two-minutes). A Python one too: `opendoor-labs/pyfin`, last touched in the Python 2 era, now installs and passes its own tests on Python 3.12 ([`/replay/live-pyfin-replan5-haiku55`](#-try-it-in-two-minutes)).
 
 ## ✦ Highlights
 
@@ -128,6 +128,7 @@ npm run dev        # http://localhost:3000
 | Run | Repository | Models | Outcome | What was wrong |
 |---|---|---|---|---|
 | `live-gnomon-haiku55` | paypal/gnomon | Claude Haiku 5.5 (every role) | **resurrected** | `process.exit` handed an `Error`; Node 22 throws `ERR_INVALID_ARG_TYPE` |
+| `live-pyfin-replan5-haiku55` | opendoor-labs/pyfin | Claude Haiku 5.5 (every role) | **resurrected** | Python 2 era: `numpy==1.8.1` will not build on 3.12, `setup.py` reads a missing `README.rst`, `xrange`, removed `assertEquals` aliases, `dict.keys()` compared to a list |
 | `live-gulp-plumber-t40` | floatdrop/gulp-plumber | Claude Opus 5.5 | **resurrected** | `npm test` crashed with `primordials is not defined` on Node 22 |
 
 Each folder under [`output/recorded-runs/`](output/recorded-runs/) holds the event log, Death Certificate, spec, patch and report. `preset-approvals.json` lists the run-scoped approvals the owner granted for an unattended recording.

@@ -27,7 +27,7 @@
 **Git-Graveyard** 把复活当成一场每一步都有见证的仪式。你贴一个 GitHub 地址，Necromancer 在封闭容器里把仓库挖出来做尸检；Planner 为这次修复写一份 Kiro spec；一队骷髅（每个都是独立的 `kiro-cli` 会话）一次修一个任务；独立的 Warden 在合入前审核每一处改动。最后交给你的是补丁、报告和一份可以回放的日志，里面每个数值都是真实测出来的。
 
 > [!IMPORTANT]
-> **真实运行，全程录制。** `paypal/gnomon` 已经用 Claude Haiku 5.5 真实复活：`npm test` 在 Node 22 上崩溃，一个 Soul-stitcher 修好了它，Warden 审核通过，最终检查里仓库自己的测试全部通过。不需要任何 API key 就能逐帧回放：[`/replay/live-gnomon-haiku55`](#-两分钟上手)。
+> **真实运行，全程录制。** `paypal/gnomon` 已经用 Claude Haiku 5.5 真实复活：`npm test` 在 Node 22 上崩溃，一个 Soul-stitcher 修好了它，Warden 审核通过，最终检查里仓库自己的测试全部通过。不需要任何 API key 就能逐帧回放：[`/replay/live-gnomon-haiku55`](#-两分钟上手)。还有一个 Python 仓库：停在 Python 2 时代的 `opendoor-labs/pyfin`，现在能在 Python 3.12 上安装并通过它自己的测试（[`/replay/live-pyfin-replan5-haiku55`](#-两分钟上手)）。
 
 ## ✦ 亮点
 
@@ -128,6 +128,7 @@ npm run dev        # http://localhost:3000
 | 运行 | 仓库 | 模型 | 结局 | 问题所在 |
 |---|---|---|---|---|
 | `live-gnomon-haiku55` | paypal/gnomon | Claude Haiku 5.5（全部角色） | **resurrected** | 把 `Error` 传给了 `process.exit`，Node 22 抛出 `ERR_INVALID_ARG_TYPE` |
+| `live-pyfin-replan5-haiku55` | opendoor-labs/pyfin | Claude Haiku 5.5（全部角色） | **resurrected** | Python 2 时代的仓库：`numpy==1.8.1` 在 3.12 上装不上、`setup.py` 读取不存在的 `README.rst`、`xrange`、已删除的 `assertEquals` 别名、`dict.keys()` 直接和列表比较 |
 | `live-gulp-plumber-t40` | floatdrop/gulp-plumber | Claude Opus 5.5 | **resurrected** | Node 22 上 `npm test` 报 `primordials is not defined` |
 
 [`output/recorded-runs/`](output/recorded-runs/) 下每个目录都有事件日志、死亡证明、spec、补丁和报告；`preset-approvals.json` 列出了无人值守录制时 Owner 预先批准的命令。
