@@ -2364,6 +2364,12 @@ export class RunOrchestrator extends EventEmitter {
     if (!Array.isArray(added) || added.length === 0) {
       return skip("planner_added_no_tasks", task.id);
     }
+    // A Planner that forgets `- supersedes:` would leave the failed task, and
+    // every task blocked behind it, failed even after its replacement merges.
+    // The added tasks replace the failed chain, so name it for them.
+    if (!added.some((t) => typeof t.supersedes === "string" && t.supersedes.trim().length > 0)) {
+      added = added.map((t) => ({ ...t, supersedes: evidence.replacedIds.join(", ") }));
+    }
 
     const approved = await this.approveReplanTasks(runId, handle, added);
     if (!approved) {
@@ -2526,7 +2532,7 @@ export class RunOrchestrator extends EventEmitter {
     runId: string,
     scheduler: Scheduler,
     task: ScheduledTask
-  ): { prompt: string; coverageTasks: PactTask[] } {
+  ): { prompt: string; coverageTasks: PactTask[]; replacedIds: string[] } {
     const merged = scheduler.getMergedTasks();
     const coverageTasks: PactTask[] = scheduler
       .getTasks()
@@ -2624,7 +2630,11 @@ export class RunOrchestrator extends EventEmitter {
         `T${nextTaskNumber(scheduler.getTasks())}, each with a \`- supersedes: ${supersedeIds.join(", ")}\` bullet.`
     );
 
-    return { prompt: lines.join("\n"), coverageTasks };
+    return {
+      prompt: lines.join("\n"),
+      coverageTasks,
+      replacedIds: [...new Set([task.id, ...chain])],
+    };
   }
 
   /**

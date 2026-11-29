@@ -134,6 +134,54 @@ describe("Scheduler.addTasks: validation", () => {
     assert.equal(scheduler.getTask("T2")!.state, "skipped");
     assert.equal(scheduler.getTask("T2")!.rejectionReason, "Superseded by T3");
   });
+
+  it("unblocks a task blocked behind the replaced one, rewired to its replacement", () => {
+    // pyfin attempt 9: T2 failed, T3 (depends on T2) blocked; T4 supersedes T2
+    // and merged, but T3 stayed blocked and never ran.
+    const scheduler = new Scheduler({
+      tasks: [
+        makeTask({ id: "T1", role: "bonesetter", files: ["requirements.txt"] }),
+        makeTask({ id: "T2", role: "bonesetter", files: ["setup.py"], dependencies: ["T1"] }),
+        makeTask({ id: "T3", dependencies: ["T1", "T2"] }),
+      ],
+      approvedTaskIds: ["T1", "T2", "T3"],
+    });
+    scheduler.dispatchTask("T1");
+    scheduler.markInReview("T1");
+    (scheduler as any).applyMerged("T1", APPROVE_T1);
+    scheduler.failTask("T2", "boom");
+    assert.equal(scheduler.getTask("T3")!.state, "blocked");
+
+    scheduler.addTasks([
+      makeTask({ id: "T4", role: "bonesetter", files: ["setup.py"], dependencies: ["T1"], supersedes: "T2" }),
+    ]);
+    scheduler.dispatchTask("T4");
+    scheduler.markInReview("T4");
+    (scheduler as any).applyMerged("T4", {
+      ...APPROVE_T1,
+      diff: "diff --git a/setup.py b/setup.py\n",
+    });
+
+    assert.equal(scheduler.getTask("T2")!.state, "skipped");
+    assert.deepEqual(scheduler.getTask("T3")!.dependencies, ["T1", "T4"]);
+    assert.equal(scheduler.getTask("T3")!.state, "ready");
+  });
+
+  it("waits until every replacement of a failed task has merged", () => {
+    const scheduler = new Scheduler({
+      tasks: [makeTask({ id: "T1", role: "bonesetter", files: ["setup.py"] })],
+      approvedTaskIds: ["T1"],
+    });
+    scheduler.failTask("T1", "boom");
+    scheduler.addTasks([
+      makeTask({ id: "T2", files: ["setup.py"], supersedes: "T1" }),
+      makeTask({ id: "T3", supersedes: "T1" }),
+    ]);
+    scheduler.dispatchTask("T2");
+    scheduler.markInReview("T2");
+    (scheduler as any).applyMerged("T2", APPROVE_T1);
+    assert.equal(scheduler.getTask("T1")!.state, "failed");
+  });
 });
 
 describe("TaskDispatcher: kill/stop never re-plans", () => {
