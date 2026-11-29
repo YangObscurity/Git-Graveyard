@@ -54,7 +54,7 @@ export function ResidentAvatar({
       }`.trim()}
     >
       <Mascot role={mascotRole} size={size} state={displayState} />
-      <span className="font-mono text-xs leading-tight text-parchment max-w-[92px] truncate">
+      <span className="font-mono text-xs leading-tight text-parchment max-w-[112px] truncate">
         {roleLabel}
       </span>
     </button>
