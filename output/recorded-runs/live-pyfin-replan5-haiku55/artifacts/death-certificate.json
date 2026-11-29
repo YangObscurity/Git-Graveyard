@@ -1,0 +1,166 @@
+{
+  "schemaVersion": "v1",
+  "baseSha": "ac47e15d92c21b301b5e604682c81b8719c2b74b",
+  "runId": "live-pyfin-replan5-haiku55",
+  "repoUrl": "https://github.com/opendoor-labs/pyfin",
+  "primaryLanguage": "python",
+  "packageManager": "pip",
+  "createdAt": "2026-11-29T07:07:36.896Z",
+  "healthy": false,
+  "rows": [
+    {
+      "step": "version",
+      "command": "python3 --version",
+      "status": "passed",
+      "exitCode": 0,
+      "durationMs": 268,
+      "logRef": "exhume-live-pyfin-replan5-haiku55-version-1795936047204",
+      "timedOut": false,
+      "oomKilled": false
+    },
+    {
+      "step": "version",
+      "command": "pip --version",
+      "status": "passed",
+      "exitCode": 0,
+      "durationMs": 1090,
+      "logRef": "exhume-live-pyfin-replan5-haiku55-version-1795936047473",
+      "timedOut": false,
+      "oomKilled": false
+    },
+    {
+      "step": "install",
+      "command": "pip install -r requirements.txt",
+      "status": "failed",
+      "exitCode": 1,
+      "durationMs": 4591,
+      "logRef": "exhume-live-pyfin-replan5-haiku55-install-1795936048564",
+      "errorExcerpt": "  error: subprocess-exited-with-error\n  \n  × Preparing metadata (pyproject.toml) did not run successfully.\n  │ exit code: 1\n  ╰─> [32 lines of output]\n      Running from numpy source directory.\n      /tmp/pip-install-wkf_wj6b/numpy_7918ef966b0343558af0fd2c4deb21f2/numpy/distutils/misc_util.py:1857: SyntaxWarning: invalid escape sequence '\\_'\n        __svn_version__.py for string variables version, __version\\__, and\n      /tmp/pip-install-wkf_wj6b/numpy_7918ef966b0343558af0fd2c4deb21f2/numpy/distutils/misc_util.py:415: SyntaxWarning: \"is\" with 'str' literal. Did you mean \"==\"?\n        return is_string(s) and ('*' in s or '?' is s)\n      Traceback (most recent call last):\n        File \"/usr/local/lib/python3.12/site-packages/pip/_vendor/pyproject_hooks/_in_process/_in_process.py\", line 389, in <module>\n          main()\n        File \"/usr/local/lib/python3.12/site-packages/pip/_vendor/pyproject_hooks/_in_process/_in_process.py\", line 373, in main\n          json_out[\"return_val\"] = hook(**hook_input[\"kwargs\"])\n                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n        File \"/usr/local/lib/python3.12/site-packages/pip/_vendor/pyproject_hooks/_in_process/_in_process.py\", line 175, in prepare_metadata_for_build_wheel\n          return hook(metadata_directory, config_settings)\n                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n        File \"/tmp/pip-build-env-7sc07_hh/overlay/lib/python3.12/site-packages/setuptools/build_meta.py\", line 380, in prepare_metadata_for_build_wheel\n          self.run_setup()\n        File \"/tmp/pip-build-env-7sc07_hh/overlay/lib/python3.12/site-packages/setuptools/build_meta.py\", line 520, in run_setup\n          super().run_setup(setup_script=setup_script)\n        File \"/tmp/pip-build-env-7sc07_hh/overlay/lib/python3.12/site-packages/setuptools/build_meta.py\", line 317, in run_setup\n          exec(code, locals())  # noqa: S102 # exec is intentional here\n          ^^^^^^^^^^^^^^^^^^^^\n        File \"<string>\", line 239, in <module>\n        File \"<string>\", line 227, in setup_package\n        File \"/tmp/pip-install-wkf_wj6b/numpy_7918ef966b0343558af0fd2c4deb21f2/numpy/distutils/__init__.py\", line 24, in <module>\n          import numpy.distutils.ccompiler\n        File \"/tmp/pip-install-wkf_wj6b/numpy_7918ef966b0343558af0fd2c4deb21f2/numpy/distutils/ccompiler.py\", line 16, in <module>\n          from numpy.distutils import log\n        File \"/tmp/pip-install-wkf_wj6b/numpy_7918ef966b0343558af0fd2c4deb21f2/numpy/distutils/log.py\", line 13, in <module>\n          from numpy.distutils.misc_util import (red_text, default_text, cyan_text,\n        File \"/tmp/pip-install-wkf_wj6b/numpy_7918ef966b0343558af0fd2c4deb21f2/numpy/distutils/misc_util.py\", line 6, in <module>\n          import imp\n      ModuleNotFoundError: No module named 'imp'\n      [end of output]\n  \n  note: This error originates from a subprocess, and is likely not a problem with pip.\nerror: metadata-generation-failed\n\n× Encountered error while generating package metadata.\n╰─> See above for output.\n\nnote: This is an issue with the package mentioned above, not pip.\nhint: See above for details.\n",
+      "timedOut": false,
+      "oomKilled": false
+    },
+    {
+      "step": "retry",
+      "command": "pip install -e .",
+      "status": "failed",
+      "exitCode": 1,
+      "durationMs": 3738,
+      "logRef": "exhume-live-pyfin-replan5-haiku55-retry-1795936053156",
+      "errorExcerpt": "  error: subprocess-exited-with-error\n  \n  × Getting requirements to build editable did not run successfully.\n  │ exit code: 1\n  ╰─> [24 lines of output]\n      Traceback (most recent call last):\n        File \"/usr/local/lib/python3.12/site-packages/pip/_vendor/pyproject_hooks/_in_process/_in_process.py\", line 389, in <module>\n          main()\n        File \"/usr/local/lib/python3.12/site-packages/pip/_vendor/pyproject_hooks/_in_process/_in_process.py\", line 373, in main\n          json_out[\"return_val\"] = hook(**hook_input[\"kwargs\"])\n                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n        File \"/usr/local/lib/python3.12/site-packages/pip/_vendor/pyproject_hooks/_in_process/_in_process.py\", line 157, in get_requires_for_build_editable\n          return hook(config_settings)\n                 ^^^^^^^^^^^^^^^^^^^^^\n        File \"/tmp/pip-build-env-626j9xsi/overlay/lib/python3.12/site-packages/setuptools/build_meta.py\", line 481, in get_requires_for_build_editable\n          return self.get_requires_for_build_wheel(config_settings)\n                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n        File \"/tmp/pip-build-env-626j9xsi/overlay/lib/python3.12/site-packages/setuptools/build_meta.py\", line 333, in get_requires_for_build_wheel\n          return self._get_build_requires(config_settings, requirements=[])\n                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n        File \"/tmp/pip-build-env-626j9xsi/overlay/lib/python3.12/site-packages/setuptools/build_meta.py\", line 301, in _get_build_requires\n          self.run_setup()\n        File \"/tmp/pip-build-env-626j9xsi/overlay/lib/python3.12/site-packages/setuptools/build_meta.py\", line 520, in run_setup\n          super().run_setup(setup_script=setup_script)\n        File \"/tmp/pip-build-env-626j9xsi/overlay/lib/python3.12/site-packages/setuptools/build_meta.py\", line 317, in run_setup\n          exec(code, locals())  # noqa: S102 # exec is intentional here\n          ^^^^^^^^^^^^^^^^^^^^\n        File \"<string>\", line 11, in <module>\n      FileNotFoundError: [Errno 2] No such file or directory: 'README.rst'\n      [end of output]\n  \n  note: This error originates from a subprocess, and is likely not a problem with pip.\nerror: subprocess-exited-with-error\n\n× Getting requirements to build editable did not run successfully.\n│ exit code: 1\n╰─> See above for output.\n\nnote: This error originates from a subprocess, and is likely not a problem with pip.\n",
+      "timedOut": false,
+      "oomKilled": false
+    },
+    {
+      "step": "build",
+      "command": "npm run build",
+      "status": "not run",
+      "reason": "install failed and install retry failed"
+    },
+    {
+      "step": "test",
+      "command": "python -m unittest discover -v",
+      "status": "not run",
+      "reason": "install failed and install retry failed"
+    }
+  ],
+  "runtimes": [
+    {
+      "step": "version",
+      "command": "python3 --version",
+      "status": "passed",
+      "exitCode": 0,
+      "durationMs": 268,
+      "logRef": "exhume-live-pyfin-replan5-haiku55-version-1795936047204",
+      "timedOut": false,
+      "oomKilled": false
+    },
+    {
+      "step": "version",
+      "command": "pip --version",
+      "status": "passed",
+      "exitCode": 0,
+      "durationMs": 1090,
+      "logRef": "exhume-live-pyfin-replan5-haiku55-version-1795936047473",
+      "timedOut": false,
+      "oomKilled": false
+    }
+  ],
+  "install": {
+    "step": "install",
+    "command": "pip install -r requirements.txt",
+    "status": "failed",
+    "exitCode": 1,
+    "durationMs": 4591,
+    "logRef": "exhume-live-pyfin-replan5-haiku55-install-1795936048564",
+    "errorExcerpt": "  error: subprocess-exited-with-error\n  \n  × Preparing metadata (pyproject.toml) did not run successfully.\n  │ exit code: 1\n  ╰─> [32 lines of output]\n      Running from numpy source directory.\n      /tmp/pip-install-wkf_wj6b/numpy_7918ef966b0343558af0fd2c4deb21f2/numpy/distutils/misc_util.py:1857: SyntaxWarning: invalid escape sequence '\\_'\n        __svn_version__.py for string variables version, __version\\__, and\n      /tmp/pip-install-wkf_wj6b/numpy_7918ef966b0343558af0fd2c4deb21f2/numpy/distutils/misc_util.py:415: SyntaxWarning: \"is\" with 'str' literal. Did you mean \"==\"?\n        return is_string(s) and ('*' in s or '?' is s)\n      Traceback (most recent call last):\n        File \"/usr/local/lib/python3.12/site-packages/pip/_vendor/pyproject_hooks/_in_process/_in_process.py\", line 389, in <module>\n          main()\n        File \"/usr/local/lib/python3.12/site-packages/pip/_vendor/pyproject_hooks/_in_process/_in_process.py\", line 373, in main\n          json_out[\"return_val\"] = hook(**hook_input[\"kwargs\"])\n                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n        File \"/usr/local/lib/python3.12/site-packages/pip/_vendor/pyproject_hooks/_in_process/_in_process.py\", line 175, in prepare_metadata_for_build_wheel\n          return hook(metadata_directory, config_settings)\n                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n        File \"/tmp/pip-build-env-7sc07_hh/overlay/lib/python3.12/site-packages/setuptools/build_meta.py\", line 380, in prepare_metadata_for_build_wheel\n          self.run_setup()\n        File \"/tmp/pip-build-env-7sc07_hh/overlay/lib/python3.12/site-packages/setuptools/build_meta.py\", line 520, in run_setup\n          super().run_setup(setup_script=setup_script)\n        File \"/tmp/pip-build-env-7sc07_hh/overlay/lib/python3.12/site-packages/setuptools/build_meta.py\", line 317, in run_setup\n          exec(code, locals())  # noqa: S102 # exec is intentional here\n          ^^^^^^^^^^^^^^^^^^^^\n        File \"<string>\", line 239, in <module>\n        File \"<string>\", line 227, in setup_package\n        File \"/tmp/pip-install-wkf_wj6b/numpy_7918ef966b0343558af0fd2c4deb21f2/numpy/distutils/__init__.py\", line 24, in <module>\n          import numpy.distutils.ccompiler\n        File \"/tmp/pip-install-wkf_wj6b/numpy_7918ef966b0343558af0fd2c4deb21f2/numpy/distutils/ccompiler.py\", line 16, in <module>\n          from numpy.distutils import log\n        File \"/tmp/pip-install-wkf_wj6b/numpy_7918ef966b0343558af0fd2c4deb21f2/numpy/distutils/log.py\", line 13, in <module>\n          from numpy.distutils.misc_util import (red_text, default_text, cyan_text,\n        File \"/tmp/pip-install-wkf_wj6b/numpy_7918ef966b0343558af0fd2c4deb21f2/numpy/distutils/misc_util.py\", line 6, in <module>\n          import imp\n      ModuleNotFoundError: No module named 'imp'\n      [end of output]\n  \n  note: This error originates from a subprocess, and is likely not a problem with pip.\nerror: metadata-generation-failed\n\n× Encountered error while generating package metadata.\n╰─> See above for output.\n\nnote: This is an issue with the package mentioned above, not pip.\nhint: See above for details.\n",
+    "timedOut": false,
+    "oomKilled": false
+  },
+  "retry": {
+    "step": "retry",
+    "command": "pip install -e .",
+    "status": "failed",
+    "exitCode": 1,
+    "durationMs": 3738,
+    "logRef": "exhume-live-pyfin-replan5-haiku55-retry-1795936053156",
+    "errorExcerpt": "  error: subprocess-exited-with-error\n  \n  × Getting requirements to build editable did not run successfully.\n  │ exit code: 1\n  ╰─> [24 lines of output]\n      Traceback (most recent call last):\n        File \"/usr/local/lib/python3.12/site-packages/pip/_vendor/pyproject_hooks/_in_process/_in_process.py\", line 389, in <module>\n          main()\n        File \"/usr/local/lib/python3.12/site-packages/pip/_vendor/pyproject_hooks/_in_process/_in_process.py\", line 373, in main\n          json_out[\"return_val\"] = hook(**hook_input[\"kwargs\"])\n                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n        File \"/usr/local/lib/python3.12/site-packages/pip/_vendor/pyproject_hooks/_in_process/_in_process.py\", line 157, in get_requires_for_build_editable\n          return hook(config_settings)\n                 ^^^^^^^^^^^^^^^^^^^^^\n        File \"/tmp/pip-build-env-626j9xsi/overlay/lib/python3.12/site-packages/setuptools/build_meta.py\", line 481, in get_requires_for_build_editable\n          return self.get_requires_for_build_wheel(config_settings)\n                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n        File \"/tmp/pip-build-env-626j9xsi/overlay/lib/python3.12/site-packages/setuptools/build_meta.py\", line 333, in get_requires_for_build_wheel\n          return self._get_build_requires(config_settings, requirements=[])\n                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n        File \"/tmp/pip-build-env-626j9xsi/overlay/lib/python3.12/site-packages/setuptools/build_meta.py\", line 301, in _get_build_requires\n          self.run_setup()\n        File \"/tmp/pip-build-env-626j9xsi/overlay/lib/python3.12/site-packages/setuptools/build_meta.py\", line 520, in run_setup\n          super().run_setup(setup_script=setup_script)\n        File \"/tmp/pip-build-env-626j9xsi/overlay/lib/python3.12/site-packages/setuptools/build_meta.py\", line 317, in run_setup\n          exec(code, locals())  # noqa: S102 # exec is intentional here\n          ^^^^^^^^^^^^^^^^^^^^\n        File \"<string>\", line 11, in <module>\n      FileNotFoundError: [Errno 2] No such file or directory: 'README.rst'\n      [end of output]\n  \n  note: This error originates from a subprocess, and is likely not a problem with pip.\nerror: subprocess-exited-with-error\n\n× Getting requirements to build editable did not run successfully.\n│ exit code: 1\n╰─> See above for output.\n\nnote: This error originates from a subprocess, and is likely not a problem with pip.\n",
+    "timedOut": false,
+    "oomKilled": false
+  },
+  "build": {
+    "step": "build",
+    "command": "npm run build",
+    "status": "not run",
+    "reason": "install failed and install retry failed"
+  },
+  "test": {
+    "step": "test",
+    "command": "python -m unittest discover -v",
+    "status": "not run",
+    "reason": "install failed and install retry failed"
+  },
+  "failureClasses": [
+    "install_failed",
+    "missing_dependency",
+    "network_timeout",
+    "install_retry_failed"
+  ],
+  "failures": [
+    {
+      "class": "install_failed",
+      "step": "install",
+      "message": "Install failed with exit code 1: pip install -r requirements.txt",
+      "excerpt": "  error: subprocess-exited-with-error\n  \n  × Preparing metadata (pyproject.toml) did not run successfully.\n  │ exit code: 1\n  ╰─> [32 lines of output]\n      Running from numpy source directory.\n      /tmp/pip-install-wkf_wj6b/numpy_7918ef966b0343558af0fd2c4deb21f2/numpy/distutils/misc_util.py:1857: SyntaxWarning: invalid escape sequence '\\_'\n        __svn_version__.py for string variables version, __version\\__, and\n      /tmp/pip-install-wkf_wj6b/numpy_7918ef966b0343558af0fd2c4deb21f2/numpy/distutils/misc_util.py:415: SyntaxWarning: \"is\" with 'str' literal. Did you mean \"==\"?\n        return is_string(s) and ('*' in s or '?' is s)\n      Traceback (most recent call last):\n        File \"/usr/local/lib/python3.12/site-packages/pip/_vendor/pyproject_hooks/_in_process/_in_process.py\", line 389, in <module>\n          main()\n        File \"/usr/local/lib/python3.12/site-packages/pip/_vendor/pyproject_hooks/_in_process/_in_process.py\", line 373, in main\n          json_out[\"return_val\"] = hook(**hook_input[\"kwargs\"])\n                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n        File \"/usr/local/lib/python3.12/site-packages/pip/_vendor/pyproject_hooks/_in_process/_in_process.py\", line 175, in prepare_metadata_for_build_wheel\n          return hook(metadata_directory, config_settings)\n                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n        File \"/tmp/pip-build-env-7sc07_hh/overlay/lib/python3.12/site-packages/setuptools/build_meta.py\", line 380, in prepare_metadata_for_build_wheel\n          self.run_setup()\n        File \"/tmp/pip-build-env-7sc07_hh/overlay/lib/python3.12/site-packages/setuptools/build_meta.py\", line 520, in run_setup\n          super().run_setup(setup_script=setup_script)\n        File \"/tmp/pip-build-env-7sc07_hh/overlay/lib/python3.12/site-packages/setuptools/build_meta.py\", line 317, in run_setup\n          exec(code, locals())  # noqa: S102 # exec is intentional here\n          ^^^^^^^^^^^^^^^^^^^^\n        File \"<string>\", line 239, in <module>\n        File \"<string>\", line 227, in setup_package\n        File \"/tmp/pip-install-wkf_wj6b/numpy_7918ef966b0343558af0fd2c4deb21f2/numpy/distutils/__init__.py\", line 24, in <module>\n          import numpy.distutils.ccompiler\n        File \"/tmp/pip-install-wkf_wj6b/numpy_7918ef966b0343558af0fd2c4deb21f2/numpy/distutils/ccompiler.py\", line 16, in <module>\n          from numpy.distutils import log\n        File \"/tmp/pip-install-wkf_wj6b/numpy_7918ef966b0343558af0fd2c4deb21f2/numpy/distutils/log.py\", line 13, in <module>\n          from numpy.distutils.misc_util import (red_text, default_text, cyan_text,\n        File \"/tmp/pip-install-wkf_wj6b/numpy_7918ef966b0343558af0fd2c4deb21f2/numpy/distutils/misc_util.py\", line 6, in <module>\n          import imp\n      ModuleNotFoundError: No module named 'imp'\n      [end of output]\n  \n  note: This error originates from a subprocess, and is likely not a problem with pip.\nerror: metadata-generation-failed\n\n× Encountered error while generating package metadata.\n╰─> See above for output.\n\nnote: This is an issue with the package mentioned above, not pip.\nhint: See above for details.\n",
+      "ref": "cmd:exhume-live-pyfin-replan5-haiku55-install-1795936048564"
+    },
+    {
+      "class": "missing_dependency",
+      "step": "install",
+      "message": "Missing module or unresolved dependency",
+      "excerpt": "error: subprocess-exited-with-error\n  \n  × Preparing metadata (pyproject.toml) did not run successfully.\n  │ exit code: 1\n  ╰─> [32 lines of output]",
+      "ref": "cmd:exhume-live-pyfin-replan5-haiku55-install-1795936048564"
+    },
+    {
+      "class": "network_timeout",
+      "step": "install",
+      "message": "Network unreachable or address lookup failure",
+      "excerpt": "error: subprocess-exited-with-error\n  \n  × Preparing metadata (pyproject.toml) did not run successfully.\n  │ exit code: 1\n  ╰─> [32 lines of output]",
+      "ref": "cmd:exhume-live-pyfin-replan5-haiku55-install-1795936048564"
+    },
+    {
+      "class": "install_retry_failed",
+      "step": "retry",
+      "message": "Install retry failed with exit code 1: pip install -e .",
+      "excerpt": "  error: subprocess-exited-with-error\n  \n  × Getting requirements to build editable did not run successfully.\n  │ exit code: 1\n  ╰─> [24 lines of output]\n      Traceback (most recent call last):\n        File \"/usr/local/lib/python3.12/site-packages/pip/_vendor/pyproject_hooks/_in_process/_in_process.py\", line 389, in <module>\n          main()\n        File \"/usr/local/lib/python3.12/site-packages/pip/_vendor/pyproject_hooks/_in_process/_in_process.py\", line 373, in main\n          json_out[\"return_val\"] = hook(**hook_input[\"kwargs\"])\n                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n        File \"/usr/local/lib/python3.12/site-packages/pip/_vendor/pyproject_hooks/_in_process/_in_process.py\", line 157, in get_requires_for_build_editable\n          return hook(config_settings)\n                 ^^^^^^^^^^^^^^^^^^^^^\n        File \"/tmp/pip-build-env-626j9xsi/overlay/lib/python3.12/site-packages/setuptools/build_meta.py\", line 481, in get_requires_for_build_editable\n          return self.get_requires_for_build_wheel(config_settings)\n                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n        File \"/tmp/pip-build-env-626j9xsi/overlay/lib/python3.12/site-packages/setuptools/build_meta.py\", line 333, in get_requires_for_build_wheel\n          return self._get_build_requires(config_settings, requirements=[])\n                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n        File \"/tmp/pip-build-env-626j9xsi/overlay/lib/python3.12/site-packages/setuptools/build_meta.py\", line 301, in _get_build_requires\n          self.run_setup()\n        File \"/tmp/pip-build-env-626j9xsi/overlay/lib/python3.12/site-packages/setuptools/build_meta.py\", line 520, in run_setup\n          super().run_setup(setup_script=setup_script)\n        File \"/tmp/pip-build-env-626j9xsi/overlay/lib/python3.12/site-packages/setuptools/build_meta.py\", line 317, in run_setup\n          exec(code, locals())  # noqa: S102 # exec is intentional here\n          ^^^^^^^^^^^^^^^^^^^^\n        File \"<string>\", line 11, in <module>\n      FileNotFoundError: [Errno 2] No such file or directory: 'README.rst'\n      [end of output]\n  \n  note: This error originates from a subprocess, and is likely not a problem with pip.\nerror: subprocess-exited-with-error\n\n× Getting requirements to build editable did not run successfully.\n│ exit code: 1\n╰─> See above for output.\n\nnote: This error originates from a subprocess, and is likely not a problem with pip.\n",
+      "ref": "cmd:exhume-live-pyfin-replan5-haiku55-retry-1795936053156"
+    },
+    {
+      "class": "network_timeout",
+      "step": "retry",
+      "message": "Network unreachable or address lookup failure",
+      "excerpt": "error: subprocess-exited-with-error\n  \n  × Getting requirements to build editable did not run successfully.\n  │ exit code: 1\n  ╰─> [24 lines of output]",
+      "ref": "cmd:exhume-live-pyfin-replan5-haiku55-retry-1795936053156"
+    }
+  ],
+  "sha256": "3f5148db5c5ab214b3e2bb9036e8fcf814dc8cc8cfbcc63375f0d2e0d97149e2"
+}
