@@ -1351,7 +1351,9 @@ export class InstaboxDockerBackend implements ExecutionBackend {
 
     // Hardening: tmpfs scratch space with disk limit (Requirement 21.4)
     const diskLimit = resolveDiskLimit(spec);
-    argv.push("--tmpfs", `/tmp:size=${diskLimit}`);
+    // exec: pip and npm install native extensions (numpy .so files) under
+    // HOME=/tmp; the Docker default noexec makes them fail to load.
+    argv.push("--tmpfs", `/tmp:rw,exec,nosuid,nodev,size=${diskLimit}`);
 
     // User configuration: Non-root user (Requirement 21.3, 43.7, L-2)
     validateUserSpec(spec);
