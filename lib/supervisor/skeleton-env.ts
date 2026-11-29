@@ -229,7 +229,10 @@ function resolveCommandPolicyPath(
  * policy JSON. Returns null when the policy file cannot be read or parsed so
  * Skeleton provisioning still succeeds without the section.
  */
-export function buildCommandRulesSection(policyPath: string): string | null {
+export function buildCommandRulesSection(
+  policyPath: string,
+  grantedTools?: readonly string[]
+): string | null {
   let parsed: unknown;
   try {
     const raw = fs.readFileSync(policyPath, "utf-8");
@@ -283,12 +286,28 @@ export function buildCommandRulesSection(policyPath: string): string | null {
     }
   }
 
+  const hasTool = (name: string): boolean => {
+    if (!grantedTools) return true;
+    return grantedTools.some((t) => t === name || t.endsWith(`/${name}`));
+  };
+  const canWrite = hasTool("write");
+  const usesWardenVerdict = grantedTools !== undefined && hasTool("warden_verdict");
+
+  const writeGuidance = canWrite
+    ? "- Create and change files only with the `write` tool. Never write or edit files through `sandbox_exec` (`python -c`, `sed`, `echo ... >`, `tee`, `cp` and the like); such requests will not be approved."
+    : "- Read-only role (no `write` tool): never write, create, or edit files through `sandbox_exec` (`python -c`, `sed`, `echo ... >`, `tee`, `cp` and the like); such requests will not be approved.";
+  const completionGuidance = canWrite
+    ? "- Do not run `git` in the box; the engine records your changes from the worktree and makes the commit. Report the task result when the acceptance command passes."
+    : usesWardenVerdict
+    ? "- Do not run `git` in the box. Submit your review verdict with `warden_verdict`."
+    : "- Do not run `git` in the box. Report your triage findings with `report_task_result`.";
+
   const lines = [
     "## Command rules",
     "",
     "- Read and inspect files with the `read` tool; do not use `sandbox_exec` for `cat`, `head`, `tail`, `wc`, `ls`, `grep`, `find` or `git show`.",
-    "- Create and change files only with the `write` tool. Never write or edit files through `sandbox_exec` (`python -c`, `sed`, `echo ... >`, `tee`, `cp` and the like); such requests will not be approved.",
-    "- Do not run `git` in the box; the engine records your changes from the worktree and makes the commit. Report the task result when the acceptance command passes.",
+    writeGuidance,
+    completionGuidance,
     `- \`sandbox_exec\` runs these without approval inside the worktree: ${commandNames.join(", ")}.`,
   ];
   if (versionDetails.length > 0) {
@@ -467,7 +486,10 @@ export function provisionSkeletonEnvironment(
           options.model
         );
         if (roleUsesSandboxExec(parsedTemplate.rawTools)) {
-          const rulesSection = buildCommandRulesSection(policyPath);
+          const rulesSection = buildCommandRulesSection(
+            policyPath,
+            parsedTemplate.rawTools
+          );
           if (rulesSection) {
             finalContent = `${rawContent.trimEnd()}\n\n${rulesSection}\n`;
           }
@@ -484,7 +506,10 @@ export function provisionSkeletonEnvironment(
               parsedJson.prompt === null ||
               parsedJson.prompt === undefined)
           ) {
-            const rulesSection = buildCommandRulesSection(policyPath);
+            const rulesSection = buildCommandRulesSection(
+              policyPath,
+              parsedJson.tools.filter((t): t is string => typeof t === "string")
+            );
             if (rulesSection) {
               const basePrompt =
                 typeof parsedJson.prompt === "string"

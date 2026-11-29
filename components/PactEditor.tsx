@@ -1065,14 +1065,38 @@ export function PactEditor({
     }
   };
 
-  // Resume Parked Run (Requirement 36.6)
+  // Resume Parked Run (Requirements 13.7, 36.6)
   const handleResumeParkedRun = async () => {
+    setValidationError(null);
     try {
       setLoading(true);
+      const res = await fetch(`/api/runs/${encodeURIComponent(runId)}/pact`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(inviteCode ? { "x-invite-code": inviteCode } : {}),
+        },
+        body: JSON.stringify({
+          action: "resume",
+          inviteCode: inviteCode || undefined,
+        }),
+      });
+      if (!res.ok) {
+        setAuthRequired(res.status === 401 || res.status === 403);
+        const data = await res.json().catch(() => ({}));
+        setValidationError(
+          data.error ||
+            `Could not resume parked run (status ${res.status}).`
+        );
+        setLoading(false);
+        return;
+      }
+      setStatus("");
+      setPhase("queued");
       await fetchPactData();
-      setPhase("pact_review");
     } catch {
       setLoading(false);
+      setValidationError("The resume request did not reach the server. Try again.");
     }
   };
 

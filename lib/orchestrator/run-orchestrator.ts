@@ -45,8 +45,9 @@ import {
 } from "../pact/pact-planner";
 import { parsePact, type PactTask } from "../pact/pact-parser";
 import { renderPact } from "../pact/pact-renderer";
+import { extractPactState } from "../pact/pact-mutation";
 import { isNonRemovableTask } from "../pact/pact-review";
-import { DEFAULT_PACT_IDLE_LIMIT_MS } from "../pact/pact-service";
+import { DEFAULT_PACT_IDLE_LIMIT_MS, PactService } from "../pact/pact-service";
 import { Scheduler } from "../scheduler/scheduler";
 import type { ScheduledTask } from "../scheduler/types";
 import {
@@ -103,6 +104,7 @@ import { BOX_COMMAND_ENV } from "../backend/box-env";
 import {
   inspectRepositoryManifests,
   isPytestCollectExitCode5,
+  isPythonRequirementsFilename,
 } from "../exhume/script-detector";
 import type { FileEntry } from "../exhume/types";
 import type { BaselineCommandRow } from "../exhume/death-certificate";
@@ -1118,7 +1120,20 @@ export class RunOrchestrator extends EventEmitter {
         startedAt: runStartedAt,
       });
 
+      const requiresReclone = Boolean(
+        (run?.metadata as Record<string, unknown> | undefined)?.requiresReclone
+      );
+
       if (!this.options.exhumeRunner) {
+        if (requiresReclone) {
+          for (const staleDir of [gitDir, buildersBaseDir, wardenDir]) {
+            if (fs.existsSync(staleDir)) {
+              try {
+                fs.rmSync(staleDir, { recursive: true, force: true });
+              } catch {}
+            }
+          }
+        }
         fs.mkdirSync(runDir, { recursive: true });
         fs.mkdirSync(buildersBaseDir, { recursive: true });
         fs.mkdirSync(wardenDir, { recursive: true });
@@ -1421,8 +1436,34 @@ export class RunOrchestrator extends EventEmitter {
         eventStore: this.host.eventStore,
       };
 
+      const preservedPactState =
+        requiresReclone && this.host.eventStore
+          ? extractPactState(runId, this.host.eventStore)
+          : null;
+
       let pactDraft: PactDraftResult;
-      if (this.options.planRunner) {
+      if (
+        preservedPactState &&
+        preservedPactState.hasPact &&
+        preservedPactState.currentTasks.length > 0
+      ) {
+        const preservedMd =
+          preservedPactState.currentMarkdown ||
+          renderPact(preservedPactState.currentTasks);
+        pactDraft = {
+          ok: true,
+          draftId: `pact-${runId}-v${preservedPactState.latestVersion || 1}`,
+          sha256: crypto.createHash("sha256").update(preservedMd).digest("hex"),
+          markdown: preservedMd,
+          tasks: preservedPactState.currentTasks,
+          version: preservedPactState.latestVersion || 1,
+          coverage: {
+            ok: true,
+            coveredFailures: [],
+            uncoveredFailures: [],
+          },
+        };
+      } else if (this.options.planRunner) {
         pactDraft = await this.options.planRunner(planCtx);
       } else {
         try {
@@ -1459,11 +1500,13 @@ export class RunOrchestrator extends EventEmitter {
       }
       handle.pactDraft = pactDraft;
 
-      // Persist Pact metadata in RunStore
+      // Persist Pact metadata in RunStore (clearing parked/reclone flags once resumed)
       const currentRunMeta = this.host.runStore.getRun(runId);
       this.host.runStore.updateRun(runId, {
         metadata: {
           ...(currentRunMeta?.metadata ?? {}),
+          isParked: false,
+          requiresReclone: false,
           pact: pactDraft.markdown,
           pactTasks: pactDraft.tasks,
           pactDraftId: pactDraft.draftId,
@@ -1598,27 +1641,6 @@ export class RunOrchestrator extends EventEmitter {
           } catch {
             alreadyDone = false;
           }
-          if (alreadyDone) {
-            await this.teardownProxyContainer(runId);
-            try {
-              await teardownBoxes(this.host.backend, runId);
-            } catch {}
-            const endedAt = Date.now();
-            this.host.runStore.updateRun(runId, {
-              phase: "done",
-              outcome: "cancelled",
-              endedAt,
-            });
-            const stoppedResult = {
-              runId,
-              phase: "done",
-              outcome: "cancelled",
-              endedAt,
-              artifactsStored: true,
-            } as unknown as FinalizeRunResult;
-            handle.finalizeResult = stoppedResult;
-            return stoppedResult;
-          }
           return await this.executeEarlyExit(
             runId,
             handle,
@@ -1626,19 +1648,30 @@ export class RunOrchestrator extends EventEmitter {
             stopDuringPact,
             gitDir,
             runDir,
-            baseSha
+            baseSha,
+            { skipRunDoneEvent: alreadyDone }
           );
         }
         if (waitOutcome.kind === "idle_timeout") {
-          return await this.executeEarlyExit(
+          const pactService = new PactService({
+            runStore: this.host.runStore,
+            eventStore: this.host.eventStore,
+          });
+          pactService.parkRun(runId, "pact_review_idle_timeout");
+          await this.teardownProxyContainer(runId);
+          try {
+            await teardownBoxes(this.host.backend, runId);
+          } catch {}
+          const parkedResult = {
             runId,
-            handle,
-            "cancelled",
-            "Pact review idle limit exceeded",
-            gitDir,
-            runDir,
-            baseSha
-          );
+            phase: "pact_review",
+            outcome: "parked",
+            parked: true,
+            endedAt: Date.now(),
+            artifactsStored: false,
+          } as unknown as FinalizeRunResult;
+          handle.finalizeResult = parkedResult;
+          return parkedResult;
         }
         if (waitOutcome.kind !== "approved") {
           return await this.executeEarlyExit(
@@ -1670,6 +1703,34 @@ export class RunOrchestrator extends EventEmitter {
         });
       }
 
+      // Reconcile the latest Pact version/tasks/markdown after pact_review so
+      // user edits (`pact.edited`) and Planner revisions (`revisePact`) are
+      // never discarded when constructing the Scheduler (Req 13.2, 13.3, 13.8).
+      let activePactDraft: PactDraftResult = handle.pactDraft ?? pactDraft;
+      if (this.host.eventStore) {
+        try {
+          const extracted = extractPactState(runId, this.host.eventStore);
+          if (
+            extracted.hasPact &&
+            extracted.currentTasks.length > 0 &&
+            extracted.latestVersion >= (activePactDraft.version ?? 1)
+          ) {
+            const latestMd =
+              extracted.currentMarkdown || renderPact(extracted.currentTasks);
+            activePactDraft = {
+              ...activePactDraft,
+              version: extracted.latestVersion,
+              tasks: extracted.currentTasks,
+              markdown: latestMd,
+              sha256: crypto.createHash("sha256").update(latestMd).digest("hex"),
+            };
+            handle.pactDraft = activePactDraft;
+          }
+        } catch {
+          // Keep handle.pactDraft / pactDraft on read error
+        }
+      }
+
       // A Pact approval may raise (or lower) the caps. Update the running governor's caps in place so
       // its accumulated metering (`totalToolCalls`, prompt counts) and its run wall clock (including
       // the Pact-wait exclusion) survive the grant. Rebuilding the governor here would reset that
@@ -1688,7 +1749,7 @@ export class RunOrchestrator extends EventEmitter {
       }
 
       const approvedTaskIds =
-        approvalInput.approvedTaskIds ?? pactDraft.tasks.map((t) => t.id);
+        approvalInput.approvedTaskIds ?? activePactDraft.tasks.map((t) => t.id);
 
       if (isFatal() || (lm.phase as string) === "done") {
         return await this.finalizeAborted(runId, lm, "error", "Fatal quarantine", handle);
@@ -1699,12 +1760,12 @@ export class RunOrchestrator extends EventEmitter {
       this.host.runStore.updateRun(runId, { phase: "legion" });
 
       const scheduler = new Scheduler({
-        pact: pactDraft.markdown,
-        tasks: pactDraft.tasks,
+        pact: activePactDraft.markdown,
+        tasks: activePactDraft.tasks,
         runId,
         approvedTaskIds,
         pactApproved: true,
-        pactVersion: pactDraft.version,
+        pactVersion: activePactDraft.version,
         runParallelCap:
           typeof approvalInput.budget?.maxParallel === "number" &&
           approvalInput.budget.maxParallel > 0
@@ -2371,7 +2432,8 @@ export class RunOrchestrator extends EventEmitter {
     reason: string,
     gitDir: string,
     runDir: string,
-    baseSha: string
+    baseSha: string,
+    options?: { skipRunDoneEvent?: boolean }
   ): Promise<FinalizeRunResult> {
     const lm = handle.lifecycleManager;
     lm.setOutcome(outcome);
@@ -2383,7 +2445,11 @@ export class RunOrchestrator extends EventEmitter {
       // Nothing to do: preserved worker worktrees stay in place on disk.
     }
 
-    if (lm.phase !== "report" && lm.canTransitionTo("report", { isEarlyExit: true, reason })) {
+    if (
+      !options?.skipRunDoneEvent &&
+      lm.phase !== "report" &&
+      lm.canTransitionTo("report", { isEarlyExit: true, reason })
+    ) {
       try {
         lm.transitionTo("report", { isEarlyExit: true, reason, outcome });
         this.host.runStore.updateRun(runId, { phase: "report" });
@@ -2470,6 +2536,13 @@ export class RunOrchestrator extends EventEmitter {
       backend: this.host.backend,
       lifecycleManager: lm,
       emit: (evt) => {
+        if (
+          options?.skipRunDoneEvent &&
+          (evt.kind === "run.done" ||
+            (evt.kind === "run.phase" && (evt.data as Record<string, unknown>)?.to === "done"))
+        ) {
+          return;
+        }
         this.emitEvent(evt as any);
       },
       outcome,
@@ -2888,10 +2961,13 @@ export class RunOrchestrator extends EventEmitter {
     const allTasks = scheduler.getTasks();
     const chain = supersededChain(allTasks, task.id).filter((id) => {
       const t = allTasks.find((x) => x.id === id);
-      return t !== undefined && (t.state === "failed" || t.state === "blocked");
+      return (
+        t !== undefined &&
+        (t.state === "failed" || t.state === "blocked" || t.state === "rejected")
+      );
     });
-    // Scope blocked dependents transitively to tasks depending on this failure
-    // chain, rather than grabbing unrelated blocked branches.
+    // Scope blocked/pending dependents transitively to tasks depending on this
+    // failure chain, rather than grabbing unrelated branches.
     const failureSeeds = new Set<string>([task.id, ...chain]);
     const blockedByFailure = new Set<string>();
     let grew = true;
@@ -2899,7 +2975,7 @@ export class RunOrchestrator extends EventEmitter {
       grew = false;
       for (const candidate of allTasks) {
         if (
-          candidate.state === "blocked" &&
+          (candidate.state === "blocked" || candidate.state === "pending") &&
           !blockedByFailure.has(candidate.id) &&
           candidate.dependencies.some(
             (depId) => failureSeeds.has(depId) || blockedByFailure.has(depId)
@@ -3228,7 +3304,15 @@ export class RunOrchestrator extends EventEmitter {
     // Live Planner session path: reuse the same mechanism as revisePact.
     const runDir = path.join(this.runsDir, runId);
     const gitDir = path.join(runDir, "git");
-    const plannerCwd = fs.existsSync(gitDir) ? gitDir : runDir;
+    const buildersBaseDir = path.join(runDir, "builders", "base");
+    const specDir = path.join(runDir, "spec");
+    const plannerCwd = fs.existsSync(buildersBaseDir)
+      ? buildersBaseDir
+      : fs.existsSync(specDir)
+      ? specDir
+      : fs.existsSync(gitDir)
+      ? gitDir
+      : runDir;
     const supervisorSkeletonId = `planner-replan-${Date.now()}`;
     const reviseChunks: string[] = [];
 
@@ -3239,7 +3323,6 @@ export class RunOrchestrator extends EventEmitter {
     }
 
     const runDirForQuarantine = path.join(this.runsDir, `${runId}-quarantine`);
-    const buildersBaseDir = path.join(runDir, "builders", "base");
     let bearerToken: string | undefined;
     if (gatewayUrl && this.host.gateway?.registerSkeleton) {
       const boxes = (handle as any).exhumeBoxes ?? {};
@@ -3336,7 +3419,13 @@ export class RunOrchestrator extends EventEmitter {
                 supervisor,
                 plannerCwd,
                 reviseChunks,
-                deathCertificate
+                deathCertificate,
+                {
+                  allowSupersedes: true,
+                  existingTaskIds: coverageTasks.map((t) => t.id),
+                  coverageTasks,
+                  isReplan: true,
+                }
               )
             : undefined,
       });
@@ -3410,11 +3499,35 @@ export class RunOrchestrator extends EventEmitter {
         sha256: updatedSha256,
       };
     }
+    const priorApprovedIds: string[] = [];
+    if (this.host.eventStore) {
+      try {
+        const extracted = extractPactState(runId, this.host.eventStore);
+        if (extracted.approvedRecord?.approvedTaskIds) {
+          priorApprovedIds.push(...extracted.approvedRecord.approvedTaskIds);
+        }
+      } catch {
+        // fallback to scheduler approved set below
+      }
+    }
+    const schedulerApproved = handle.scheduler?.getApprovedTaskIds?.();
+    if (schedulerApproved) {
+      for (const id of schedulerApproved) {
+        priorApprovedIds.push(id);
+      }
+    }
+    const unionApprovedIds = Array.from(
+      new Set([...priorApprovedIds, ...acceptedIds])
+    );
     this.emitEvent({
       runId,
       kind: "pact.approved",
       actor,
-      data: { pactVersion: newVersion, approvedTaskIds: acceptedIds },
+      data: {
+        pactVersion: newVersion,
+        approvedTaskIds: unionApprovedIds,
+        addedTaskIds: acceptedIds,
+      },
     });
   }
 
@@ -4104,7 +4217,13 @@ export class RunOrchestrator extends EventEmitter {
     plannerSupervisor: any,
     plannerCwd: string,
     chunks: string[],
-    deathCertificate?: DeathCertificate
+    deathCertificate?: DeathCertificate,
+    parseOptions?: {
+      allowSupersedes?: boolean;
+      existingTaskIds?: readonly string[];
+      coverageTasks?: readonly PactTask[];
+      isReplan?: boolean;
+    }
   ): { prompt: (promptText: string) => Promise<string> } {
     const extractCandidatePactText = (raw: string): string => {
       const fenced = raw.match(/```(?:markdown|tasks)?\s*([\s\S]*?)```/);
@@ -4178,23 +4297,41 @@ export class RunOrchestrator extends EventEmitter {
       .filter(Boolean)
       .join("\n\n");
 
+    const pactParseOptions = {
+      ...(parseOptions?.allowSupersedes ? { allowSupersedes: true } : {}),
+      ...(parseOptions?.existingTaskIds
+        ? { existingTaskIds: parseOptions.existingTaskIds }
+        : {}),
+    };
+
     return {
       prompt: async (promptText: string) => {
         chunks.length = 0;
         const beforeTurn = snapshotSpecFiles();
-        const guidance = [
-          promptText,
-          excerpts ? `## Death Certificate Failure Excerpts\n${excerpts}` : "",
-          "## Strict Pact Output Rules",
-          "1. Cite ONLY rule IDs M1 through M6 in `- rules:` (NEVER cite M7 or higher).",
-          "2. Put ONLY the `- [ ] T1. ...` task list and indented fields inside a single ```markdown ... ``` fence, with NO prose, headings, or trailing `Rules:` section inside the fence.",
-          "3. Every failure listed in the Death Certificate must match at least one task by ruleId, file path, or failure step keyword ('test', 'build', 'install', or 'retry') in the task title.",
-          "4. OVERRIDE REQUIREMENT #3 ABOVE FOR LIVE EXECUTION: Output ONLY actionable code/dependency repair task(s) (prefer a SINGLE 'soul-stitcher' task covering package.json, package-lock.json, and source/test files, or 'bonesetter' ONLY if root manifest/lockfile changes alone make 'npm test' pass). Do NOT include separate no-op 'Grimoire syntax/gate', 'Warden final check', or 'Scribe report' placeholder tasks — RunOrchestrator executes Grimoire, Warden final check, and Scribe report automatically and every task in tasks.md must produce a non-empty git diff.",
-          "5. Use a single direct command for '- accept:' on every task — prefer 'npm test' (do NOT use shell '&&' chains or require non-existent files like 'spec/tasks.md').",
-          "6. Workers execute commands inside sandbox_exec with direct argv only — NEVER plan acceptance criteria that require files outside the git repository.",
-        ]
-          .filter(Boolean)
-          .join("\n\n");
+        const guidance = parseOptions?.isReplan
+          ? [
+              promptText,
+              "## Strict Re-plan Output Rules",
+              "1. Cite ONLY rule IDs M1 through M6 in `- rules:` (NEVER cite M7 or higher).",
+              "2. Put ONLY your additional `- [ ] T<n>. ...` replacement tasks and indented fields (including `- supersedes: <ids>`) inside a single ```markdown ... ``` fence, with NO prose, headings, or trailing `Rules:` section inside the fence.",
+              "3. New task IDs must continue after the highest existing task ID and may depend only on merged tasks or earlier tasks in this re-plan batch.",
+              "4. Use a single direct command for `- accept:` on every task (do NOT use shell `&&` chains or require files outside the git repository).",
+            ]
+              .filter(Boolean)
+              .join("\n\n")
+          : [
+              promptText,
+              excerpts ? `## Death Certificate Failure Excerpts\n${excerpts}` : "",
+              "## Strict Pact Output Rules",
+              "1. Cite ONLY rule IDs M1 through M6 in `- rules:` (NEVER cite M7 or higher).",
+              "2. Put ONLY the `- [ ] T1. ...` task list and indented fields inside a single ```markdown ... ``` fence, with NO prose, headings, or trailing `Rules:` section inside the fence.",
+              "3. Every failure listed in the Death Certificate must match at least one task by ruleId, file path, or failure step keyword ('test', 'build', 'install', or 'retry') in the task title.",
+              "4. OVERRIDE REQUIREMENT #3 ABOVE FOR LIVE EXECUTION: Output ONLY actionable code/dependency repair task(s) (prefer a SINGLE 'soul-stitcher' task covering package.json, package-lock.json, and source/test files, or 'bonesetter' ONLY if root manifest/lockfile changes alone make 'npm test' pass). Do NOT include separate no-op 'Grimoire syntax/gate', 'Warden final check', or 'Scribe report' placeholder tasks — RunOrchestrator executes Grimoire, Warden final check, and Scribe report automatically and every task in tasks.md must produce a non-empty git diff.",
+              "5. Use a single direct command for '- accept:' on every task — prefer 'npm test' (do NOT use shell '&&' chains or require non-existent files like 'spec/tasks.md').",
+              "6. Workers execute commands inside sandbox_exec with direct argv only — NEVER plan acceptance criteria that require files outside the git repository.",
+            ]
+              .filter(Boolean)
+              .join("\n\n");
 
         await plannerSupervisor.dispatchTask({
           taskId: "plan",
@@ -4203,28 +4340,31 @@ export class RunOrchestrator extends EventEmitter {
         });
 
         let candidate = extractCandidatePactText(readSpecOrChunks(beforeTurn));
-        let parsed = parsePact(candidate);
+        let parsed = parsePact(candidate, pactParseOptions);
         if (!parsed.ok) {
           const errSummary = parsed.errors
             .map((e) => `[line ${e.line}] ${e.message}`)
             .join("; ");
           chunks.length = 0;
           const beforeGrammarFix = snapshotSpecFiles();
+          const retryPrompt = parseOptions?.isReplan
+            ? `Your re-plan Pact had syntax errors: ${errSummary}\n` +
+              `Re-output ONLY a valid \`\`\`markdown ... \`\`\` fence containing your additional '- [ ] T<n>. ...' tasks citing only M1..M6 rules and '- supersedes: ...', with NO extra prose inside the fence.`
+            : `Your Pact had syntax errors: ${errSummary}\n` +
+              `Re-output ONLY a valid \`\`\`markdown ... \`\`\` fence containing '- [ ] T1. ...' tasks citing only M1..M6 rules, with NO extra prose inside the fence.`;
           await plannerSupervisor.dispatchTask({
             taskId: "plan-fix-grammar",
-            taskText:
-              `Your Pact had syntax errors: ${errSummary}\n` +
-              `Re-output ONLY a valid \`\`\`markdown ... \`\`\` fence containing '- [ ] T1. ...' tasks citing only M1..M6 rules, with NO extra prose inside the fence.`,
+            taskText: retryPrompt,
             role: "planner",
           });
           candidate = extractCandidatePactText(readSpecOrChunks(beforeGrammarFix));
-          parsed = parsePact(candidate);
+          parsed = parsePact(candidate, pactParseOptions);
         }
 
         // Strip trailing pipeline-phase placeholders (Grimoire gate / Warden final check / Scribe report)
         // when actionable repair tasks exist: merge gating rejects empty diffs, while RunOrchestrator
         // executes Grimoire, Warden, and Scribe phases natively.
-        if (parsed.ok && parsed.tasks.length > 1) {
+        if (!parseOptions?.isReplan && parsed.ok && parsed.tasks.length > 1) {
           const actionable = parsed.tasks.filter((t) => !isNonRemovableTask(t));
           if (actionable.length > 0 && actionable.length < parsed.tasks.length) {
             const cov = verifyDeathCertificateCoverage(
@@ -4324,7 +4464,6 @@ export class RunOrchestrator extends EventEmitter {
           walk(full, rel);
         } else if (entry.isFile()) {
           const base = entry.name;
-          const lower = base.toLowerCase();
           const shouldRead =
             base === "package.json" ||
             base === "pyproject.toml" ||
@@ -4332,7 +4471,7 @@ export class RunOrchestrator extends EventEmitter {
             base === "setup.cfg" ||
             base === "tox.ini" ||
             base === "Pipfile" ||
-            (lower.startsWith("requirements") && lower.endsWith(".txt"));
+            isPythonRequirementsFilename(base);
           let content: string | undefined;
           if (shouldRead) {
             try {
@@ -5104,6 +5243,28 @@ export function resolveWebMaxReplans(
   return Math.max(0, Math.min(3, Math.trunc(parsed)));
 }
 
+/**
+ * Resolves whether bounded Legion re-plans are auto-approved on web runs via
+ * `GG_AUTO_APPROVE_REPLANS`. Defaults to `true` so web live runs wait for human
+ * approval on the initial Pact while recovering automatically from mid-run
+ * task failures; set `GG_AUTO_APPROVE_REPLANS=false` (or `0` / `no`) to require
+ * manual `plan_change` ask approval for every re-plan. Every re-plan task is
+ * still gated by Pact grammar, `Scheduler.addTasks` CommandPolicy/scope/rule
+ * validation, the Grimoire syntax gate, and Warden review.
+ */
+export function resolveWebAutoApproveReplans(
+  raw: string | undefined = process.env.GG_AUTO_APPROVE_REPLANS
+): boolean {
+  if (raw === undefined || raw === null) {
+    return true;
+  }
+  const normalized = String(raw).trim().toLowerCase();
+  if (normalized === "false" || normalized === "0" || normalized === "no") {
+    return false;
+  }
+  return true;
+}
+
 let defaultRunOrchestratorInstance: RunOrchestrator | null = null;
 
 export function getRunOrchestrator(
@@ -5112,7 +5273,7 @@ export function getRunOrchestrator(
   if (!defaultRunOrchestratorInstance) {
     defaultRunOrchestratorInstance = new RunOrchestrator({
       autoApprovePact: false,
-      autoApproveReplans: true,
+      autoApproveReplans: resolveWebAutoApproveReplans(),
       maxReplans: resolveWebMaxReplans(),
       ...options,
     });

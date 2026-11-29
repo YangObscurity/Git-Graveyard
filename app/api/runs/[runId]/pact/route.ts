@@ -19,6 +19,7 @@ import {
   checkRunAuthorization,
   extractPactState,
 } from "@/lib/pact/pact-mutation";
+import { PactService } from "@/lib/pact/pact-service";
 import {
   resolveActiveOrchestrator,
   resolveEventStore,
@@ -84,7 +85,7 @@ const getQuerySchema = z.object({
 
 const postActionSchema = z
   .object({
-    action: z.enum(["edit", "approve", "revise", "stop"]).optional(),
+    action: z.enum(["edit", "approve", "revise", "stop", "resume"]).optional(),
     inviteCode: z.string().optional(),
     // For edit
     tasks: z.array(baseTaskSchema).optional(),
@@ -256,17 +257,22 @@ export async function GET(
     );
   }
 
-  const effectivePhase =
-    run?.phase === "plan"
-      ? pactState.isApproved
-        ? "legion"
-        : "pact_review"
-      : (run?.phase ?? null);
+  const isParked = Boolean(
+    (run?.metadata as Record<string, unknown> | undefined)?.isParked
+  );
+  const effectivePhase = isParked
+    ? "parked"
+    : run?.phase === "plan"
+    ? pactState.isApproved
+      ? "legion"
+      : "pact_review"
+    : (run?.phase ?? null);
 
   return Response.json(
     {
       ok: true,
       runId,
+      ...(isParked ? { status: "parked" } : {}),
       phase: effectivePhase,
       pactVersion: pactState.latestVersion,
       tasks: pactState.currentTasks,
@@ -551,6 +557,31 @@ export async function POST(
       }) as any
     );
 
+    if (run) {
+      runStore.updateRun(runId, {
+        metadata: {
+          ...(run.metadata ?? {}),
+          pact: rendered,
+          pactTasks: candidateTasks,
+          pactVersion: nextVersion,
+        },
+      });
+    }
+
+    const orchEdit = resolveActiveOrchestrator(request, context);
+    const activeHandle =
+      orchEdit && typeof (orchEdit as { getActiveRun?: (id: string) => any }).getActiveRun === "function"
+        ? (orchEdit as { getActiveRun: (id: string) => any }).getActiveRun(runId)
+        : undefined;
+    if (activeHandle?.pactDraft) {
+      activeHandle.pactDraft = {
+        ...activeHandle.pactDraft,
+        version: nextVersion,
+        tasks: candidateTasks,
+        markdown: rendered,
+      };
+    }
+
     return Response.json(
       {
         ok: true,
@@ -800,6 +831,41 @@ export async function POST(
         status: "stopped",
         phase: "done",
         outcome: "cancelled",
+      },
+      { status: 200 }
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // ACTION: RESUME (Requirements 13.7, 36.6)
+  // -------------------------------------------------------------------------
+  if (action === "resume") {
+    const pactService = new PactService({ runStore, eventStore });
+    const resumed = pactService.resumeRun(runId);
+    if (!resumed.ok) {
+      return Response.json(
+        { ok: false, error: "Run not found", code: "RUN_NOT_FOUND" },
+        { status: 404 }
+      );
+    }
+
+    const orchResume = resolveActiveOrchestrator(request, context);
+    if (orchResume && typeof orchResume.startRun === "function") {
+      try {
+        orchResume.startRun(runId);
+      } catch {
+        // fire safely if run is already starting or orchestrator is detached
+      }
+    }
+
+    return Response.json(
+      {
+        ok: true,
+        runId,
+        status: "resumed",
+        phase: resumed.phase,
+        requiresReclone: resumed.requiresReclone,
+        pactPreserved: resumed.pactPreserved,
       },
       { status: 200 }
     );

@@ -1010,6 +1010,17 @@ export function inspectNodeManifest(
   };
 }
 
+export function isPythonRequirementsFilename(basename: string): boolean {
+  const lower = basename.toLowerCase();
+  return (
+    lower.endsWith(".txt") &&
+    (lower === "requirements.txt" ||
+      lower.startsWith("requirements") ||
+      lower.endsWith("-requirements.txt") ||
+      lower.endsWith("_requirements.txt"))
+  );
+}
+
 /**
  * Inspects Python manifests and test files.
  * Requirements: 11.5, 11.7, 11.8, 11.9, 11.10.
@@ -1046,8 +1057,8 @@ export function inspectPythonManifests(
 
   const requirementsContents: string[] = [];
   for (const entry of allFileContents) {
-    const base = (entry.path.split("/").pop() ?? "").toLowerCase();
-    if (base.startsWith("requirements") && base.endsWith(".txt")) {
+    const base = entry.path.split("/").pop() ?? "";
+    if (isPythonRequirementsFilename(base)) {
       requirementsContents.push(entry.content);
     }
   }
@@ -1070,7 +1081,7 @@ export function inspectPythonManifests(
       base === "setup.py" ||
       base === "setup.cfg" ||
       base === "Pipfile" ||
-      (base.startsWith("requirements") && base.endsWith(".txt"))
+      isPythonRequirementsFilename(base)
     ) {
       detectedManifests.push(f);
     }
@@ -1181,12 +1192,7 @@ export function inspectPythonManifests(
     const reqFiles = detectedManifests
       .filter((m) => {
         const b = normalizeFilePath(m).split("/").pop() ?? "";
-        return (
-          b === "requirements.txt" ||
-          (b.startsWith("requirements") && b.endsWith(".txt")) ||
-          b.endsWith("-requirements.txt") ||
-          b.endsWith("_requirements.txt")
-        );
+        return isPythonRequirementsFilename(b);
       })
       .sort((a, b) => {
         const aNorm = normalizeFilePath(a);
@@ -1333,7 +1339,7 @@ export function inspectRepositoryManifests(
         f.endsWith("/tox.ini") ||
         f === "Pipfile" ||
         f.endsWith("/Pipfile") ||
-        (f.split("/").pop()?.startsWith("requirements") && f.endsWith(".txt")) ||
+        isPythonRequirementsFilename(f.split("/").pop() ?? "") ||
         f.endsWith(".py")
     );
 

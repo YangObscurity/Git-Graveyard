@@ -759,10 +759,10 @@ export function parsePact(
       dependencies.push(...parsedDepends);
     }
 
-    // Optional re-plan only field: which failed task this task supersedes.
+    // Optional re-plan only field: which failed task(s) this task supersedes.
     const supersedesEntry = acc.metadata.supersedes;
     const supersedesValue = supersedesEntry
-      ? cleanToken(supersedesEntry.value)
+      ? splitCommaSeparated(supersedesEntry.value).join(", ")
       : undefined;
 
     validatedTasks.push({

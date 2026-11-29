@@ -461,7 +461,7 @@ export function LegionDashboard({
         }
       />
 
-      {streamEvents.length > 0 && (
+      {phase !== "queued" && streamEvents.length > 0 && (
         <section data-testid="legion-stage" aria-label="Live run stage">
           <ReplayStage events={streamEvents} live />
         </section>

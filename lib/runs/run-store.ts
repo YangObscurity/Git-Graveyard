@@ -428,13 +428,13 @@ export function matchCommandPattern(
     }
   }
 
-  // Prefix match
-  if (cleanCmd.startsWith(cleanPat + " ") || cleanCmd.startsWith(cleanPat + "\t")) {
-    return true;
-  }
-
-  // Argv array match on first element
-  if (Array.isArray(command) && command.length > 0 && command[0] === cleanPat) {
+  // Prefix match: require a multi-token prefix (subcommand) so a bare
+  // executable pattern such as "node" or "git" matches only an exact command
+  // and can never widen to arbitrary invocations (CWE-863).
+  if (
+    (cleanPat.includes(" ") || cleanPat.includes("\t")) &&
+    (cleanCmd.startsWith(cleanPat + " ") || cleanCmd.startsWith(cleanPat + "\t"))
+  ) {
     return true;
   }
 

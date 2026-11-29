@@ -137,7 +137,7 @@ describe("crypt-map-model: recorded run live-gulp-plumber-t40", () => {
       (e) => e.from === "warden" && e.to === stitcherId && e.kind === "verdict"
     );
     assert.ok(verdictEdge);
-    assert.equal(verdictEdge.count, 2);
+    assert.equal(verdictEdge.count, 1);
 
     const mergedEdge = graph.edges.find(
       (e) => e.from === stitcherId && e.to === "necromancer" && e.kind === "merged"
