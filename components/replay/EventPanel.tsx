@@ -41,7 +41,8 @@ export function EventPanel({ current }: EventPanelProps) {
   }
 
   const actor = current.actor ?? "Not reported";
-  const target = current.target ?? "Not reported";
+  // An event without a recipient (artifact.ready, run.phase…) has no arrow.
+  const target = current.target ?? null;
   const utc = formatUtcTimestamp(current.ts);
 
   return (
@@ -59,7 +60,13 @@ export function EventPanel({ current }: EventPanelProps) {
             data-testid="event-panel-header"
             className="font-mono text-sm font-bold text-bone truncate"
           >
-            {actor} &rarr; {target}
+            {target ? (
+              <>
+                {actor} &rarr; {target}
+              </>
+            ) : (
+              actor
+            )}
           </h3>
           <span className="font-mono text-xs px-2 py-0.5 rounded bg-[var(--kiro-purple-soft)] border border-[var(--spectral-violet-border)] text-bone">
             {current.kind}
