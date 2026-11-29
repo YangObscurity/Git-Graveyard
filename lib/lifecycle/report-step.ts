@@ -799,7 +799,7 @@ export function buildReportArtifact(
     "",
     "## Findings",
     "",
-    `Tasks total: ${taskSummary.total}, merged: ${taskSummary.merged}, failed: ${taskSummary.failed}, skipped: ${taskSummary.skipped}.`,
+    `Tasks total: ${taskSummary.total}, merged: ${taskSummary.merged}, failed: ${taskSummary.failed}, skipped: ${taskSummary.skipped}, superseded: ${taskSummary.superseded}.`,
     "",
   ];
 

@@ -127,6 +127,10 @@ export function renderTask(
   const rulesLine =
     rulesList.length > 0 ? `  - rules: ${rulesList.join(", ")}` : "  - rules:";
 
+  const supersedesRaw = typeof t.supersedes === "string" ? t.supersedes.trim() : "";
+  const supersedesLine =
+    supersedesRaw.length > 0 ? `  - supersedes: ${supersedesRaw}` : "";
+
   return [
     header,
     roleLine,
@@ -135,6 +139,7 @@ export function renderTask(
     acceptLine,
     hardLine,
     rulesLine,
+    ...(supersedesLine ? [supersedesLine] : []),
   ].join("\n");
 }
 

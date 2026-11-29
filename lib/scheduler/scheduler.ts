@@ -13,7 +13,10 @@ import type { EventEnvelope } from "../events/types";
 import {
   parsePact,
   parsePactOrThrow,
+  ALLOWED_ROLES,
+  isPathOutsideRepo,
   type PactTask,
+  type PactRole,
 } from "../pact/pact-parser";
 import {
   OPEN_TASK_STATES,
@@ -186,6 +189,7 @@ export class Scheduler {
         line: raw.line ?? index + 1,
         modelTier,
         modelTierName,
+        ...(raw.supersedes ? { supersedes: raw.supersedes } : {}),
         raw,
       };
 
@@ -378,6 +382,153 @@ export class Scheduler {
 
   public getApprovedTaskIds(): Set<string> | undefined {
     return this._approvedTaskIds ? new Set(this._approvedTaskIds) : undefined;
+  }
+
+  /**
+   * Appends additional validated tasks (bounded re-plan). Each task must have a
+   * unique id (not already present), only known dependencies (an existing task or
+   * an earlier accepted task), files inside the repository, and an allowed role.
+   * Accepted tasks are appended in `pending` (or `ready` when their dependencies
+   * are already merged), the approved set is updated, and reverse dependents are
+   * wired. Invalid tasks are rejected and reported with a reason.
+   */
+  public addTasks(
+    tasks: readonly PactTask[]
+  ): { added: ScheduledTask[]; rejected: Array<{ id: string; reason: string }> } {
+    const added: ScheduledTask[] = [];
+    const rejected: Array<{ id: string; reason: string }> = [];
+    const knownIds = new Set<string>(this._taskMap.keys());
+
+    for (let i = 0; i < tasks.length; i++) {
+      const raw = tasks[i];
+      const id = typeof raw?.id === "string" ? raw.id.trim() : "";
+      const reject = (reason: string): void => {
+        rejected.push({ id: id || `#${i}`, reason });
+      };
+
+      if (!id) {
+        reject("Task id is required");
+        continue;
+      }
+      if (!/^T\d+$/.test(id)) {
+        reject(`Invalid task id '${id}' (expected T<n>)`);
+        continue;
+      }
+      if (knownIds.has(id)) {
+        reject(`Duplicate task id '${id}'`);
+        continue;
+      }
+
+      const role = String(raw.role ?? "").trim() as PactRole;
+      if (!ALLOWED_ROLES.includes(role)) {
+        reject(`Invalid role '${String(raw.role)}' for ${id}`);
+        continue;
+      }
+
+      const deps = Array.from(
+        new Set(raw.dependencies ?? raw.depends ?? raw.dependsOn ?? [])
+      );
+      const unknownDep = deps.find((depId) => !knownIds.has(depId));
+      if (unknownDep) {
+        reject(`Task ${id} depends on unknown task '${unknownDep}'`);
+        continue;
+      }
+
+      const files = raw.files ?? raw.filesInScope ?? [];
+      const outside = files.find((filePath) => isPathOutsideRepo(filePath));
+      if (outside) {
+        reject(`Task ${id} lists file outside the repository: '${outside}'`);
+        continue;
+      }
+
+      const accept = raw.acceptanceCommand ?? raw.accept ?? "";
+      const isHard = Boolean(raw.hard || raw.hardFlag || raw.hardRaw === "yes");
+      const modelTier: AllowedModelId = isHard
+        ? CLAUDE_OPUS_5_5_MODEL_ID
+        : CLAUDE_SONNET_5_5_MODEL_ID;
+      const modelTierName: ModelTier = isHard ? MODEL_TIER_OPUS : MODEL_TIER_SONNET;
+      const order = this._tasks.length;
+
+      const scheduled: ScheduledTask = {
+        id,
+        title: raw.title ?? id,
+        role,
+        state: "pending",
+        dependencies: deps,
+        dependents: [],
+        files: raw.files ?? raw.filesInScope ?? [],
+        filesInScope: raw.filesInScope ?? raw.files ?? [],
+        acceptanceCommand: accept,
+        accept: raw.accept ?? raw.acceptanceCommand ?? "",
+        hard: isHard,
+        hardRaw: isHard ? "yes" : "no",
+        rules: raw.rules ?? raw.ruleIds ?? [],
+        ruleIds: raw.ruleIds ?? raw.rules ?? [],
+        attempts: 0,
+        maxAttempts: this._maxAttempts,
+        order,
+        line: raw.line ?? order + 1,
+        modelTier,
+        modelTierName,
+        ...(raw.supersedes ? { supersedes: raw.supersedes } : {}),
+        raw,
+      };
+
+      this._tasks.push(scheduled);
+      this._taskMap.set(scheduled.id, scheduled);
+      knownIds.add(scheduled.id);
+      added.push(scheduled);
+    }
+
+    if (added.length > 0) {
+      if (this._approvedTaskIds) {
+        for (const t of added) {
+          this._approvedTaskIds.add(t.id);
+        }
+      }
+      for (const t of added) {
+        for (const depId of t.dependencies) {
+          const dep = this._taskMap.get(depId);
+          if (dep && !dep.dependents.includes(t.id)) {
+            dep.dependents.push(t.id);
+          }
+        }
+      }
+      this.evaluateAllDependencies();
+    }
+
+    return { added, rejected };
+  }
+
+  /**
+   * When a task merges, any failed task it supersedes moves to `skipped` with a
+   * "Superseded by <id>" reason. `failed` is terminal in the normal whitelist, so
+   * the supersede transition sets the state directly and emits a task.state event.
+   */
+  private applySupersede(mergedTaskId: string): void {
+    const merged = this._taskMap.get(mergedTaskId);
+    if (!merged || !merged.supersedes) {
+      return;
+    }
+    const reason = `Superseded by ${mergedTaskId}`;
+    const ids = String(merged.supersedes)
+      .split(/[\s,]+/)
+      .map((id) => id.trim())
+      .filter((id) => id.length > 0);
+    for (const id of ids) {
+      const target = this._taskMap.get(id);
+      if (!target || (target.state !== "failed" && target.state !== "blocked")) {
+        continue;
+      }
+      const previous = target.state;
+      target.previousState = previous;
+      target.state = "skipped";
+      target.rejectionReason = reason;
+      this.emitTaskStateEvent(target, "skipped", previous, {
+        actor: this._actor,
+        reason,
+      });
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -781,6 +932,10 @@ export class Scheduler {
         (error: unknown) => ({ ok: false as const, error })
       );
     }
+
+    // A merged re-plan task supersedes the failed task it names: move that task
+    // to `skipped` with a "Superseded by <id>" reason.
+    this.applySupersede(task.id);
 
     return Object.assign(Object.create(task), task, {
       ok: true,

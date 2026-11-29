@@ -80,6 +80,8 @@ export interface ScheduledTask {
   modelTierName: ModelTier;
   blockedBy?: string[];
   rejectionReason?: string;
+  /** Re-plan only: the failed task id this task supersedes (e.g. "T2"). */
+  supersedes?: string;
   raw?: PactTask;
 }
 
