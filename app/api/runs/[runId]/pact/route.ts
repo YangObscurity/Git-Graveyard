@@ -256,11 +256,18 @@ export async function GET(
     );
   }
 
+  const effectivePhase =
+    run?.phase === "plan"
+      ? pactState.isApproved
+        ? "legion"
+        : "pact_review"
+      : (run?.phase ?? null);
+
   return Response.json(
     {
       ok: true,
       runId,
-      phase: run?.phase ?? null,
+      phase: effectivePhase,
       pactVersion: pactState.latestVersion,
       tasks: pactState.currentTasks,
       markdown: pactState.currentMarkdown,
@@ -671,7 +678,9 @@ export async function POST(
         await orchApprove.approvePact(runId, {
           approvedTaskIds: approval.approvedTaskIds,
           caps: (run?.caps as Record<string, unknown>) ?? {},
+          budget: approval.budget as unknown as Record<string, unknown>,
           approvedBy: "user",
+          skipEventEmit: true,
         });
       } catch {
         // fire safely without breaking route response

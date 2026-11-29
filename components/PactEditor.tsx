@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useState, useEffect, useCallback, useMemo } from "react";
-import { fetchRunEvents, fetchRunSummary } from "@/lib/ui/api";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { eventStreamUrl, fetchRunEvents, fetchRunSummary } from "@/lib/ui/api";
 import { certificateFromRun } from "@/lib/ui/certificate";
 import { recallInviteCode, rememberInviteCode } from "@/lib/ui/invite-session";
 import { buildRunView } from "@/lib/ui/run-model";
@@ -193,6 +193,7 @@ export interface PactEditorProps {
     };
   };
   inviteCode?: string;
+  pollIntervalMs?: number;
   onApprove?: (approvalResult: unknown) => void;
   onNavigateToLegion?: (runId: string) => void;
 }
@@ -201,6 +202,7 @@ export function PactEditor({
   runId,
   initialData,
   inviteCode: inviteCodeProp = "",
+  pollIntervalMs = 2500,
   onApprove,
   onNavigateToLegion,
 }: PactEditorProps) {
@@ -321,11 +323,38 @@ export function PactEditor({
     ruleIds: "M1",
   });
 
+  const inFlightRef = useRef<boolean>(false);
+  const editorStateRef = useRef({
+    tasksCount: tasks.length,
+    status,
+    isRevising,
+    pactVersion,
+    editingTaskId,
+    showMarkdownEditor,
+    newTaskOpen,
+  });
+  editorStateRef.current = {
+    tasksCount: tasks.length,
+    status,
+    isRevising,
+    pactVersion,
+    editingTaskId,
+    showMarkdownEditor,
+    newTaskOpen,
+  };
+
   // Fetch Pact and Run state from existing routes
-  const fetchPactData = useCallback(async () => {
+  const fetchPactData = useCallback(async (opts?: { background?: boolean }) => {
+    const isBackground = opts?.background === true;
+    if (isBackground && inFlightRef.current) {
+      return;
+    }
+    inFlightRef.current = true;
     try {
-      setLoading(true);
-      setErrorMessage(null);
+      if (!isBackground) {
+        setLoading(true);
+        setErrorMessage(null);
+      }
 
       const pactRes = await fetch(
         `/api/runs/${encodeURIComponent(runId)}/pact`,
@@ -343,7 +372,15 @@ export function PactEditor({
               ? "This invite code does not open the Pact of this run. Enter the code the run was started with."
               : "This Pact is only shown to the holder of the invite code the run was started with. Enter that code."
           );
-        } else if (pactRes.status === 404) {
+          if (!isBackground) {
+            setLoading(false);
+          }
+          return;
+        }
+        if (isBackground) {
+          return;
+        }
+        if (pactRes.status === 404) {
           setErrorMessage(
             `No run with the ID ${runId} is recorded here. Check the link, or pick a run from History.`
           );
@@ -358,21 +395,41 @@ export function PactEditor({
       setAuthRequired(false);
 
       const pactData = await pactRes.json();
-      if (pactData.phase) setPhase(pactData.phase);
+      const hasTasks = Array.isArray(pactData.tasks) && pactData.tasks.length > 0;
+      const resolvedPhase =
+        hasTasks && pactData.phase === "plan"
+          ? pactData.isApproved
+            ? "legion"
+            : "pact_review"
+          : pactData.phase;
+      if (resolvedPhase) setPhase(resolvedPhase);
       // GET /api/runs/[runId]/pact omits `status` once a Pact has been drafted;
       // derive it from tasks/approval so refreshing from drafting opens the editor.
       if (pactData.status) {
         setStatus(pactData.status);
-      } else if (Array.isArray(pactData.tasks) && pactData.tasks.length > 0) {
+      } else if (hasTasks) {
         setStatus(pactData.isApproved ? "approved" : "ready");
       }
+
+      const snap = editorStateRef.current;
+      const shouldUpdateDraftBody =
+        !isBackground ||
+        snap.tasksCount === 0 ||
+        snap.status === "drafting" ||
+        snap.isRevising ||
+        (typeof pactData.pactVersion === "number" &&
+          pactData.pactVersion > snap.pactVersion &&
+          !snap.editingTaskId &&
+          !snap.showMarkdownEditor &&
+          !snap.newTaskOpen);
+
       if (typeof pactData.pactVersion === "number") {
         setPactVersion(pactData.pactVersion);
       }
-      if (Array.isArray(pactData.tasks)) {
+      if (shouldUpdateDraftBody && Array.isArray(pactData.tasks)) {
         setTasks(pactData.tasks);
       }
-      if (typeof pactData.markdown === "string") {
+      if (shouldUpdateDraftBody && typeof pactData.markdown === "string") {
         setMarkdown(pactData.markdown);
       }
       // The Kiro spec trio travels with the Pact when the run has it. A file
@@ -463,25 +520,104 @@ export function PactEditor({
                 : {}),
           }));
         }
-        if (!pactData.phase && summaryResult.summary.phase) {
+        if (!resolvedPhase && summaryResult.summary.phase) {
           setPhase(summaryResult.summary.phase);
         }
       }
 
-      setLoading(false);
+      if (!isBackground) {
+        setLoading(false);
+      }
     } catch (err: unknown) {
-      setErrorMessage(
-        err instanceof Error ? err.message : "Failed to connect to the server."
-      );
-      setLoading(false);
+      if (!isBackground) {
+        setErrorMessage(
+          err instanceof Error ? err.message : "Failed to connect to the server."
+        );
+        setLoading(false);
+      }
+    } finally {
+      inFlightRef.current = false;
     }
   }, [runId, inviteCode]);
 
   useEffect(() => {
     if (!initialData && codeReady) {
-      fetchPactData();
+      void fetchPactData();
     }
   }, [initialData, codeReady, fetchPactData]);
+
+  // Automatically follow the run while drafting, revising, or waiting on Pact
+  // review so the page transitions to the editor (or Legion link) without a
+  // manual refresh click.
+  const isPastPactReviewPhase =
+    phase === "legion" ||
+    phase === "final_check" ||
+    phase === "report" ||
+    phase === "done";
+  const isCurrentlyDrafting =
+    !isPastPactReviewPhase &&
+    tasks.length === 0 &&
+    (status === "drafting" || phase === "plan" || !status.includes("nothing"));
+  const shouldAutoFollow =
+    !initialData &&
+    codeReady &&
+    !authRequired &&
+    (isCurrentlyDrafting || isRevising || (!isPastPactReviewPhase && !isApproved));
+
+  useEffect(() => {
+    if (!shouldAutoFollow || !runId) {
+      return;
+    }
+
+    let cancelled = false;
+    let source: EventSource | null = null;
+    const triggerRefresh = () => {
+      if (!cancelled) {
+        void fetchPactData({ background: true });
+      }
+    };
+
+    if (typeof EventSource !== "undefined") {
+      try {
+        source = new EventSource(eventStreamUrl(runId, 0));
+        source.onmessage = (message) => {
+          if (cancelled) return;
+          try {
+            const ev = JSON.parse(message.data) as { kind?: unknown };
+            if (
+              ev.kind === "pact.drafted" ||
+              ev.kind === "pact.revised" ||
+              ev.kind === "pact.edited" ||
+              ev.kind === "pact.approved" ||
+              ev.kind === "run.phase" ||
+              ev.kind === "run.done"
+            ) {
+              triggerRefresh();
+            }
+          } catch {
+            // Ignore keepalive or malformed event payload.
+          }
+        };
+      } catch {
+        source = null;
+      }
+    }
+
+    const intervalMs =
+      typeof pollIntervalMs === "number" && Number.isFinite(pollIntervalMs) && pollIntervalMs > 0
+        ? pollIntervalMs
+        : 2500;
+    const timer = setInterval(triggerRefresh, intervalMs);
+    (timer as unknown as { unref?: () => void }).unref?.();
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      if (source) {
+        source.close();
+      }
+    };
+  }, [shouldAutoFollow, runId, pollIntervalMs, fetchPactData]);
 
   // Let the nav stepper follow the run.
   useEffect(() => {
@@ -1064,7 +1200,7 @@ export function PactEditor({
               <input
                 id="pact-unlock-code"
                 data-testid="pact-unlock-code-input"
-                type="text"
+                type="password"
                 autoComplete="off"
                 value={codeDraft}
                 onChange={(e) => setCodeDraft(e.target.value)}
@@ -1086,7 +1222,9 @@ export function PactEditor({
           <button
             type="button"
             data-testid="pact-btn-retry"
-            onClick={fetchPactData}
+            onClick={() => {
+              void fetchPactData();
+            }}
             className="crypt-btn-ghost px-4 py-2 rounded font-semibold"
           >
             Try again
@@ -1105,8 +1243,7 @@ export function PactEditor({
   }
 
   // Requirement 36.1: WHILE Planner is writing the Pact, show drafting sentence and channel
-  const isDrafting =
-    status === "drafting" || phase === "plan" || (tasks.length === 0 && !status.includes("nothing"));
+  const isDrafting = isCurrentlyDrafting;
 
   if (isDrafting) {
     return (
@@ -1135,7 +1272,9 @@ export function PactEditor({
           <button
             type="button"
             data-testid="pact-btn-refresh"
-            onClick={fetchPactData}
+            onClick={() => {
+              void fetchPactData();
+            }}
             className="crypt-btn-ghost px-3 py-1.5 rounded text-xs self-start sm:self-auto"
           >
             Check status
@@ -1149,7 +1288,14 @@ export function PactEditor({
   }
 
   // Requirement 36.2: Planner finds nothing to change -> show reason and Stop button
-  if (status === "nothing_to_change" || (tasks.length === 0 && phase !== "pact_review")) {
+  if (
+    status === "nothing_to_change" ||
+    (tasks.length === 0 &&
+      phase !== "pact_review" &&
+      phase !== "legion" &&
+      phase !== "final_check" &&
+      phase !== "report")
+  ) {
     return (
       <div
         data-testid="pact-nothing-screen"
@@ -1259,14 +1405,14 @@ export function PactEditor({
           className="crypt-panel p-4 border-l-2 border-l-[var(--state-risen)] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-parchment"
         >
           <p>
-            This Pact is approved and the Legion is carrying it out. It is shown
-            here as approved; changes are no longer accepted.
+            The Legion is carrying out this Pact; changes are no longer accepted.
           </p>
           <a
             href={routes.legion(runId)}
+            data-testid="pact-continue-to-legion"
             className="crypt-btn-primary px-4 py-2 rounded font-semibold shrink-0"
           >
-            Open the Legion
+            The Pact was approved. Continue to Legion
           </a>
         </div>
       )}
@@ -1410,7 +1556,7 @@ export function PactEditor({
               <input
                 id="pact-unlock-code-inline"
                 data-testid="pact-unlock-code-input"
-                type="text"
+                type="password"
                 autoComplete="off"
                 value={codeDraft}
                 onChange={(e) => setCodeDraft(e.target.value)}
@@ -1502,7 +1648,9 @@ export function PactEditor({
           <span>The Planner is revising the Pact. Edits are currently locked.</span>
           <button
             type="button"
-            onClick={fetchPactData}
+            onClick={() => {
+              void fetchPactData();
+            }}
             className="crypt-btn-ghost px-2.5 py-1 rounded text-xs"
           >
             Check for update
@@ -2185,6 +2333,9 @@ export function PactEditor({
             <p className="text-ash text-xs">
               Approving starts the Legion phase and raises Skeletons according to
               the approved plan.
+            </p>
+            <p data-testid="pact-replan-auto-note" className="text-ash text-xs">
+              Re-plan tasks are approved automatically within the run&apos;s caps.
             </p>
           </div>
 

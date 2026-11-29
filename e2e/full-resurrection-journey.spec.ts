@@ -90,7 +90,17 @@ test.describe("Full Resurrection User Journey (Gate -> Tomb -> Pact -> Legion ->
     await expect(page.getByTestId("health-badge-text")).toHaveText("Live runs: open");
 
     await page.getByTestId("repo-url-input").fill("https://github.com/octocat/hello-legacy");
-    await page.getByTestId("invite-code-input").fill(inviteCode);
+    const inviteInput = page.getByTestId("invite-code-input");
+    await expect(inviteInput).toHaveAttribute("type", "password");
+    await expect(inviteInput).toHaveAttribute("autocomplete", "off");
+    const inviteToggle = page.getByTestId("invite-code-toggle");
+    await expect(inviteToggle).toHaveText("Show");
+    await inviteToggle.click();
+    await expect(inviteInput).toHaveAttribute("type", "text");
+    await expect(inviteToggle).toHaveText("Hide");
+    await inviteToggle.click();
+    await expect(inviteInput).toHaveAttribute("type", "password");
+    await inviteInput.fill(inviteCode);
     await page.getByTestId("submit-start-run").click();
 
     await expect(page).toHaveURL(/\/tomb\/octocat\/hello-legacy\?run=run-/);
@@ -111,11 +121,14 @@ test.describe("Full Resurrection User Journey (Gate -> Tomb -> Pact -> Legion ->
     await expect(askPactBtn).toBeEnabled();
 
     await stepSimRun(page.request, runId, "plan");
-    await stepSimRun(page.request, runId, "pact");
 
-    // 3. Pact review (/runs/<id>/pact)
+    // 3. Pact review (/runs/<id>/pact) — arrive while Planner is drafting and
+    // verify the page transitions to the editor automatically when pact.drafted arrives.
     await askPactBtn.click();
     await expect(page).toHaveURL(new RegExp(`/runs/${runId}/pact$`));
+    await expect(page.getByTestId("pact-drafting-screen")).toBeVisible();
+
+    await stepSimRun(page.request, runId, "pact");
     await expect(page.getByTestId("pact-editor")).toBeVisible();
 
     // Non-removable verification locks must be enforced & visible

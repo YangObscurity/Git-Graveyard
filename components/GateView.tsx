@@ -108,6 +108,7 @@ export function GateView() {
 
   const [repoUrl, setRepoUrl] = useState("");
   const [inviteCode, setInviteCode] = useState("");
+  const [showInviteCode, setShowInviteCode] = useState(false);
   const [commitSha, setCommitSha] = useState("");
   const repoInputRef = React.useRef<HTMLInputElement | null>(null);
   const diagnoseBtnRef = React.useRef<HTMLButtonElement | null>(null);
@@ -476,17 +477,31 @@ export function GateView() {
                   >
                     Invite Code (required for live runs)
                   </label>
-                  <input
-                    id="invite-code-input"
-                    data-testid="invite-code-input"
-                    type="text"
-                    value={inviteCode}
-                    onChange={(e) => setInviteCode(e.target.value)}
-                    aria-invalid={isInviteError || undefined}
-                    aria-describedby={formError ? "gate-form-error" : undefined}
-                    placeholder="Enter invite code"
-                    className="crypt-input"
-                  />
+                  <div className="flex items-stretch gap-2">
+                    <input
+                      id="invite-code-input"
+                      data-testid="invite-code-input"
+                      type={showInviteCode ? "text" : "password"}
+                      autoComplete="off"
+                      value={inviteCode}
+                      onChange={(e) => setInviteCode(e.target.value)}
+                      aria-invalid={isInviteError || undefined}
+                      aria-describedby={formError ? "gate-form-error" : undefined}
+                      placeholder="Enter invite code"
+                      className="crypt-input flex-1"
+                    />
+                    <button
+                      type="button"
+                      data-testid="invite-code-toggle"
+                      aria-pressed={showInviteCode}
+                      aria-controls="invite-code-input"
+                      aria-label={showInviteCode ? "Hide invite code" : "Show invite code"}
+                      onClick={() => setShowInviteCode((prev) => !prev)}
+                      className="crypt-btn-ghost px-3 rounded text-xs font-semibold shrink-0"
+                    >
+                      {showInviteCode ? "Hide" : "Show"}
+                    </button>
+                  </div>
                 </div>
                 <div className="crypt-field">
                   <label
