@@ -87,6 +87,8 @@ export interface RunSkeleton {
     args?: unknown;
   } | null;
   toolCallsCount: number;
+  /** True once a `skeleton.tool_call` event was recorded for this Skeleton. */
+  toolCallsRecorded?: boolean;
   logs: string[];
   elapsedSeconds: number;
   credits: number | null;
@@ -160,6 +162,8 @@ export interface RunChannelEntry {
   answered?: boolean;
   askId?: string;
   approvalId?: string;
+  /** Task a verdict or approval refers to, when the event recorded one. */
+  taskId?: string;
 }
 
 export interface RunArtifact {
@@ -198,6 +202,8 @@ export interface RunView {
   asks: RunAsk[];
   channel: RunChannelEntry[];
   toolCalls: number;
+  /** True once any `skeleton.tool_call` was recorded; false shows no fake zero. */
+  toolCallsRecorded: boolean;
   latestToolCall: { tool: string; skeletonId?: string; args?: unknown } | null;
   recovering: boolean;
   error: string | null;
@@ -247,6 +253,7 @@ export function createRunView(): RunView {
     asks: [],
     channel: [],
     toolCalls: 0,
+    toolCallsRecorded: false,
     latestToolCall: null,
     recovering: false,
     error: null,
@@ -655,6 +662,22 @@ function applyOne(draft: Draft, event: RunEvent) {
       } else if (data.budget && typeof data.budget === "object") {
         draft.caps = data.budget as Record<string, unknown>;
       }
+      // The Pact approval is a recorded approval: list it in the channel so a
+      // finished run does not claim nothing was ever approved.
+      const approvedTaskIds = strList(data.approvedTaskIds);
+      draft.channel.push({
+        id: `chan-${event.seq}`,
+        seq: event.seq,
+        ts: ts ?? 0,
+        kind,
+        type: "decision",
+        title: "Pact Approved",
+        text:
+          approvedTaskIds && approvedTaskIds.length > 0
+            ? `Pact approved: ${approvedTaskIds.join(", ")}`
+            : "Pact approved",
+        actor: event.actor ?? "Owner",
+      });
       break;
     }
 
@@ -676,9 +699,44 @@ function applyOne(draft: Draft, event: RunEvent) {
     case "task.merged": {
       const taskId = str(event.taskId) ?? str(data.taskId);
       if (!taskId) break;
+      // A merged task was approved by the Warden: the merge only happens after
+      // an approve verdict. Never leave the badge "pending" on a merged task.
       upsertTask(draft, taskId, {
         state: "merged",
         ...(num(event.attempt) !== undefined ? { attempt: num(event.attempt) } : {}),
+        verdict: "approve",
+      });
+      break;
+    }
+
+    case "verdict": {
+      const taskId = str(event.taskId) ?? str(data.taskId) ?? str(data.target);
+      const verdict = str(data.verdict);
+      if (taskId) {
+        upsertTask(draft, taskId, verdict ? { verdict } : {});
+      }
+      // The verdict names the task, not the Skeleton; record the candidate hash
+      // and the verdict on the Skeleton that carries the task so its card can
+      // show the recorded candidateSha256 instead of "pending".
+      const candidate = str(data.candidateSha256);
+      const owner = draft.skeletons.find((s) => taskId && s.taskIds.includes(taskId));
+      if (owner) {
+        if (candidate) owner.candidateSha256 = candidate;
+        if (verdict) owner.verdict = verdict;
+      }
+      draft.channel.push({
+        id: `chan-${event.seq}`,
+        seq: event.seq,
+        ts: ts ?? 0,
+        kind,
+        type: "decision",
+        title: verdict === "reject" ? "Warden Rejected" : "Warden Approved",
+        text: taskId
+          ? `${taskId}: ${verdict ?? "verdict recorded"}`
+          : verdict ?? "Verdict recorded",
+        actor: event.actor ?? "Warden",
+        skeletonId: owner?.skeletonId,
+        ...(taskId ? { taskId } : {}),
       });
       break;
     }
@@ -982,9 +1040,11 @@ function applyOne(draft: Draft, event: RunEvent) {
         args: data.arguments,
       };
       skeleton.toolCallsCount += 1;
+      skeleton.toolCallsRecorded = true;
       skeleton.state = "running";
       skeleton.endedAt = null;
       draft.toolCalls += 1;
+      draft.toolCallsRecorded = true;
       draft.latestToolCall = { tool, skeletonId, args: data.arguments };
     } else if (kind === "skeleton.tool_result") {
       skeleton.currentToolCall = null;

@@ -808,14 +808,16 @@ export function ChannelGraph({
             const stroke = isHighlighted
               ? "#ffb347"
               : node.retired
-              ? "#6b7280"
+              ? "#4b5563"
               : node.id === "necromancer"
               ? "#9046ff"
               : node.id === "owner"
               ? "#f59e0b"
               : "rgba(241, 236, 226, 0.35)";
 
-            const textFill = node.retired ? "#9a948a" : "#f1ece2";
+            // A retired node is finished, not deleted: keep the label readable
+            // (no line-through) and only dim the outline.
+            const textFill = node.retired ? "#b8b2a8" : "#f1ece2";
 
             return (
               <g
@@ -830,7 +832,7 @@ export function ChannelGraph({
                 data-retired={node.retired ? "true" : "false"}
                 data-interacted={node.interacted ? "true" : "false"}
                 data-highlighted={isHighlighted ? "true" : "false"}
-                opacity={node.retired ? 0.6 : 1}
+                opacity={1}
                 tabIndex={0}
                 role="button"
                 aria-label={`${fullLabel}${node.retired ? " (retired)" : ""}${!node.interacted ? " (no edges yet)" : ""}`}
@@ -889,7 +891,6 @@ export function ChannelGraph({
                   fontWeight={700}
                   fontFamily="var(--font-mono-stack)"
                   fill={textFill}
-                  textDecoration={node.retired ? "line-through" : undefined}
                 >
                   {displayLabel}
                 </text>

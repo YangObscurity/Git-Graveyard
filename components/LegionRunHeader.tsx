@@ -435,8 +435,9 @@ function LegionRunHeaderView({
         </div>
       </div>
 
-      {/* Clocks & Budget Burn Meters — only recorded values render; when
-          nothing was recorded the meters collapse to one quiet line. */}
+      {/* Clocks & Budget Burn Meters — a meter renders only when the run
+          recorded a value for it; otherwise it is omitted (never an empty box)
+          and the one quiet usage line below explains what was not tracked. */}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3 text-xs">
         <div className="crypt-well rounded-xl p-3">
           <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider block">
@@ -447,21 +448,19 @@ function LegionRunHeaderView({
           </span>
         </div>
 
-        <div
-          className="crypt-well rounded-xl p-3 space-y-2"
-          data-testid="legion-budget-meter"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider">
-              Budget Meter
-            </span>
-            {overallBudgetPercent !== null ? (
+        {overallBudgetPercent !== null ? (
+          <div
+            className="crypt-well rounded-xl p-3 space-y-2"
+            data-testid="legion-budget-meter"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider">
+                Budget Meter
+              </span>
               <span className="font-mono text-[var(--fg-bone)] tabular-nums font-medium">
                 {Math.round(overallBudgetPercent)}%
               </span>
-            ) : null}
-          </div>
-          {overallBudgetPercent !== null ? (
+            </div>
             <div className="h-1.5 w-full rounded-full bg-[var(--bg-abyss)] overflow-hidden border border-[var(--border-hairline)]">
               <div
                 className={`h-full rounded-full transition-all duration-300 ${getBurnBarColor(
@@ -470,77 +469,81 @@ function LegionRunHeaderView({
                 style={{ width: `${Math.round(overallBudgetPercent)}%` }}
               />
             </div>
-          ) : null}
-        </div>
+          </div>
+        ) : null}
 
-        <div className="crypt-well rounded-xl p-3 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider">
-              Tool Calls Meter
-            </span>
-            {toolCallsCap ? (
-              <span className="font-mono text-[var(--fg-bone)] tabular-nums font-medium">
-                {toolCallsUsed} / {toolCallsCap}
+        {toolCallsCap || toolCallsPercent !== null ? (
+          <div className="crypt-well rounded-xl p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider">
+                Tool Calls Meter
               </span>
+              {toolCallsCap ? (
+                <span className="font-mono text-[var(--fg-bone)] tabular-nums font-medium">
+                  {toolCallsUsed} / {toolCallsCap}
+                </span>
+              ) : null}
+            </div>
+            {toolCallsPercent !== null ? (
+              <div className="h-1.5 w-full rounded-full bg-[var(--bg-abyss)] overflow-hidden border border-[var(--border-hairline)]">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${getBurnBarColor(
+                    toolCallsPercent / 100
+                  )}`}
+                  style={{ width: `${Math.round(toolCallsPercent)}%` }}
+                />
+              </div>
             ) : null}
           </div>
-          {toolCallsPercent !== null ? (
-            <div className="h-1.5 w-full rounded-full bg-[var(--bg-abyss)] overflow-hidden border border-[var(--border-hairline)]">
-              <div
-                className={`h-full rounded-full transition-all duration-300 ${getBurnBarColor(
-                  toolCallsPercent / 100
-                )}`}
-                style={{ width: `${Math.round(toolCallsPercent)}%` }}
-              />
-            </div>
-          ) : null}
-        </div>
+        ) : null}
 
-        <div className="crypt-well rounded-xl p-3 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider">
-              Wall Clock Meter
-            </span>
-            {wallClockCapMinutes ? (
-              <span className="font-mono text-[var(--fg-bone)] tabular-nums font-medium">
-                {wallClockMinutes}m / {wallClockCapMinutes}m
+        {wallClockCapMinutes || wallClockPercent !== null ? (
+          <div className="crypt-well rounded-xl p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider">
+                Wall Clock Meter
               </span>
+              {wallClockCapMinutes ? (
+                <span className="font-mono text-[var(--fg-bone)] tabular-nums font-medium">
+                  {wallClockMinutes}m / {wallClockCapMinutes}m
+                </span>
+              ) : null}
+            </div>
+            {wallClockPercent !== null ? (
+              <div className="h-1.5 w-full rounded-full bg-[var(--bg-abyss)] overflow-hidden border border-[var(--border-hairline)]">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${getBurnBarColor(
+                    wallClockPercent / 100
+                  )}`}
+                  style={{ width: `${Math.round(wallClockPercent)}%` }}
+                />
+              </div>
             ) : null}
           </div>
-          {wallClockPercent !== null ? (
-            <div className="h-1.5 w-full rounded-full bg-[var(--bg-abyss)] overflow-hidden border border-[var(--border-hairline)]">
-              <div
-                className={`h-full rounded-full transition-all duration-300 ${getBurnBarColor(
-                  wallClockPercent / 100
-                )}`}
-                style={{ width: `${Math.round(wallClockPercent)}%` }}
-              />
-            </div>
-          ) : null}
-        </div>
+        ) : null}
 
-        <div className="crypt-well rounded-xl p-3 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider">
-              Credits Meter
-            </span>
-            {creditsUsed !== null && creditsUsed !== undefined ? (
+        {creditsUsed !== null && creditsUsed !== undefined ? (
+          <div className="crypt-well rounded-xl p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider">
+                Credits Meter
+              </span>
               <span className="font-mono text-[var(--fg-bone)] tabular-nums font-medium">
                 {creditsText}
               </span>
+            </div>
+            {creditsPercent !== null ? (
+              <div className="h-1.5 w-full rounded-full bg-[var(--bg-abyss)] overflow-hidden border border-[var(--border-hairline)]">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${getBurnBarColor(
+                    creditsPercent / 100
+                  )}`}
+                  style={{ width: `${Math.round(creditsPercent)}%` }}
+                />
+              </div>
             ) : null}
           </div>
-          {creditsPercent !== null ? (
-            <div className="h-1.5 w-full rounded-full bg-[var(--bg-abyss)] overflow-hidden border border-[var(--border-hairline)]">
-              <div
-                className={`h-full rounded-full transition-all duration-300 ${getBurnBarColor(
-                  creditsPercent / 100
-                )}`}
-                style={{ width: `${Math.round(creditsPercent)}%` }}
-              />
-            </div>
-          ) : null}
-        </div>
+        ) : null}
       </div>
 
       {hasUnreportedValue && (

@@ -21,16 +21,21 @@ export interface ChannelEntry {
   refs?: string[];
   options?: string[];
   answered?: boolean;
+  /** Task a verdict or approval refers to, when the event recorded one. */
+  taskId?: string;
 }
 
 export interface LegionNecromancerChannelProps {
   entries: ChannelEntry[];
   initialFilter?: ChannelFilter;
+  /** The run has concluded: empty states must not say "yet". */
+  runDone?: boolean;
 }
 
 export function LegionNecromancerChannel({
   entries,
   initialFilter = "all",
+  runDone = false,
 }: LegionNecromancerChannelProps) {
   const [activeFilter, setActiveFilter] = useState<ChannelFilter>(initialFilter);
 
@@ -92,18 +97,31 @@ export function LegionNecromancerChannel({
         {filteredEntries.length === 0 ? (
           <div className="crypt-well rounded-xl text-xs text-[var(--fg-ash)] p-6 text-center">
             {activeFilter === "decisions"
-              ? "No decisions recorded yet."
+              ? runDone
+                ? "No decisions were recorded in this run."
+                : "No decisions recorded yet."
               : activeFilter === "asks"
-              ? "No asks recorded yet."
+              ? runDone
+                ? "No asks were needed in this run."
+                : "No asks recorded yet."
               : activeFilter === "approvals"
-              ? "No approvals recorded yet."
+              ? runDone
+                ? "No approvals were needed in this run."
+                : "No approvals recorded yet."
               : activeFilter === "messages"
-              ? "No messages recorded yet."
+              ? runDone
+                ? "No messages were recorded in this run."
+                : "No messages recorded yet."
+              : runDone
+              ? "No asks or approvals were needed in this run."
               : "No channel entries recorded yet."}
           </div>
         ) : (
           filteredEntries.map((entry) => {
-            const isDecision = entry.type === "decision";
+            // Only a Necromancer decision cites evidence; a Warden verdict or a
+            // Pact approval is not an evidence-backed decision.
+            const isDecision =
+              entry.type === "decision" && entry.kind === "necromancer.decision";
             const hasRefs = entry.refs && entry.refs.length > 0;
 
             const tone: "violet" | "amber" | "emerald" | "neutral" =

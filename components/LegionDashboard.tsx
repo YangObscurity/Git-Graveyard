@@ -834,7 +834,7 @@ export function LegionDashboard({
             </section>
 
             {/* Necromancer Channel */}
-            <LegionNecromancerChannel entries={view.channel} />
+            <LegionNecromancerChannel entries={view.channel} runDone={isDone} />
           </div>
         </div>
       )}
