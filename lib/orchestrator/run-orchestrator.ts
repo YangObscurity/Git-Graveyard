@@ -45,6 +45,7 @@ import {
 import { parsePact, type PactTask } from "../pact/pact-parser";
 import { renderPact } from "../pact/pact-renderer";
 import { isNonRemovableTask } from "../pact/pact-review";
+import { DEFAULT_PACT_IDLE_LIMIT_MS } from "../pact/pact-service";
 import { Scheduler } from "../scheduler/scheduler";
 import type { ScheduledTask } from "../scheduler/types";
 import {
@@ -121,6 +122,7 @@ export interface PactApprovalInput {
   approvedBy?: string;
   notes?: string;
   pactVersion?: number;
+  skipEventEmit?: boolean;
 }
 
 /**
@@ -328,10 +330,22 @@ export interface RunOrchestratorOptions {
   boxImage?: string;
   /**
    * Bounded re-plan budget per run: how many times the Necromancer may re-plan
-   * after a task fails at maxAttempts. Default 1, clamped to 0..3; 0 disables
-   * re-plan. Kill/stop/budget stops never re-plan.
+   * after a task fails at maxAttempts. Default 1 on direct construction
+   * (`getRunOrchestrator` defaults to `GG_MAX_REPLANS` / 2), clamped to 0..3;
+   * 0 disables re-plan. Kill/stop/budget stops never re-plan.
    */
   maxReplans?: number;
+  /**
+   * When true, re-plan additions during Legion are approved automatically within
+   * the run's caps even when initial Pact approval requires human confirmation
+   * (`autoApprovePact: false`).
+   */
+  autoApproveReplans?: boolean;
+  /**
+   * Maximum idle time in `pact_review` before an unattended run is ended cleanly.
+   * Defaults to Required_Settings `pactIdleLimitMs` when configured, else 30 min.
+   */
+  pactIdleLimitMs?: number;
   [key: string]: unknown;
 }
 
@@ -473,6 +487,7 @@ export class RunOrchestrator extends EventEmitter {
   private readonly activeRuns: Map<string, RunExecutionHandle> = new Map();
   private readonly runDeferreds: Map<string, Deferred<PactApprovalInput>> =
     new Map();
+  private readonly pactWaitWakers: Map<string, () => void> = new Map();
   private readonly runStartTimes: Map<string, number> = new Map();
   /**
    * Remaining re-plan budget per run. Initialized from `maxReplans` when the run
@@ -972,6 +987,7 @@ export class RunOrchestrator extends EventEmitter {
     // Fatal handler for gateway quarantine
     const fatalHandler = async (payload: FatalEventPayload) => {
       fatalQuarantined = true;
+      this.pactWaitWakers.get(runId)?.();
 
       if (handle.dispatcher && !handle.dispatcher.stopped) {
         try {
@@ -1007,10 +1023,15 @@ export class RunOrchestrator extends EventEmitter {
       handle,
       approvalDeferred,
       () => fatalQuarantined,
-      () => stopRequestedReason,
-      () => killedReason
+      () =>
+        stopRequestedReason ??
+        (handle as { stopRequestedReason?: string }).stopRequestedReason,
+      () =>
+        killedReason ??
+        (handle as { killedReason?: string }).killedReason
     ).finally(() => {
       this.host.unregisterFatalHandler(runId);
+      this.pactWaitWakers.delete(runId);
       this.runDeferreds.delete(runId);
       this.activeRuns.delete(runId);
       void this.processQueue();
@@ -1461,12 +1482,174 @@ export class RunOrchestrator extends EventEmitter {
       if (this.options.autoApprovePact === false) {
         // Await approval. The run wall clock must exclude the Pact review / approval wait
         // (Requirement 30.12), so pause the budget governor's clock across the wait.
+        const idleLimitMs = this.resolvePactIdleLimitMs();
+        const waitStartedAt = Date.now();
         budgetGovernor.pauseClockForPact();
+        let waitOutcome:
+          | { kind: "approved"; value: PactApprovalInput }
+          | { kind: "wake" }
+          | { kind: "idle_timeout" };
+        let idleTimer: ReturnType<typeof setTimeout> | null = null;
         try {
-          approvalInput = await approvalDeferred.promise;
+          waitOutcome = await new Promise<typeof waitOutcome>((resolve) => {
+            let settled = false;
+            const settle = (outcome: typeof waitOutcome) => {
+              if (settled) return;
+              settled = true;
+              if (idleTimer !== null) {
+                clearTimeout(idleTimer);
+                idleTimer = null;
+              }
+              this.pactWaitWakers.delete(runId);
+              resolve(outcome);
+            };
+
+            const scheduleIdleCheck = (delayMs: number) => {
+              if (settled) return;
+              if (idleTimer !== null) {
+                clearTimeout(idleTimer);
+              }
+              idleTimer = setTimeout(() => {
+                if (settled) return;
+                const now = Date.now();
+                let lastActivityTs = waitStartedAt;
+                try {
+                  const pactEvents = this.host.eventStore?.getEvents?.(runId, {
+                    kinds: [
+                      "pact.drafted",
+                      "pact.edited",
+                      "pact.revision",
+                      "pact.revised",
+                    ],
+                  });
+                  if (Array.isArray(pactEvents)) {
+                    for (const ev of pactEvents) {
+                      if (typeof ev.ts === "number" && ev.ts > lastActivityTs) {
+                        lastActivityTs = ev.ts;
+                      }
+                    }
+                  }
+                } catch {
+                  // Ignore event lookup failures; fall back to waitStartedAt.
+                }
+                const elapsed = Math.max(0, now - lastActivityTs);
+                if (elapsed >= idleLimitMs) {
+                  settle({ kind: "idle_timeout" });
+                } else {
+                  scheduleIdleCheck(Math.max(10, idleLimitMs - elapsed));
+                }
+              }, Math.max(10, delayMs));
+              (idleTimer as unknown as { unref?: () => void }).unref?.();
+            };
+
+            this.pactWaitWakers.set(runId, () => settle({ kind: "wake" }));
+
+            if (isFatal() || getKillReason() || getStopReason()) {
+              settle({ kind: "wake" });
+              return;
+            }
+
+            approvalDeferred.promise.then(
+              (value) => settle({ kind: "approved", value }),
+              () => settle({ kind: "wake" })
+            );
+
+            scheduleIdleCheck(idleLimitMs);
+          });
         } finally {
+          if (idleTimer !== null) {
+            clearTimeout(idleTimer);
+            idleTimer = null;
+          }
+          this.pactWaitWakers.delete(runId);
           budgetGovernor.resumeClockFromPact();
         }
+
+        if (isFatal()) {
+          return await this.finalizeAborted(
+            runId,
+            lm,
+            "error",
+            "Fatal quarantine",
+            handle
+          );
+        }
+        const killDuringPact = getKillReason();
+        if (killDuringPact) {
+          return await this.finalizeAborted(
+            runId,
+            lm,
+            "killed",
+            killDuringPact,
+            handle
+          );
+        }
+        const stopDuringPact = getStopReason();
+        if (stopDuringPact) {
+          let alreadyDone = false;
+          try {
+            const doneEvents = this.host.eventStore?.getEvents?.(runId, {
+              kinds: ["run.done"],
+              limit: 1,
+            });
+            alreadyDone = Array.isArray(doneEvents) && doneEvents.length > 0;
+          } catch {
+            alreadyDone = false;
+          }
+          if (alreadyDone) {
+            await this.teardownProxyContainer(runId);
+            try {
+              await teardownBoxes(this.host.backend, runId);
+            } catch {}
+            const endedAt = Date.now();
+            this.host.runStore.updateRun(runId, {
+              phase: "done",
+              outcome: "cancelled",
+              endedAt,
+            });
+            const stoppedResult = {
+              runId,
+              phase: "done",
+              outcome: "cancelled",
+              endedAt,
+              artifactsStored: true,
+            } as unknown as FinalizeRunResult;
+            handle.finalizeResult = stoppedResult;
+            return stoppedResult;
+          }
+          return await this.executeEarlyExit(
+            runId,
+            handle,
+            "cancelled",
+            stopDuringPact,
+            gitDir,
+            runDir,
+            baseSha
+          );
+        }
+        if (waitOutcome.kind === "idle_timeout") {
+          return await this.executeEarlyExit(
+            runId,
+            handle,
+            "cancelled",
+            "Pact review idle limit exceeded",
+            gitDir,
+            runDir,
+            baseSha
+          );
+        }
+        if (waitOutcome.kind !== "approved") {
+          return await this.executeEarlyExit(
+            runId,
+            handle,
+            "cancelled",
+            "Run stopped during Pact review",
+            gitDir,
+            runDir,
+            baseSha
+          );
+        }
+        approvalInput = waitOutcome.value;
       } else {
         // Auto approve or use already-received approval
         approvalInput = {
@@ -1521,7 +1704,10 @@ export class RunOrchestrator extends EventEmitter {
         pactApproved: true,
         pactVersion: pactDraft.version,
         runParallelCap:
-          typeof approvalInput.caps?.runParallelCap === "number"
+          typeof approvalInput.budget?.maxParallel === "number" &&
+          approvalInput.budget.maxParallel > 0
+            ? (approvalInput.budget.maxParallel as number)
+            : typeof approvalInput.caps?.runParallelCap === "number"
             ? (approvalInput.caps.runParallelCap as number)
             : typeof approvalInput.caps?.maxParallelTasks === "number"
             ? (approvalInput.caps.maxParallelTasks as number)
@@ -2310,6 +2496,34 @@ export class RunOrchestrator extends EventEmitter {
   }
 
   /**
+   * Resolves the Pact review idle limit (Requirement 13.6, 30.2).
+   * Checks explicit orchestrator options, then any already-instantiated
+   * SettingsStore (`pactIdleLimitMs`), falling back to DEFAULT_PACT_IDLE_LIMIT_MS.
+   */
+  private resolvePactIdleLimitMs(): number {
+    const explicit = this.options.pactIdleLimitMs;
+    if (typeof explicit === "number" && Number.isFinite(explicit) && explicit > 0) {
+      return Math.floor(explicit);
+    }
+    const g = globalThis as unknown as {
+      __settingsStore?: { getSetting?: (key: string) => unknown };
+      __sharedSettingsStore?: { getSetting?: (key: string) => unknown };
+    };
+    const store = g.__settingsStore ?? g.__sharedSettingsStore;
+    if (store && typeof store.getSetting === "function") {
+      try {
+        const val = store.getSetting("pactIdleLimitMs");
+        if (typeof val === "number" && Number.isFinite(val) && val > 0) {
+          return Math.floor(val);
+        }
+      } catch {
+        // Fall through to default if settings store cannot be read.
+      }
+    }
+    return DEFAULT_PACT_IDLE_LIMIT_MS;
+  }
+
+  /**
    * Bounded re-plan: called by the dispatcher before the run drains. When a task
    * failed at maxAttempts and the re-plan budget is not used up, the Necromancer
    * adds tasks from the real failure evidence instead of letting the run go
@@ -2977,7 +3191,10 @@ export class RunOrchestrator extends EventEmitter {
     const addedIds = added.map((t) => t.id);
     const newVersion = (handle.pactDraft?.version ?? 1) + 1;
 
-    if (this.options.autoApprovePact === false) {
+    if (
+      this.options.autoApprovePact === false &&
+      this.options.autoApproveReplans !== true
+    ) {
       this.raisePlanChangeAsk(runId, added);
       return false;
     }
@@ -4171,6 +4388,7 @@ srv.listen(8080, "0.0.0.0");
     const handle = this.activeRuns.get(runId);
     if (handle) {
       (handle as any).stopRequestedReason = reason;
+      this.pactWaitWakers.get(runId)?.();
       if (handle.dispatcher) {
         await handle.dispatcher.stop(reason);
       }
@@ -4191,6 +4409,7 @@ srv.listen(8080, "0.0.0.0");
     if (handle) {
       (handle as any).stopRequestedReason = reason;
       (handle as any).gracefulStop = true;
+      this.pactWaitWakers.get(runId)?.();
     }
     try {
       (this.host.gateway as any)?.markRunGracefulStop?.(runId);
@@ -4207,6 +4426,7 @@ srv.listen(8080, "0.0.0.0");
     if (handle) {
       (handle as any).killedReason = reason;
       handle.lifecycleManager.setOutcome("killed");
+      this.pactWaitWakers.get(runId)?.();
       if (handle.dispatcher) {
         await handle.dispatcher.stop(reason);
       }
@@ -4231,19 +4451,21 @@ srv.listen(8080, "0.0.0.0");
       } catch {}
     }
 
-    this.emitEvent({
-      runId,
-      kind: "pact.approved",
-      actor: approvalInput.approvedBy ?? "user",
-      data: {
-        pactVersion: handle?.pactDraft?.version ?? 1,
-        approvedTaskIds:
-          approvalInput.approvedTaskIds ??
-          handle?.pactDraft?.tasks.map((t) => t.id) ??
-          [],
-        caps: approvalInput.caps ?? {},
-      },
-    });
+    if (!approvalInput.skipEventEmit) {
+      this.emitEvent({
+        runId,
+        kind: "pact.approved",
+        actor: approvalInput.approvedBy ?? "user",
+        data: {
+          pactVersion: handle?.pactDraft?.version ?? 1,
+          approvedTaskIds:
+            approvalInput.approvedTaskIds ??
+            handle?.pactDraft?.tasks.map((t) => t.id) ??
+            [],
+          caps: approvalInput.caps ?? {},
+        },
+      });
+    }
 
     if (deferred) {
       deferred.resolve(approvalInput);
@@ -4385,6 +4607,7 @@ srv.listen(8080, "0.0.0.0");
           previousPact: currentDraft ? currentDraft.markdown : "",
           previousVersion: currentDraft ? currentDraft.version : 1,
           feedback,
+          eventKind: "pact.drafted",
           supervisor: supervisor as any,
           emitEvent: (evt) => {
             this.emitEvent(evt);
@@ -4568,6 +4791,13 @@ srv.listen(8080, "0.0.0.0");
     this.isStoppedState = true;
     this.drainQueue();
 
+    for (const wake of this.pactWaitWakers.values()) {
+      try {
+        wake();
+      } catch {}
+    }
+    this.pactWaitWakers.clear();
+
     const handles = Array.from(this.activeRuns.values());
     for (const h of handles) {
       try {
@@ -4591,13 +4821,41 @@ srv.listen(8080, "0.0.0.0");
 // Singleton & Factory Exports
 // -----------------------------------------------------------------------------
 
+export const DEFAULT_WEB_MAX_REPLANS = 2;
+
+/**
+ * Resolves the web-run re-plan budget from `GG_MAX_REPLANS` (integer, clamped
+ * 0..3; defaults to 2 when unset, blank, or non-numeric).
+ */
+export function resolveWebMaxReplans(
+  raw: string | undefined = process.env.GG_MAX_REPLANS
+): number {
+  if (raw === undefined || raw === null) {
+    return DEFAULT_WEB_MAX_REPLANS;
+  }
+  const trimmed = String(raw).trim();
+  if (trimmed.length === 0) {
+    return DEFAULT_WEB_MAX_REPLANS;
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed)) {
+    return DEFAULT_WEB_MAX_REPLANS;
+  }
+  return Math.max(0, Math.min(3, Math.trunc(parsed)));
+}
+
 let defaultRunOrchestratorInstance: RunOrchestrator | null = null;
 
 export function getRunOrchestrator(
   options?: RunOrchestratorOptions
 ): RunOrchestrator {
   if (!defaultRunOrchestratorInstance) {
-    defaultRunOrchestratorInstance = new RunOrchestrator(options);
+    defaultRunOrchestratorInstance = new RunOrchestrator({
+      autoApprovePact: false,
+      autoApproveReplans: true,
+      maxReplans: resolveWebMaxReplans(),
+      ...options,
+    });
   }
   return defaultRunOrchestratorInstance;
 }

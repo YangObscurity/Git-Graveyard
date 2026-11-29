@@ -55,6 +55,7 @@ export function ExhumeView({
   queueState: propQueueState,
 }: ExhumeViewProps) {
   const [inviteCode, setInviteCode] = useState(initialInviteCode);
+  const [showInviteCode, setShowInviteCode] = useState(false);
   const [runId, setRunId] = useState<string | null>(initialRunId ?? null);
   // Queue position from the start-run response, until the event log reports one.
   const [admittedPosition, setAdmittedPosition] = useState<number | null>(null);
@@ -375,17 +376,28 @@ export function ExhumeView({
               >
                 Invite Code
               </label>
-              <div className="w-full sm:w-96">
+              <div className="w-full sm:w-96 flex items-stretch gap-2">
                 <input
                   id="tomb-invite-code"
                   data-testid="tomb-invite-code-input"
-                  type="text"
+                  type={showInviteCode ? "text" : "password"}
                   autoComplete="off"
                   value={inviteCode}
                   onChange={(e) => setInviteCode(e.target.value)}
                   placeholder="Enter invite code to unlock live Exhume"
-                  className="crypt-input"
+                  className="crypt-input flex-1"
                 />
+                <button
+                  type="button"
+                  data-testid="tomb-invite-code-toggle"
+                  aria-pressed={showInviteCode}
+                  aria-controls="tomb-invite-code"
+                  aria-label={showInviteCode ? "Hide invite code" : "Show invite code"}
+                  onClick={() => setShowInviteCode((prev) => !prev)}
+                  className="crypt-btn-ghost px-3 rounded text-xs font-semibold shrink-0"
+                >
+                  {showInviteCode ? "Hide" : "Show"}
+                </button>
               </div>
             </div>
 

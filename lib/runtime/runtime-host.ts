@@ -21,6 +21,7 @@ import {
 } from "../gateway/collaboration-tools";
 import {
   createExecutionBackend,
+  type InstaboxDockerBackendOptions,
 } from "../backend/execution-backend";
 import type {
   ExecutionBackend,
@@ -66,6 +67,97 @@ export interface AdmissionAvailabilityAdapter {
   queue: unknown[];
 }
 
+export const DEFAULT_BACKEND_MAX_TIMEOUT_MS = 1_800_000;
+export const DEFAULT_BACKEND_HOUSEKEEPING_TIMEOUT_MS = 60_000;
+
+interface ActiveSettingsStoreLike {
+  getSetting?: (key: string) => unknown;
+  getAuditLog?: () => Array<{ key: string }>;
+}
+
+interface GlobalSettingsStoreSlots {
+  __settingsStore?: ActiveSettingsStoreLike;
+  __sharedSettingsStore?: ActiveSettingsStoreLike;
+}
+
+function parsePositiveSafeInt(value: unknown): number | undefined {
+  if (typeof value === "number") {
+    return Number.isSafeInteger(value) && value > 0 ? value : undefined;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!/^\d+$/.test(trimmed)) {
+      return undefined;
+    }
+    const parsed = Number(trimmed);
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
+  }
+  return undefined;
+}
+
+function readActiveSettingsTimeouts(): {
+  maxTimeoutMs?: number;
+  housekeepingTimeoutMs?: number;
+} {
+  const g = globalThis as unknown as GlobalSettingsStoreSlots;
+  const store = g.__settingsStore ?? g.__sharedSettingsStore;
+  if (!store || typeof store.getSetting !== "function") {
+    return {};
+  }
+  try {
+    let maxTimeoutMs = parsePositiveSafeInt(store.getSetting("maxTimeoutMs"));
+    if (maxTimeoutMs === undefined && typeof store.getAuditLog === "function") {
+      const hasExplicitWallClock = store
+        .getAuditLog()
+        .some((entry) => entry && entry.key === "runWallClockMs");
+      if (hasExplicitWallClock) {
+        maxTimeoutMs = parsePositiveSafeInt(store.getSetting("runWallClockMs"));
+      }
+    }
+    const housekeepingTimeoutMs = parsePositiveSafeInt(
+      store.getSetting("housekeepingTimeoutMs")
+    );
+    return { maxTimeoutMs, housekeepingTimeoutMs };
+  } catch {
+    return {};
+  }
+}
+
+export function resolveRuntimeBackendOptions(
+  options: RuntimeHostOptions = {}
+): InstaboxDockerBackendOptions {
+  const callerOptions = options.backendOptions;
+  const callerSettings = callerOptions?.settings;
+  const adminTimeouts = readActiveSettingsTimeouts();
+
+  const maxTimeoutMs =
+    parsePositiveSafeInt(callerSettings?.maxTimeoutMs) ??
+    parsePositiveSafeInt(
+      process.env.GG_BACKEND_MAX_TIMEOUT_MS ??
+        process.env.BACKEND_MAX_TIMEOUT_MS
+    ) ??
+    adminTimeouts.maxTimeoutMs ??
+    DEFAULT_BACKEND_MAX_TIMEOUT_MS;
+
+  const housekeepingTimeoutMs =
+    parsePositiveSafeInt(callerSettings?.housekeepingTimeoutMs) ??
+    parsePositiveSafeInt(
+      process.env.GG_BACKEND_HOUSEKEEPING_TIMEOUT_MS ??
+        process.env.BACKEND_HOUSEKEEPING_TIMEOUT_MS
+    ) ??
+    adminTimeouts.housekeepingTimeoutMs ??
+    DEFAULT_BACKEND_HOUSEKEEPING_TIMEOUT_MS;
+
+  return {
+    ...callerOptions,
+    settings: {
+      ...callerSettings,
+      maxTimeoutMs,
+      housekeepingTimeoutMs,
+    },
+  };
+}
+
 export interface RuntimeHostOptions {
   runStore?: RunStore;
   eventStore?: EventStore;
@@ -73,6 +165,7 @@ export interface RuntimeHostOptions {
   collaborationStore?: CollaborationStore;
   backend?: ExecutionBackend;
   backendKind?: BackendKind | string;
+  backendOptions?: InstaboxDockerBackendOptions;
   connectProxyOptions?: ConnectProxyOptions;
   skipReconcile?: boolean;
   defaultTimeoutMs?: number;
@@ -137,7 +230,11 @@ export class RuntimeHost extends EventEmitter {
     }
 
     this.backend =
-      options.backend ?? createExecutionBackend(options.backendKind);
+      options.backend ??
+      createExecutionBackend(
+        options.backendKind,
+        resolveRuntimeBackendOptions(options)
+      );
     this.connectProxy = new ConnectProxy(options.connectProxyOptions);
 
     const defaultTimeoutMs = options.defaultTimeoutMs ?? 300000;
