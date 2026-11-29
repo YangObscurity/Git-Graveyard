@@ -5,8 +5,8 @@ test.describe("Replay stage (T40 recorded run)", () => {
     await page.goto("/replay/live-gulp-plumber-t40");
     const stage = page.getByTestId("replay-stage-panel");
     await expect(stage).toBeVisible();
-    await expect(stage.getByText("T1").first()).toBeVisible();
-    await expect(stage.getByText(/merged/i).first()).toBeVisible();
+    await expect(stage.getByText("T1", { exact: true }).first()).toBeVisible();
+    await expect(stage.getByText("Merged", { exact: true }).first()).toBeVisible();
     await expect(stage.getByTestId("replay-timeline")).toContainText("66 of 66");
 
     // The legacy reset control and the stage timeline drive the same cursor.

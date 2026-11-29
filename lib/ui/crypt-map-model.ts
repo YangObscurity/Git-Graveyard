@@ -1332,6 +1332,7 @@ function finalizeCryptMap(state: CryptFoldState): CryptMap {
   }
 
   const residents: Resident[] = [];
+  const plotTaskIds = new Set<string>(state.taskOrder);
   const residentsByTask = new Map<string, Resident[]>();
   const staffResidents: Resident[] = [];
   const groups: RosterGroups = {
@@ -1370,7 +1371,9 @@ function finalizeCryptMap(state: CryptFoldState): CryptMap {
     };
 
     residents.push(resident);
-    if (taskId && state.taskMeta.has(taskId)) {
+    // A resident belongs to a task plot only when that task is in the current
+    // Pact (plots are built from taskOrder); otherwise it lives on the staff plot.
+    if (taskId && plotTaskIds.has(taskId) && state.taskMeta.has(taskId)) {
       const list = residentsByTask.get(taskId) ?? [];
       list.push(resident);
       residentsByTask.set(taskId, list);
