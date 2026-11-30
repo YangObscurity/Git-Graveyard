@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 540" width="1280" height="540" role="img" aria-labelledby="pt pd">
 <title id="pt">How Git-Graveyard raises a repository</title>
-<desc id="pd">Exhume, Pact, Legion, Warden and Reliquary, orchestrated by the Necromancer. A failed task gets one re-plan from the real failure output.</desc>
+<desc id="pd">Exhume, Pact, Legion, Warden and Reliquary, orchestrated by the Necromancer. A failed task gets up to two re-plans by default (GG_MAX_REPLANS=2) from the real failure output.</desc>
 <defs>
  <linearGradient id="pbg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#161021"/><stop offset="1" stop-color="#0c0a12"/></linearGradient>
  <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#9046ff"/></marker>
@@ -62,7 +62,7 @@
 <line x1="886.0" y1="102" x2="886.0" y2="146" stroke="#4b3a73" stroke-width="1.5" stroke-dasharray="4 6"/>
 <line x1="1132.0" y1="102" x2="1132.0" y2="146" stroke="#4b3a73" stroke-width="1.5" stroke-dasharray="4 6"/>
 <path d="M886.0 410 C 886.0 474, 394.0 474, 394.0 414" fill="none" stroke="#fcc65e" stroke-width="2.5" stroke-dasharray="7 6" marker-end="url(#arrA)"/>
-<text x="640.0" y="490" text-anchor="middle" font-family="ui-monospace, 'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="14" fill="#fcc65e">a task failed? one re-plan from the real failure output</text>
+<text x="640.0" y="490" text-anchor="middle" font-family="ui-monospace, 'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="14" fill="#fcc65e">a task failed? up to two re-plans by default from the real failure output</text>
 <g transform="translate(332.0 112)"><rect width="124" height="26" rx="13" fill="#2a2140" stroke="#fcc65e"/><text x="62" y="18" text-anchor="middle" font-family="ui-monospace, 'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="13" fill="#fcc65e">you approve</text></g>
 <g transform="translate(816.0 112)"><rect width="140" height="26" rx="13" fill="#2a2140" stroke="#5fe3ad"/><text x="70" y="18" text-anchor="middle" font-family="ui-monospace, 'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="13" fill="#5fe3ad">approve or reject</text></g>
 </svg>

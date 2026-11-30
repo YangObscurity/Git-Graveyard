@@ -102,10 +102,13 @@ import {
 } from "../backend/network-policy";
 import { BOX_COMMAND_ENV } from "../backend/box-env";
 import {
+  findNodeTestFiles,
+  findPythonTestFiles,
   inspectRepositoryManifests,
   isPytestCollectExitCode5,
   isPythonRequirementsFilename,
 } from "../exhume/script-detector";
+import { countTestDefinitionsInContent } from "../warden/warden-review";
 import type { FileEntry } from "../exhume/types";
 import type { BaselineCommandRow } from "../exhume/death-certificate";
 import {
@@ -573,6 +576,10 @@ export class RunOrchestrator extends EventEmitter {
 
   public isAdmissionPaused(): boolean {
     return this.isAdmissionPausedState;
+  }
+
+  public isStopped(): boolean {
+    return this.isStoppedState;
   }
 
   public pauseAdmission(): void {
@@ -1688,6 +1695,7 @@ export class RunOrchestrator extends EventEmitter {
       } else {
         // Auto approve or use already-received approval
         approvalInput = {
+          pactVersion: pactDraft.version,
           approvedTaskIds: pactDraft.tasks.map((t) => t.id),
           caps: currentRunMeta?.caps ?? {},
         };
@@ -1703,14 +1711,34 @@ export class RunOrchestrator extends EventEmitter {
         });
       }
 
-      // Reconcile the latest Pact version/tasks/markdown after pact_review so
-      // user edits (`pact.edited`) and Planner revisions (`revisePact`) are
-      // never discarded when constructing the Scheduler (Req 13.2, 13.3, 13.8).
+      // Pin execution to the exact approved Pact version so Legion always runs
+      // the version the user approved rather than a later unapproved draft
+      // (Req 13.2, 13.3, 13.4, 13.8).
       let activePactDraft: PactDraftResult = handle.pactDraft ?? pactDraft;
       if (this.host.eventStore) {
         try {
           const extracted = extractPactState(runId, this.host.eventStore);
-          if (
+          const pinnedVersion =
+            typeof approvalInput.pactVersion === "number"
+              ? approvalInput.pactVersion
+              : extracted.approvedRecord?.pactVersion;
+          const pinnedEntry =
+            typeof pinnedVersion === "number"
+              ? extracted.history.get(pinnedVersion)
+              : undefined;
+          if (pinnedEntry && pinnedEntry.tasks.length > 0) {
+            const pinnedMd =
+              pinnedEntry.markdown || renderPact(pinnedEntry.tasks);
+            activePactDraft = {
+              ...activePactDraft,
+              version: pinnedEntry.version,
+              tasks: pinnedEntry.tasks,
+              markdown: pinnedMd,
+              sha256: crypto.createHash("sha256").update(pinnedMd).digest("hex"),
+            };
+            handle.pactDraft = activePactDraft;
+          } else if (
+            typeof pinnedVersion !== "number" &&
             extracted.hasPact &&
             extracted.currentTasks.length > 0 &&
             extracted.latestVersion >= (activePactDraft.version ?? 1)
@@ -1796,10 +1824,15 @@ export class RunOrchestrator extends EventEmitter {
         baselineTestsPassed:
           handle.deathCertificate?.test?.status === "passed"
             ? true
-            : handle.deathCertificate?.test?.status === "failed" ||
-              handle.deathCertificate?.install?.status === "failed"
+            : handle.deathCertificate?.test?.status === "failed"
             ? false
             : null,
+        baselineTestsNotRunDueToInstallFailure:
+          handle.deathCertificate?.test?.status !== "passed" &&
+          handle.deathCertificate?.test?.status !== "failed" &&
+          handle.deathCertificate?.install?.status === "failed",
+        baselineTestsStatus: handle.deathCertificate?.test?.status ?? null,
+        baselineTestOutput: handle.deathCertificate?.test?.errorExcerpt ?? null,
         workerRunner: this.options.workerRunner,
         wardenRunner: this.options.wardenRunner,
         wardenReviewer: this.options.wardenReviewer,
@@ -3932,6 +3965,74 @@ export class RunOrchestrator extends EventEmitter {
         output: null,
         command: buildCmdLabel,
       };
+      const baselineHadTests =
+        beforeRowsMeta?.test?.status === "passed" ||
+        beforeRowsMeta?.test?.status === "failed";
+
+      let baselineTestFileCount = 0;
+      let baselineTestDefCount = 0;
+      if (resolvedBaseSha && resolvedBaseSha !== "HEAD") {
+        try {
+          const baseTreeRes = await gitService.execGit([
+            "-C",
+            gitDir,
+            "ls-tree",
+            "-r",
+            "--name-only",
+            resolvedBaseSha,
+          ]);
+          if (baseTreeRes.exitCode === 0) {
+            const basePaths = (baseTreeRes.stdout ?? "")
+              .split(/\r?\n/)
+              .map((s) => s.trim())
+              .filter(Boolean);
+            const baseTestFiles = isPython
+              ? findPythonTestFiles(basePaths)
+              : findNodeTestFiles(basePaths);
+            baselineTestFileCount = baseTestFiles.length;
+            for (const rel of baseTestFiles) {
+              try {
+                const showRes = await gitService.execGit([
+                  "-C",
+                  gitDir,
+                  "show",
+                  `${resolvedBaseSha}:${rel}`,
+                ]);
+                if (showRes.exitCode === 0 && showRes.stdout) {
+                  baselineTestDefCount += countTestDefinitionsInContent(
+                    rel,
+                    showRes.stdout
+                  );
+                }
+              } catch {
+                // ignore unreadable baseline file
+              }
+            }
+          }
+        } catch {
+          // ignore git inspection errors
+        }
+      }
+
+      const finalTestFiles = isPython
+        ? findPythonTestFiles(manifestInputs.files.map((f) => f.path))
+        : findNodeTestFiles(manifestInputs.files.map((f) => f.path));
+      let finalTestDefCount = 0;
+      for (const rel of finalTestFiles) {
+        try {
+          const content = fs.readFileSync(path.join(finalCheckDir, rel), "utf-8");
+          finalTestDefCount += countTestDefinitionsInContent(rel, content);
+        } catch {
+          // ignore unreadable candidate file
+        }
+      }
+
+      const baselineOrExistingTestsPresent =
+        baselineHadTests ||
+        baselineTestDefCount > 0 ||
+        finalTestDefCount > 0 ||
+        (baselineTestFileCount > 0 && finalTestFiles.length < baselineTestFileCount);
+
       let testCell: {
         status: string;
         exitCode: number | null;
@@ -3940,19 +4041,34 @@ export class RunOrchestrator extends EventEmitter {
         command: string;
       } = {
         status:
-          hasManifest && hasTests === false ? "no tests found" : "not run",
-        exitCode: null,
+          hasManifest && hasTests === false
+            ? baselineOrExistingTestsPresent
+              ? "failed"
+              : "no tests found"
+            : "not run",
+        exitCode:
+          hasManifest && hasTests === false && baselineOrExistingTestsPresent
+            ? 1
+            : null,
         duration: null,
         output:
           hasManifest && hasTests === false
-            ? (inspection.test.reason ?? null)
+            ? baselineOrExistingTestsPresent
+              ? "Repository test files were removed compared to baseline"
+              : (inspection.test.reason ?? null)
             : null,
         command: testCmdLabel,
       };
 
       let installPassed: boolean | null = null;
       let buildPassed: boolean | null = null;
-      let testsPassed: boolean | null = null;
+      let testsPassed: boolean | null =
+        hasManifest && hasTests === false && baselineOrExistingTestsPresent
+          ? false
+          : null;
+      if (hasManifest && hasTests === false && baselineOrExistingTestsPresent) {
+        hasTests = true;
+      }
       let lastExitCode = 0;
 
       if (hasManifest) {
@@ -4044,12 +4160,10 @@ export class RunOrchestrator extends EventEmitter {
             const dur = Date.now() - t0;
             const code = typeof res.exitCode === "number" ? res.exitCode : 1;
             lastExitCode = code;
-            const baselineHadPassingTests =
-              beforeRowsMeta?.test?.status === "passed";
             if (
               isPython &&
               isPytestCollectExitCode5(code) &&
-              !baselineHadPassingTests
+              !baselineOrExistingTestsPresent
             ) {
               hasTests = false;
               testsPassed = null;
@@ -4064,13 +4178,18 @@ export class RunOrchestrator extends EventEmitter {
               };
             } else {
               testsPassed = code === 0;
+              const rawOut =
+                [res.stdoutTail, res.stderrTail].filter(Boolean).join("\n") ||
+                null;
+              const exit5Note =
+                isPython && isPytestCollectExitCode5(code)
+                  ? "pytest collected 0 tests (exit 5) despite existing or baseline test suite"
+                  : null;
               testCell = {
                 status: testsPassed ? "passed" : "failed",
                 exitCode: code,
                 duration: dur,
-                output:
-                  [res.stdoutTail, res.stderrTail].filter(Boolean).join("\n") ||
-                  null,
+                output: [exit5Note, rawOut].filter(Boolean).join("\n") || null,
                 command: testCmd.join(" "),
               };
             }
@@ -4856,7 +4975,7 @@ srv.listen(8080, "0.0.0.0");
         kind: "pact.approved",
         actor: approvalInput.approvedBy ?? "user",
         data: {
-          pactVersion: handle?.pactDraft?.version ?? 1,
+          pactVersion: approvalInput.pactVersion ?? handle?.pactDraft?.version ?? 1,
           approvedTaskIds:
             approvalInput.approvedTaskIds ??
             handle?.pactDraft?.tasks.map((t) => t.id) ??
@@ -4878,6 +4997,22 @@ srv.listen(8080, "0.0.0.0");
     const handle = this.activeRuns.get(runId);
     if (!handle) {
       throw new Error(`Run ${runId} is not actively executing`);
+    }
+
+    const phaseAtEntry = handle.getPhase();
+    const approvedAtEntry =
+      this.host.eventStore &&
+      extractPactState(runId, this.host.eventStore).isApproved;
+    if (
+      approvedAtEntry ||
+      phaseAtEntry === "legion" ||
+      phaseAtEntry === "final_check" ||
+      phaseAtEntry === "report" ||
+      phaseAtEntry === "done"
+    ) {
+      throw new Error(
+        `Pact for run ${runId} has already been approved and cannot be revised`
+      );
     }
 
     const currentDraft = handle.pactDraft;
@@ -5029,6 +5164,22 @@ srv.listen(8080, "0.0.0.0");
           } catch {}
         }
       }
+    }
+
+    const phaseAfterPlan = handle.getPhase();
+    const approvedAfterPlan =
+      this.host.eventStore &&
+      extractPactState(runId, this.host.eventStore).isApproved;
+    if (
+      approvedAfterPlan ||
+      phaseAfterPlan === "legion" ||
+      phaseAfterPlan === "final_check" ||
+      phaseAfterPlan === "report" ||
+      phaseAfterPlan === "done"
+    ) {
+      throw new Error(
+        `Pact for run ${runId} was approved while revision was in progress`
+      );
     }
 
     handle.pactDraft = revised;

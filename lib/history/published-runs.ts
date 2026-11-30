@@ -277,13 +277,9 @@ export function listPublishedRuns(
     const date = new Date(run.createdAt).toISOString();
     const outcome = removed ? "Removed by the owner" : (run.outcome ?? null);
 
-    // The report is small and always included: the History card parses the
-    // engine version from it. Skeleton evidence stays behind fields=kiro.
-    const reportMarkdown = extractRunReportMarkdown(run);
-    // Model ids come from `skeleton.raised` events; only the distinct ids are
-    // carried so the History card can show the real model without the full
-    // skeleton evidence payload.
-    const models = extractRecordedModels(eventStore, run);
+    // Omit report, models, metadata, and Kiro evidence when the owner has removed the run.
+    const reportMarkdown = removed ? null : extractRunReportMarkdown(run);
+    const models = removed ? [] : extractRecordedModels(eventStore, run);
 
     const baseRecord: PublishedRunRecord = {
       runId: run.runId,
@@ -302,17 +298,24 @@ export function listPublishedRuns(
       pushFlag: run.pushFlag,
       isPublished: true,
       isRemoved: removed,
-      metadata: run.metadata,
+      metadata: removed ? null : run.metadata,
       createdAt: run.createdAt,
       updatedAt: run.updatedAt,
       startedAt: run.startedAt,
       endedAt: run.endedAt,
       date,
-      models: models.length > 0 ? models : undefined,
-      report: reportMarkdown ?? undefined,
+      models: !removed && models.length > 0 ? models : undefined,
+      report: !removed && reportMarkdown ? reportMarkdown : undefined,
     };
 
     if (isKiro) {
+      if (removed) {
+        return {
+          ...baseRecord,
+          skeletons: [],
+          events: [],
+        };
+      }
       const { skeletons, events } = extractKiroEvidence(run, eventStore);
       return {
         ...baseRecord,

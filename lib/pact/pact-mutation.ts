@@ -197,9 +197,10 @@ export function extractPactState(
     const d = (ev.data ?? {}) as Record<string, unknown>;
 
     if (
-      ev.kind === "pact.drafted" ||
-      ev.kind === "pact.edited" ||
-      (ev.kind === "pact.revised" && !isApproved)
+      !isApproved &&
+      (ev.kind === "pact.drafted" ||
+        ev.kind === "pact.edited" ||
+        ev.kind === "pact.revised")
     ) {
       const v =
         typeof d.pactVersion === "number"
@@ -573,7 +574,7 @@ export function checkPhaseConstraints(
 
   if (
     (currentPhase === "queued" || currentPhase === "exhume") &&
-    (action === "edit" || action === "approve")
+    (action === "edit" || action === "approve" || action === "revise")
   ) {
     return {
       ok: false,
@@ -637,6 +638,14 @@ export function executePactEdit(
   pactState?: ExtractedPactState
 ): PactMutationResult {
   const state = pactState ?? extractPactState(runId, eventStore);
+  if (state.isApproved) {
+    return {
+      ok: false,
+      status: 409,
+      error: "Pact has already been approved and cannot be edited",
+      code: "PACT_ALREADY_APPROVED",
+    };
+  }
   let candidateTasks: PactTask[] | undefined;
 
   const rawMarkdown = body.markdown ?? body.tasksMd;
@@ -771,13 +780,30 @@ export function executePactApprove(
     };
   }
 
-  const tasksToApprove = state.currentTasks;
+  const tasksToApprove =
+    body.pactVersion !== undefined && state.history.has(body.pactVersion)
+      ? state.history.get(body.pactVersion)!.tasks
+      : state.currentTasks;
   if (tasksToApprove.length === 0) {
     return {
       ok: false,
       status: 400,
       error: "Cannot approve: current Pact has no tasks",
       code: "NO_TASKS",
+    };
+  }
+
+  if (
+    body.pactVersion !== undefined &&
+    state.latestVersion > 0 &&
+    (body.pactVersion < state.latestVersion ||
+      (body.pactVersion > state.latestVersion && !state.pendingRevision))
+  ) {
+    return {
+      ok: false,
+      status: 409,
+      error: `Stale Pact version: requested approval for version ${body.pactVersion}, but current Pact is version ${state.latestVersion}`,
+      code: "PACT_VERSION_MISMATCH",
     };
   }
 
@@ -861,6 +887,14 @@ export function executePactRevise(
   pactState?: ExtractedPactState
 ): PactMutationResult {
   const state = pactState ?? extractPactState(runId, eventStore);
+  if (state.isApproved) {
+    return {
+      ok: false,
+      status: 409,
+      error: "Pact has already been approved and cannot be revised",
+      code: "PACT_ALREADY_APPROVED",
+    };
+  }
   const feedback = body.prompt ?? body.feedback ?? body.message ?? "";
   const version = state.latestVersion || 1;
 

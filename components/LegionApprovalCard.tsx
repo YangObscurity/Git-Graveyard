@@ -141,7 +141,7 @@ export function LegionApprovalCard({
     >
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between border-b border-[var(--border-hairline)] pb-3 gap-2">
         <div className="flex items-center gap-2.5 flex-wrap">
-          <SealBadge variant={isRejected ? "shield" : "check"} size={28} />
+          <SealBadge variant={isApproved ? "check" : "shield"} size={28} />
           <StatusPill
             tone={isApproved ? "emerald" : isRejected ? "crimson" : "amber"}
             pulse={!isResolved && !isExpiredByTime}

@@ -58,7 +58,7 @@
 <td valign="top">
 <img src="docs/assets/mascots/necromancer.svg" width="56" alt=""><br>
 <b>会自我修复，也说真话</b><br>
-<sub>任务失败或最终检查不过，会根据真实报错重新规划一次；一直干等回复的骷髅在第三次时被叫停；没跑的步骤写"未运行"，绝不写"通过"。</sub>
+<sub>任务失败或最终检查不过，默认最多根据真实报错重新规划两次（<code>GG_MAX_REPLANS=2</code>）；一直干等回复的骷髅在第三次时被叫停；没跑的步骤写"未运行"，绝不写"通过"。</sub>
 </td>
 <td valign="top">
 <img src="docs/assets/mascots/scribe.svg" width="56" alt=""><br>
@@ -71,7 +71,7 @@
 ## ✦ 一个仓库是怎么复活的
 
 <p align="center">
-  <img src="docs/assets/pipeline.svg" alt="Exhume、Pact、Legion、Warden、Reliquary 五个阶段由 Necromancer 统筹；任务失败时根据真实报错重新规划一次。" width="100%">
+  <img src="docs/assets/pipeline.svg" alt="Exhume、Pact、Legion、Warden、Reliquary 五个阶段由 Necromancer 统筹；任务失败时默认最多根据真实报错重新规划两次（GG_MAX_REPLANS=2）。" width="100%">
 </p>
 
 | 阶段 | 实际发生什么 | 在哪看 |

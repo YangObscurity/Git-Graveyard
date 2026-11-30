@@ -58,7 +58,7 @@ Millions of good repositories are not broken because the idea stopped working. T
 <td valign="top">
 <img src="docs/assets/mascots/necromancer.svg" width="56" alt=""><br>
 <b>Recovers, honestly</b><br>
-<sub>A failed task or a failed final check gets one re-plan from the real failure output. A skeleton that keeps waiting for answers is stopped after three. A step that did not run says <i>not run</i>, never <i>passed</i>.</sub>
+<sub>A failed task or a failed final check gets up to two re-plans by default (<code>GG_MAX_REPLANS=2</code>) from the real failure output. A skeleton that keeps waiting for answers is stopped after three. A step that did not run says <i>not run</i>, never <i>passed</i>.</sub>
 </td>
 <td valign="top">
 <img src="docs/assets/mascots/scribe.svg" width="56" alt=""><br>
@@ -71,7 +71,7 @@ Millions of good repositories are not broken because the idea stopped working. T
 ## ✦ How a repository comes back
 
 <p align="center">
-  <img src="docs/assets/pipeline.svg" alt="Exhume, Pact, Legion, Warden and Reliquary, orchestrated by the Necromancer; a failed task gets one re-plan from the real failure output." width="100%">
+  <img src="docs/assets/pipeline.svg" alt="Exhume, Pact, Legion, Warden and Reliquary, orchestrated by the Necromancer; a failed task gets up to two re-plans by default (GG_MAX_REPLANS=2) from the real failure output." width="100%">
 </p>
 
 | Stage | What really happens | Where you see it |
