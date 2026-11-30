@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { CryptOrnament } from "./ui/CryptOrnament";
+import { Mascot } from "./ui/Mascot";
 import { StateGlyph } from "./ui/StateGlyph";
 import { StatusPill } from "./ui/StatusPill";
 
@@ -45,8 +45,8 @@ export function LegionWaitingRoomCard({
     >
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between border-b border-[var(--border-hairline)] pb-4 gap-4">
         <div className="flex items-center gap-4">
-          <div className="p-3 rounded-xl border border-[var(--arcane-amber-border)] bg-[var(--arcane-amber-dim)] shrink-0">
-            <CryptOrnament kind="candle" size="md" flicker />
+          <div className="p-2 rounded-2xl border border-[var(--arcane-amber-border)] bg-[var(--arcane-amber-dim)] shrink-0">
+            <Mascot role="necromancer" size={40} state="working" />
           </div>
           <div>
             <div className="flex items-center gap-2.5 flex-wrap">
@@ -82,7 +82,7 @@ export function LegionWaitingRoomCard({
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="crypt-well rounded-xl p-4 sm:p-5 space-y-1.5">
           <div className="text-xs uppercase tracking-wider text-[var(--fg-dust)]">
-            Catacomb Slot Position
+            Queue position
           </div>
           <div className="font-mono text-2xl font-bold text-[var(--fg-bone)] tabular-nums">
             {displayPosition}

@@ -39,6 +39,13 @@ export interface HistoryRunItem {
   beforeBuildStatus?: string | null;
   /** Build status after the run, when the record carries it. */
   afterBuildStatus?: string | null;
+  /** Skeleton evidence (from `skeleton.raised` events), when the record carries it. */
+  skeletons?: unknown;
+  /** Distinct model ids from `skeleton.raised` events, when recorded. */
+  models?: string[];
+  /** The run report markdown, when the record carries it (engine version). */
+  report?: string;
+  reportMarkdown?: string;
 }
 
 export interface HistoryRunMetadataView {
@@ -47,6 +54,92 @@ export interface HistoryRunMetadataView {
   mode: string | null;
   beforeBuild: string | null;
   afterBuild: string | null;
+}
+
+/**
+ * The recorded facts a History card may show when the run's files carry them:
+ * the model ids come from `skeleton.raised` events and the engine version from
+ * the run report / `run.json`. Anything the files do not carry stays null so
+ * the card shows a quiet line instead of "not recorded".
+ */
+export interface HistoryRecordedFacts {
+  models: string[];
+  engineVersion: string | null;
+}
+
+/** A skeleton.raised-shaped record, as carried by the run's events or metadata. */
+interface RecordedSkeletonLike {
+  modelId?: unknown;
+  model?: unknown;
+}
+
+function collectModelsFromSkeletons(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const models: string[] = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object") continue;
+    const rec = entry as RecordedSkeletonLike;
+    const model =
+      typeof rec.modelId === "string" && rec.modelId.trim().length > 0
+        ? rec.modelId.trim()
+        : typeof rec.model === "string" && rec.model.trim().length > 0
+        ? rec.model.trim()
+        : null;
+    if (model && !models.includes(model)) models.push(model);
+  }
+  return models;
+}
+
+/**
+ * Extracts the engine version from a run report's `Engine Version:` line, or
+ * from a `run.json` metadata field, when present. Never invents a value.
+ */
+export function extractEngineVersionFromReport(markdown: unknown): string | null {
+  if (typeof markdown !== "string" || markdown.length === 0) return null;
+  const match = markdown.match(
+    /Engine Version:[\s*]*`?([0-9a-zA-Z._-]+)/i
+  );
+  const value = match?.[1]?.trim();
+  return value && value.length > 0 ? value : null;
+}
+
+/**
+ * Derives the recorded model ids and engine version for a History row from the
+ * record's own files: `skeletons` (from `skeleton.raised` events) and the run
+ * report / metadata. Only values actually recorded are returned.
+ */
+export function describeRecordedFacts(
+  run: HistoryRunItem & {
+    skeletons?: unknown;
+    report?: unknown;
+    reportMarkdown?: unknown;
+  }
+): HistoryRecordedFacts {
+  const meta =
+    run.metadata && typeof run.metadata === "object" && !Array.isArray(run.metadata)
+      ? (run.metadata as Record<string, unknown>)
+      : {};
+
+  const models = (() => {
+    const direct = stringList(run.models);
+    if (direct.length > 0) return direct;
+    const fromSkeletons = collectModelsFromSkeletons(run.skeletons);
+    if (fromSkeletons.length > 0) return fromSkeletons;
+    return collectModelsFromSkeletons(meta.skeletons);
+  })();
+
+  const engineVersion = firstString(
+    run.engineVersion,
+    meta.engineVersion,
+    meta.engine,
+    meta.engineSha,
+    extractEngineVersionFromReport(run.report),
+    extractEngineVersionFromReport(run.reportMarkdown),
+    extractEngineVersionFromReport(meta.report),
+    extractEngineVersionFromReport(meta.reportMarkdown)
+  );
+
+  return { models, engineVersion };
 }
 
 function firstString(...values: unknown[]): string | null {
@@ -278,7 +371,7 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
         data-ui-state="loading"
         className="crypt-panel rounded-2xl p-6 text-ash text-sm font-mono flex items-center gap-3"
       >
-        <span className="w-2 h-2 rounded-full bg-emerald-400 crypt-pulse-emerald" aria-hidden="true" />
+        <span className="w-2 h-2 rounded-full bg-[var(--kiro-purple)] crypt-pulse" aria-hidden="true" />
         <span>Loading recorded runs...</span>
       </div>
     );
@@ -339,7 +432,7 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
     >
       {/* Vault Filter & Search Bar */}
       <div className="crypt-panel rounded-2xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div className="crypt-well rounded-xl flex items-center gap-2 px-3.5 py-2 flex-1 max-w-md focus-within:border-[var(--necromancy-emerald-border)]">
+        <div className="crypt-well rounded-xl flex items-center gap-2 px-3.5 py-2 flex-1 max-w-md focus-within:border-[var(--kiro-purple)]">
           <span className="text-xs text-dust select-none">vault://</span>
           <input
             type="search"
@@ -362,7 +455,7 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
                 onClick={() => setOutcomeFilter(btn.key)}
                 className={`px-3 py-1.5 rounded-xl text-xs border transition-colors cursor-pointer ${
                   active
-                    ? "bg-emerald-950/60 border-[var(--necromancy-emerald-border)] text-[var(--state-risen-fg)] font-semibold"
+                    ? "bg-[var(--kiro-purple-soft)] border-[var(--kiro-purple)] text-[var(--fg-bone)] font-semibold"
                     : "bg-[var(--bg-recessed)] border-[var(--border-hairline)] text-ash hover:text-bone hover:border-[var(--border-engraved)]"
                 }`}
               >
@@ -391,18 +484,30 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
             const shortSha = run.sha ? run.sha.slice(0, 7) : null;
             const durationDisplay = formatDuration(run.startedAt, run.endedAt);
             const meta = describeRunMetadata(run);
+            const facts = describeRecordedFacts(run);
             const modeLabel =
               meta.mode === "live"
                 ? "Recorded live run"
                 : meta.mode
                 ? `Recorded ${meta.mode} run`
-                : "Mode not recorded";
+                : null;
+            const modelLabel =
+              facts.models.length > 0 ? facts.models.join(", ") : null;
+            const engineLabel = facts.engineVersion;
             const buildLabel =
               meta.beforeBuild || meta.afterBuild
                 ? `before ${meta.beforeBuild ?? "not recorded"} -> after ${
                     meta.afterBuild ?? "not recorded"
                   }`
-                : "not recorded";
+                : null;
+            // Usage, cost and model were not tracked for every run. When none of
+            // them was recorded, collapse to one quiet line instead of a grid of
+            // "not recorded" or fake zeros (honesty rule: never invent a number).
+            const hasRecordedFacts =
+              modelLabel !== null ||
+              engineLabel !== null ||
+              meta.roles.length > 0 ||
+              buildLabel !== null;
 
             return (
               <article
@@ -410,7 +515,7 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
                 data-testid={`history-run-${run.runId}`}
                 data-ui-element="history-list-row"
                 data-ui-state={isRemoved ? "hidden" : "populated"}
-                className="crypt-panel rounded-2xl p-5 sm:p-6 hover:border-[var(--necromancy-emerald-border)] hover:bg-[var(--bg-slab-hover)] transition-all flex flex-col lg:flex-row lg:items-center justify-between gap-5"
+                className="crypt-panel rounded-2xl p-5 sm:p-6 hover:border-[var(--spectral-violet-border)] hover:bg-[var(--bg-slab-hover)] transition-all flex flex-col lg:flex-row lg:items-center justify-between gap-5"
               >
                 <div className="flex items-start gap-4 min-w-0">
                   <div className="crypt-well rounded-xl p-2.5 shrink-0 hidden sm:flex items-center justify-center">
@@ -465,27 +570,52 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
                     </div>
 
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-ash">
-                      <span
-                        data-testid="history-run-mode"
-                        className="crypt-well rounded-md px-2.5 py-0.5 text-xs uppercase tracking-wider text-parchment border border-[var(--border-hairline)]"
-                      >
-                        {modeLabel}
-                      </span>
-                      <span data-testid="history-run-roles" className="text-dust">
-                        Roles:{" "}
-                        <span className="text-parchment">
-                          {meta.roles.length > 0 ? meta.roles.join(", ") : "not recorded"}
+                      {modeLabel ? (
+                        <span
+                          data-testid="history-run-mode"
+                          className="crypt-well rounded-md px-2.5 py-0.5 text-xs uppercase tracking-wider text-parchment border border-[var(--border-hairline)]"
+                        >
+                          {modeLabel}
                         </span>
-                      </span>
-                      <span data-testid="history-run-build-status" className="text-dust">
-                        Build: <span className="text-parchment">{buildLabel}</span>
-                      </span>
-                      <span data-testid="history-run-engine" className="text-dust">
-                        Engine:{" "}
-                        <span className="text-parchment">
-                          {meta.engineVersion ?? "not recorded"}
+                      ) : null}
+                      {modelLabel ? (
+                        <span data-testid="history-run-model" className="text-dust">
+                          Model:{" "}
+                          <span className="text-parchment">{modelLabel}</span>
                         </span>
-                      </span>
+                      ) : null}
+                      {engineLabel ? (
+                        <span
+                          data-testid="history-run-engine"
+                          className="text-dust"
+                          title={engineLabel}
+                        >
+                          Engine:{" "}
+                          <span className="text-parchment">
+                            {engineLabel.length > 12
+                              ? engineLabel.slice(0, 12)
+                              : engineLabel}
+                          </span>
+                        </span>
+                      ) : null}
+                      {meta.roles.length > 0 ? (
+                        <span data-testid="history-run-roles" className="text-dust">
+                          Roles:{" "}
+                          <span className="text-parchment">
+                            {meta.roles.join(", ")}
+                          </span>
+                        </span>
+                      ) : null}
+                      {buildLabel ? (
+                        <span data-testid="history-run-build-status" className="text-dust">
+                          Build: <span className="text-parchment">{buildLabel}</span>
+                        </span>
+                      ) : null}
+                      {!hasRecordedFacts ? (
+                        <span className="text-dust">
+                          Run details not recorded for this run
+                        </span>
+                      ) : null}
                     </div>
                   </div>
                 </div>

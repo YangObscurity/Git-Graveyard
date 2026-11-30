@@ -2,6 +2,7 @@
 // Requirements: 11, 12, 13, 23, 24, 25, 26, 27, 28, 29, 30, 41
 
 import { execFileSync } from "node:child_process";
+import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -42,10 +43,13 @@ import {
   type PactDraftResult,
   type PactPlannerOptions,
 } from "../pact/pact-planner";
-import { parsePact } from "../pact/pact-parser";
+import { parsePact, type PactTask } from "../pact/pact-parser";
 import { renderPact } from "../pact/pact-renderer";
+import { extractPactState } from "../pact/pact-mutation";
 import { isNonRemovableTask } from "../pact/pact-review";
+import { DEFAULT_PACT_IDLE_LIMIT_MS, PactService } from "../pact/pact-service";
 import { Scheduler } from "../scheduler/scheduler";
+import type { ScheduledTask } from "../scheduler/types";
 import {
   TaskDispatcher,
   type TaskDispatcherOptions,
@@ -53,9 +57,12 @@ import {
   type WardenReviewContext,
 } from "../scheduler/dispatcher";
 import {
+  extractOwnerRepo,
   GitService,
   type ForkChecker,
 } from "../git/git-service";
+import { parseRepoInput } from "../grimoire/normalize";
+import { engineVersion } from "../engine/engine-version";
 import { evaluateReportOutcome } from "../lifecycle/outcome-evaluator";
 import {
   buildReportStepArtifacts,
@@ -91,7 +98,18 @@ import {
   getRunNetworkPolicy,
   registerRunNetworkPolicy,
   releaseRunNetworkPolicy,
+  resolveProxyImage,
 } from "../backend/network-policy";
+import { BOX_COMMAND_ENV } from "../backend/box-env";
+import {
+  findNodeTestFiles,
+  findPythonTestFiles,
+  inspectRepositoryManifests,
+  isPytestCollectExitCode5,
+  isPythonRequirementsFilename,
+} from "../exhume/script-detector";
+import { countTestDefinitionsInContent } from "../warden/warden-review";
+import type { FileEntry } from "../exhume/types";
 import type { BaselineCommandRow } from "../exhume/death-certificate";
 import {
   BudgetGovernor,
@@ -110,6 +128,7 @@ export interface PactApprovalInput {
   approvedBy?: string;
   notes?: string;
   pactVersion?: number;
+  skipEventEmit?: boolean;
 }
 
 /**
@@ -118,15 +137,16 @@ export interface PactApprovalInput {
 export interface FinalCheckResult {
   ok?: boolean;
   passed?: boolean;
-  installPassed?: boolean;
-  buildPassed?: boolean;
+  installPassed?: boolean | null;
+  buildPassed?: boolean | null;
   /**
    * false when the repository has no build script. buildPassed is then true so
    * the outcome rule is not blocked, but no build ran and reports say "not run".
    */
-  hasBuild?: boolean;
-  testsPassed?: boolean;
-  hasTests?: boolean;
+  hasBuild?: boolean | null;
+  testsPassed?: boolean | null;
+  hasTests?: boolean | null;
+  integrationHead?: string;
   exitCode?: number;
   stdout?: string;
   stderr?: string;
@@ -161,6 +181,14 @@ export interface PlanRunnerContext {
   emitEvent: (event: EventInput) => void | Promise<void>;
   eventStore: EventStore;
   feedback?: string;
+  /** True when the Planner is re-planning after a failed task (revision mode). */
+  isRevision?: boolean;
+  /** Re-plan only: accept the `- supersedes:` bullet in the Planner reply. */
+  allowSupersedes?: boolean;
+  /** Re-plan only: the fully-formed revision prompt built from failure evidence. */
+  revisionPrompt?: string;
+  /** Re-plan only: tasks the coverage check runs over (merged + added). */
+  coverageTasks?: readonly import("../pact/pact-parser").PactTask[];
 }
 
 /**
@@ -306,6 +334,24 @@ export interface RunOrchestratorOptions {
   pollIntervalMs?: number;
   closeHostOnShutdown?: boolean;
   boxImage?: string;
+  /**
+   * Bounded re-plan budget per run: how many times the Necromancer may re-plan
+   * after a task fails at maxAttempts. Default 1 on direct construction
+   * (`getRunOrchestrator` defaults to `GG_MAX_REPLANS` / 2), clamped to 0..3;
+   * 0 disables re-plan. Kill/stop/budget stops never re-plan.
+   */
+  maxReplans?: number;
+  /**
+   * When true, re-plan additions during Legion are approved automatically within
+   * the run's caps even when initial Pact approval requires human confirmation
+   * (`autoApprovePact: false`).
+   */
+  autoApproveReplans?: boolean;
+  /**
+   * Maximum idle time in `pact_review` before an unattended run is ended cleanly.
+   * Defaults to Required_Settings `pactIdleLimitMs` when configured, else 30 min.
+   */
+  pactIdleLimitMs?: number;
   [key: string]: unknown;
 }
 
@@ -376,6 +422,55 @@ class OrchestratorMessageService extends MessageService {
   }
 }
 
+function supersedesIds(t: Pick<ScheduledTask, "supersedes">): string[] {
+  return String(t.supersedes ?? "")
+    .split(/[\s,]+/)
+    .map((id) => id.trim())
+    .filter((id) => id.length > 0);
+}
+
+/** Every id a task supersedes, followed through earlier re-plan tasks. */
+export function supersededChain(
+  tasks: readonly Pick<ScheduledTask, "id" | "supersedes">[],
+  taskId: string
+): string[] {
+  const byId = new Map(tasks.map((t) => [t.id, t]));
+  const seen = new Set<string>();
+  const stack = [...supersedesIds(byId.get(taskId) ?? {})];
+  while (stack.length > 0) {
+    const id = stack.pop() as string;
+    if (seen.has(id) || id === taskId) continue;
+    seen.add(id);
+    stack.push(...supersedesIds(byId.get(id) ?? {}));
+  }
+  return [...seen];
+}
+
+/**
+ * The failed task a re-plan should replace: the most recent failure that no
+ * other task already supersedes. A task an earlier re-plan replaced stays failed
+ * until its replacement merges, but re-planning it again would re-send stale
+ * evidence instead of the replacement's own failure.
+ */
+export function pickReplanTarget<T extends Pick<ScheduledTask, "id" | "supersedes">>(
+  allTasks: readonly Pick<ScheduledTask, "id" | "supersedes">[],
+  failed: readonly T[]
+): T {
+  const superseded = new Set(allTasks.flatMap((t) => supersedesIds(t)));
+  const open = failed.filter((t) => !superseded.has(t.id));
+  return open.length > 0 ? open[open.length - 1] : failed[failed.length - 1];
+}
+
+/** The number the next added task id takes (T<n>). */
+export function nextTaskNumber(tasks: readonly Pick<ScheduledTask, "id">[]): number {
+  let max = 0;
+  for (const t of tasks) {
+    const m = /^T(\d+)$/.exec(t.id);
+    if (m) max = Math.max(max, parseInt(m[1], 10));
+  }
+  return max + 1;
+}
+
 /**
  * End-to-end production run lifecycle orchestrator coordinating
  * bounded live-run admission and the full pipeline:
@@ -398,6 +493,13 @@ export class RunOrchestrator extends EventEmitter {
   private readonly activeRuns: Map<string, RunExecutionHandle> = new Map();
   private readonly runDeferreds: Map<string, Deferred<PactApprovalInput>> =
     new Map();
+  private readonly pactWaitWakers: Map<string, () => void> = new Map();
+  private readonly runStartTimes: Map<string, number> = new Map();
+  /**
+   * Remaining re-plan budget per run. Initialized from `maxReplans` when the run
+   * enters Legion and decremented on each re-plan attempt.
+   */
+  private readonly replanBudgets: Map<string, number> = new Map();
   /**
    * Every runId this orchestrator has admitted or started. It is the ownership
    * marker for the shared `globalThis.__admissionQueue`: only entries for these
@@ -474,6 +576,10 @@ export class RunOrchestrator extends EventEmitter {
 
   public isAdmissionPaused(): boolean {
     return this.isAdmissionPausedState;
+  }
+
+  public isStopped(): boolean {
+    return this.isStoppedState;
   }
 
   public pauseAdmission(): void {
@@ -891,6 +997,7 @@ export class RunOrchestrator extends EventEmitter {
     // Fatal handler for gateway quarantine
     const fatalHandler = async (payload: FatalEventPayload) => {
       fatalQuarantined = true;
+      this.pactWaitWakers.get(runId)?.();
 
       if (handle.dispatcher && !handle.dispatcher.stopped) {
         try {
@@ -926,10 +1033,16 @@ export class RunOrchestrator extends EventEmitter {
       handle,
       approvalDeferred,
       () => fatalQuarantined,
-      () => stopRequestedReason,
-      () => killedReason
+      () =>
+        stopRequestedReason ??
+        (handle as { stopRequestedReason?: string }).stopRequestedReason,
+      () =>
+        killedReason ??
+        (handle as { killedReason?: string }).killedReason
     ).finally(() => {
       this.host.unregisterFatalHandler(runId);
+      this.replanBudgets.delete(runId);
+      this.pactWaitWakers.delete(runId);
       this.runDeferreds.delete(runId);
       this.activeRuns.delete(runId);
       void this.processQueue();
@@ -959,33 +1072,40 @@ export class RunOrchestrator extends EventEmitter {
     const buildersBaseDir = path.join(runDir, "builders", "base");
     const wardenDir = path.join(runDir, "warden", "audit");
 
-    this.host.runStore.updateRun(runId, {
-      phase: "queued",
-      queuePosition: null,
-      startedAt: run?.startedAt ?? Date.now(),
-    });
-
-    // Per-run budget governor: caps are read from the run record. It is registered on the gateway so
-    // a `sandbox_exec` for this run is refused once any capped dimension is crossed, and passed to
-    // the TaskDispatcher so it gates worker/Warden prompts.
-    const initialCaps = extractBudgetCaps(run?.caps ?? null);
-    const budgetGovernor = new BudgetGovernor({
-      runId,
-      eventStore: this.host.eventStore,
-      runStore: this.host.runStore,
-      caps: initialCaps,
-    });
-    handle.budgetGovernor = budgetGovernor;
-    try {
-      (this.host.gateway as any)?.registerRunBudgetGovernor?.(runId, budgetGovernor);
-    } catch {
-      // A gateway that cannot register the governor must not abort the run.
-    }
+    const runStartedAt =
+      typeof run?.startedAt === "number" && run.startedAt > 0
+        ? run.startedAt
+        : Date.now();
+    this.runStartTimes.set(runId, runStartedAt);
+    let budgetGovernor: BudgetGovernor | undefined;
 
     try {
+      this.host.runStore.updateRun(runId, {
+        phase: "queued",
+        queuePosition: null,
+        startedAt: runStartedAt,
+      });
+
+      // Per-run budget governor: caps are read from the run record. It is registered on the gateway so
+      // a `sandbox_exec` for this run is refused once any capped dimension is crossed, and passed to
+      // the TaskDispatcher so it gates worker/Warden prompts.
+      const initialCaps = extractBudgetCaps(run?.caps ?? null);
+      budgetGovernor = new BudgetGovernor({
+        runId,
+        eventStore: this.host.eventStore,
+        runStore: this.host.runStore,
+        caps: initialCaps,
+      });
+      handle.budgetGovernor = budgetGovernor;
+      try {
+        (this.host.gateway as any)?.registerRunBudgetGovernor?.(runId, budgetGovernor);
+      } catch {
+        // A gateway that cannot register the governor must not abort the run.
+      }
+
       // 1. Exhume phase
       if (isFatal() || (lm.phase as string) === "done") {
-        return await this.finalizeAborted(runId, lm, "error", "Fatal quarantine");
+        return await this.finalizeAborted(runId, lm, "error", "Fatal quarantine", handle);
       }
 
       // A cap already crossed before dispatch must not start new work.
@@ -1002,9 +1122,25 @@ export class RunOrchestrator extends EventEmitter {
       }
 
       lm.transitionTo("exhume");
-      this.host.runStore.updateRun(runId, { phase: "exhume" });
+      this.host.runStore.updateRun(runId, {
+        phase: "exhume",
+        startedAt: runStartedAt,
+      });
+
+      const requiresReclone = Boolean(
+        (run?.metadata as Record<string, unknown> | undefined)?.requiresReclone
+      );
 
       if (!this.options.exhumeRunner) {
+        if (requiresReclone) {
+          for (const staleDir of [gitDir, buildersBaseDir, wardenDir]) {
+            if (fs.existsSync(staleDir)) {
+              try {
+                fs.rmSync(staleDir, { recursive: true, force: true });
+              } catch {}
+            }
+          }
+        }
         fs.mkdirSync(runDir, { recursive: true });
         fs.mkdirSync(buildersBaseDir, { recursive: true });
         fs.mkdirSync(wardenDir, { recursive: true });
@@ -1131,14 +1267,15 @@ export class RunOrchestrator extends EventEmitter {
           },
           boxImage,
           env: {
-            HOME: "/tmp",
-            npm_config_cache: "/tmp/.npm",
+            ...BOX_COMMAND_ENV,
           },
           ...manifestInputs,
           enableGrimoire: true,
         });
       }
       handle.deathCertificate = exhumeResult.deathCertificate;
+      // Kept for later Planner sessions (re-plan) that must register with the gateway.
+      (handle as any).exhumeBoxes = { runbox: exhumeResult.runbox, auditbox: exhumeResult.auditbox };
 
       // Capture baseline beforeInstall / beforeBuild / beforeTest for beforeAfterRows
       if (exhumeResult.deathCertificate) {
@@ -1175,7 +1312,7 @@ export class RunOrchestrator extends EventEmitter {
       }
 
       if (isFatal() || (lm.phase as string) === "done") {
-        return await this.finalizeAborted(runId, lm, "error", "Fatal quarantine");
+        return await this.finalizeAborted(runId, lm, "error", "Fatal quarantine", handle);
       }
 
       // 2. Plan phase
@@ -1306,8 +1443,34 @@ export class RunOrchestrator extends EventEmitter {
         eventStore: this.host.eventStore,
       };
 
+      const preservedPactState =
+        requiresReclone && this.host.eventStore
+          ? extractPactState(runId, this.host.eventStore)
+          : null;
+
       let pactDraft: PactDraftResult;
-      if (this.options.planRunner) {
+      if (
+        preservedPactState &&
+        preservedPactState.hasPact &&
+        preservedPactState.currentTasks.length > 0
+      ) {
+        const preservedMd =
+          preservedPactState.currentMarkdown ||
+          renderPact(preservedPactState.currentTasks);
+        pactDraft = {
+          ok: true,
+          draftId: `pact-${runId}-v${preservedPactState.latestVersion || 1}`,
+          sha256: crypto.createHash("sha256").update(preservedMd).digest("hex"),
+          markdown: preservedMd,
+          tasks: preservedPactState.currentTasks,
+          version: preservedPactState.latestVersion || 1,
+          coverage: {
+            ok: true,
+            coveredFailures: [],
+            uncoveredFailures: [],
+          },
+        };
+      } else if (this.options.planRunner) {
         pactDraft = await this.options.planRunner(planCtx);
       } else {
         try {
@@ -1344,11 +1507,13 @@ export class RunOrchestrator extends EventEmitter {
       }
       handle.pactDraft = pactDraft;
 
-      // Persist Pact metadata in RunStore
+      // Persist Pact metadata in RunStore (clearing parked/reclone flags once resumed)
       const currentRunMeta = this.host.runStore.getRun(runId);
       this.host.runStore.updateRun(runId, {
         metadata: {
           ...(currentRunMeta?.metadata ?? {}),
+          isParked: false,
+          requiresReclone: false,
           pact: pactDraft.markdown,
           pactTasks: pactDraft.tasks,
           pactDraftId: pactDraft.draftId,
@@ -1358,7 +1523,7 @@ export class RunOrchestrator extends EventEmitter {
       });
 
       if (isFatal() || (lm.phase as string) === "done") {
-        return await this.finalizeAborted(runId, lm, "error", "Fatal quarantine");
+        return await this.finalizeAborted(runId, lm, "error", "Fatal quarantine", handle);
       }
 
       // 3. Pact Review phase
@@ -1369,15 +1534,168 @@ export class RunOrchestrator extends EventEmitter {
       if (this.options.autoApprovePact === false) {
         // Await approval. The run wall clock must exclude the Pact review / approval wait
         // (Requirement 30.12), so pause the budget governor's clock across the wait.
+        const idleLimitMs = this.resolvePactIdleLimitMs();
+        const waitStartedAt = Date.now();
         budgetGovernor.pauseClockForPact();
+        let waitOutcome:
+          | { kind: "approved"; value: PactApprovalInput }
+          | { kind: "wake" }
+          | { kind: "idle_timeout" };
+        let idleTimer: ReturnType<typeof setTimeout> | null = null;
         try {
-          approvalInput = await approvalDeferred.promise;
+          waitOutcome = await new Promise<typeof waitOutcome>((resolve) => {
+            let settled = false;
+            const settle = (outcome: typeof waitOutcome) => {
+              if (settled) return;
+              settled = true;
+              if (idleTimer !== null) {
+                clearTimeout(idleTimer);
+                idleTimer = null;
+              }
+              this.pactWaitWakers.delete(runId);
+              resolve(outcome);
+            };
+
+            const scheduleIdleCheck = (delayMs: number) => {
+              if (settled) return;
+              if (idleTimer !== null) {
+                clearTimeout(idleTimer);
+              }
+              idleTimer = setTimeout(() => {
+                if (settled) return;
+                const now = Date.now();
+                let lastActivityTs = waitStartedAt;
+                try {
+                  const pactEvents = this.host.eventStore?.getEvents?.(runId, {
+                    kinds: [
+                      "pact.drafted",
+                      "pact.edited",
+                      "pact.revision",
+                      "pact.revised",
+                    ],
+                  });
+                  if (Array.isArray(pactEvents)) {
+                    for (const ev of pactEvents) {
+                      if (typeof ev.ts === "number" && ev.ts > lastActivityTs) {
+                        lastActivityTs = ev.ts;
+                      }
+                    }
+                  }
+                } catch {
+                  // Ignore event lookup failures; fall back to waitStartedAt.
+                }
+                const elapsed = Math.max(0, now - lastActivityTs);
+                if (elapsed >= idleLimitMs) {
+                  settle({ kind: "idle_timeout" });
+                } else {
+                  scheduleIdleCheck(Math.max(10, idleLimitMs - elapsed));
+                }
+              }, Math.max(10, delayMs));
+              (idleTimer as unknown as { unref?: () => void }).unref?.();
+            };
+
+            this.pactWaitWakers.set(runId, () => settle({ kind: "wake" }));
+
+            if (isFatal() || getKillReason() || getStopReason()) {
+              settle({ kind: "wake" });
+              return;
+            }
+
+            approvalDeferred.promise.then(
+              (value) => settle({ kind: "approved", value }),
+              () => settle({ kind: "wake" })
+            );
+
+            scheduleIdleCheck(idleLimitMs);
+          });
         } finally {
+          if (idleTimer !== null) {
+            clearTimeout(idleTimer);
+            idleTimer = null;
+          }
+          this.pactWaitWakers.delete(runId);
           budgetGovernor.resumeClockFromPact();
         }
+
+        if (isFatal()) {
+          return await this.finalizeAborted(
+            runId,
+            lm,
+            "error",
+            "Fatal quarantine",
+            handle
+          );
+        }
+        const killDuringPact = getKillReason();
+        if (killDuringPact) {
+          return await this.finalizeAborted(
+            runId,
+            lm,
+            "killed",
+            killDuringPact,
+            handle
+          );
+        }
+        const stopDuringPact = getStopReason();
+        if (stopDuringPact) {
+          let alreadyDone = false;
+          try {
+            const doneEvents = this.host.eventStore?.getEvents?.(runId, {
+              kinds: ["run.done"],
+              limit: 1,
+            });
+            alreadyDone = Array.isArray(doneEvents) && doneEvents.length > 0;
+          } catch {
+            alreadyDone = false;
+          }
+          return await this.executeEarlyExit(
+            runId,
+            handle,
+            "cancelled",
+            stopDuringPact,
+            gitDir,
+            runDir,
+            baseSha,
+            { skipRunDoneEvent: alreadyDone }
+          );
+        }
+        if (waitOutcome.kind === "idle_timeout") {
+          const pactService = new PactService({
+            runStore: this.host.runStore,
+            eventStore: this.host.eventStore,
+          });
+          pactService.parkRun(runId, "pact_review_idle_timeout");
+          await this.teardownProxyContainer(runId);
+          try {
+            await teardownBoxes(this.host.backend, runId);
+          } catch {}
+          const parkedResult = {
+            runId,
+            phase: "pact_review",
+            outcome: "parked",
+            parked: true,
+            endedAt: Date.now(),
+            artifactsStored: false,
+          } as unknown as FinalizeRunResult;
+          handle.finalizeResult = parkedResult;
+          return parkedResult;
+        }
+        if (waitOutcome.kind !== "approved") {
+          return await this.executeEarlyExit(
+            runId,
+            handle,
+            "cancelled",
+            "Run stopped during Pact review",
+            gitDir,
+            runDir,
+            baseSha
+          );
+        }
+        approvalInput = waitOutcome.value;
       } else {
         // Auto approve or use already-received approval
         approvalInput = {
+          pactVersion: pactDraft.version,
           approvedTaskIds: pactDraft.tasks.map((t) => t.id),
           caps: currentRunMeta?.caps ?? {},
         };
@@ -1391,6 +1709,54 @@ export class RunOrchestrator extends EventEmitter {
             caps: approvalInput.caps,
           },
         });
+      }
+
+      // Pin execution to the exact approved Pact version so Legion always runs
+      // the version the user approved rather than a later unapproved draft
+      // (Req 13.2, 13.3, 13.4, 13.8).
+      let activePactDraft: PactDraftResult = handle.pactDraft ?? pactDraft;
+      if (this.host.eventStore) {
+        try {
+          const extracted = extractPactState(runId, this.host.eventStore);
+          const pinnedVersion =
+            typeof approvalInput.pactVersion === "number"
+              ? approvalInput.pactVersion
+              : extracted.approvedRecord?.pactVersion;
+          const pinnedEntry =
+            typeof pinnedVersion === "number"
+              ? extracted.history.get(pinnedVersion)
+              : undefined;
+          if (pinnedEntry && pinnedEntry.tasks.length > 0) {
+            const pinnedMd =
+              pinnedEntry.markdown || renderPact(pinnedEntry.tasks);
+            activePactDraft = {
+              ...activePactDraft,
+              version: pinnedEntry.version,
+              tasks: pinnedEntry.tasks,
+              markdown: pinnedMd,
+              sha256: crypto.createHash("sha256").update(pinnedMd).digest("hex"),
+            };
+            handle.pactDraft = activePactDraft;
+          } else if (
+            typeof pinnedVersion !== "number" &&
+            extracted.hasPact &&
+            extracted.currentTasks.length > 0 &&
+            extracted.latestVersion >= (activePactDraft.version ?? 1)
+          ) {
+            const latestMd =
+              extracted.currentMarkdown || renderPact(extracted.currentTasks);
+            activePactDraft = {
+              ...activePactDraft,
+              version: extracted.latestVersion,
+              tasks: extracted.currentTasks,
+              markdown: latestMd,
+              sha256: crypto.createHash("sha256").update(latestMd).digest("hex"),
+            };
+            handle.pactDraft = activePactDraft;
+          }
+        } catch {
+          // Keep handle.pactDraft / pactDraft on read error
+        }
       }
 
       // A Pact approval may raise (or lower) the caps. Update the running governor's caps in place so
@@ -1411,10 +1777,10 @@ export class RunOrchestrator extends EventEmitter {
       }
 
       const approvedTaskIds =
-        approvalInput.approvedTaskIds ?? pactDraft.tasks.map((t) => t.id);
+        approvalInput.approvedTaskIds ?? activePactDraft.tasks.map((t) => t.id);
 
       if (isFatal() || (lm.phase as string) === "done") {
-        return await this.finalizeAborted(runId, lm, "error", "Fatal quarantine");
+        return await this.finalizeAborted(runId, lm, "error", "Fatal quarantine", handle);
       }
 
       // 4. Legion phase
@@ -1422,14 +1788,17 @@ export class RunOrchestrator extends EventEmitter {
       this.host.runStore.updateRun(runId, { phase: "legion" });
 
       const scheduler = new Scheduler({
-        pact: pactDraft.markdown,
-        tasks: pactDraft.tasks,
+        pact: activePactDraft.markdown,
+        tasks: activePactDraft.tasks,
         runId,
         approvedTaskIds,
         pactApproved: true,
-        pactVersion: pactDraft.version,
+        pactVersion: activePactDraft.version,
         runParallelCap:
-          typeof approvalInput.caps?.runParallelCap === "number"
+          typeof approvalInput.budget?.maxParallel === "number" &&
+          approvalInput.budget.maxParallel > 0
+            ? (approvalInput.budget.maxParallel as number)
+            : typeof approvalInput.caps?.runParallelCap === "number"
             ? (approvalInput.caps.runParallelCap as number)
             : typeof approvalInput.caps?.maxParallelTasks === "number"
             ? (approvalInput.caps.maxParallelTasks as number)
@@ -1440,6 +1809,9 @@ export class RunOrchestrator extends EventEmitter {
       });
       handle.scheduler = scheduler;
 
+      // Bounded re-plan budget for this run (default 1, clamped 0..3; 0 disables).
+      this.replanBudgets.set(runId, this.resolveMaxReplans());
+
       const dispatcher = new TaskDispatcher({
         runId,
         scheduler,
@@ -1449,6 +1821,18 @@ export class RunOrchestrator extends EventEmitter {
         gitDir,
         baseSha,
         boxImage: this.resolveBoxImage(this.host.backend),
+        baselineTestsPassed:
+          handle.deathCertificate?.test?.status === "passed"
+            ? true
+            : handle.deathCertificate?.test?.status === "failed"
+            ? false
+            : null,
+        baselineTestsNotRunDueToInstallFailure:
+          handle.deathCertificate?.test?.status !== "passed" &&
+          handle.deathCertificate?.test?.status !== "failed" &&
+          handle.deathCertificate?.install?.status === "failed",
+        baselineTestsStatus: handle.deathCertificate?.test?.status ?? null,
+        baselineTestOutput: handle.deathCertificate?.test?.errorExcerpt ?? null,
         workerRunner: this.options.workerRunner,
         wardenRunner: this.options.wardenRunner,
         wardenReviewer: this.options.wardenReviewer,
@@ -1457,13 +1841,18 @@ export class RunOrchestrator extends EventEmitter {
         emitEvent: (evt) => {
           this.emitEvent(evt as any);
         },
+        // Bounded re-plan: when the run would drain with a failed task, give the
+        // Necromancer one chance to add tasks from the real failure evidence.
+        onBeforeComplete: async () => {
+          return await this.tryReplanBeforeComplete(runId, handle);
+        },
       });
       handle.dispatcher = dispatcher;
 
       const dispatchResult = await dispatcher.run();
 
       if (isFatal()) {
-        return await this.finalizeAborted(runId, lm, "error", "Fatal quarantine");
+        return await this.finalizeAborted(runId, lm, "error", "Fatal quarantine", handle);
       }
 
       const killReason = (handle as any).killedReason ?? getKillReason();
@@ -1517,20 +1906,73 @@ export class RunOrchestrator extends EventEmitter {
         scheduler,
       };
 
-      let finalCheckRes: FinalCheckResult;
-      if (this.options.finalCheckRunner) {
-        finalCheckRes = await this.options.finalCheckRunner(finalCheckCtx);
-      } else {
-        finalCheckRes = await this.defaultFinalCheckRunner(finalCheckCtx);
-      }
+      const runFinalCheck = async (): Promise<FinalCheckResult> =>
+        this.options.finalCheckRunner
+          ? await this.options.finalCheckRunner(finalCheckCtx)
+          : await this.defaultFinalCheckRunner(finalCheckCtx);
+
+      let finalCheckRes: FinalCheckResult = await runFinalCheck();
       handle.finalCheckResult = finalCheckRes;
 
+      // Every task merged but the repository still fails its own check: that is
+      // the same dead end as a failed task. Re-plan once from the final check's
+      // real output, run the added tasks, and check again.
+      while (!this.isFinalCheckPassed(finalCheckRes)) {
+        if (
+          isFatal() ||
+          (handle as any).killedReason ||
+          getKillReason() ||
+          (handle as any).stopRequestedReason ||
+          getStopReason() ||
+          dispatcher.stopped ||
+          dispatcher.gracefulStopped ||
+          scheduler.isStopRequested ||
+          scheduler.isBudgetExceeded ||
+          this.budgetBlocksDispatch(budgetGovernor, scheduler)
+        ) {
+          break;
+        }
+        const replanned = await this.tryReplanAfterFinalCheck(runId, handle, finalCheckRes);
+        if (!replanned) {
+          break;
+        }
+        this.emitEvent({
+          runId,
+          kind: "final_check.result",
+          actor: "RunOrchestrator",
+          data: {
+            passed: false,
+            installPassed: finalCheckRes.installPassed,
+            buildPassed: finalCheckRes.buildPassed,
+            hasBuild: finalCheckRes.hasBuild,
+            testsPassed: finalCheckRes.testsPassed,
+            hasTests: finalCheckRes.hasTests,
+            superseded: true,
+          },
+        });
+        const again = await dispatcher.run();
+        if (
+          again.status === "stopped" ||
+          again.status === "failed" ||
+          isFatal() ||
+          (handle as any).killedReason ||
+          getKillReason() ||
+          (handle as any).stopRequestedReason ||
+          getStopReason()
+        ) {
+          break;
+        }
+        finalCheckRes = await runFinalCheck();
+        handle.finalCheckResult = finalCheckRes;
+      }
+
+      const finalCheckPassed = this.isFinalCheckPassed(finalCheckRes);
       this.emitEvent({
         runId,
         kind: "final_check.result",
         actor: "RunOrchestrator",
         data: {
-          passed: finalCheckRes.passed ?? finalCheckRes.ok ?? false,
+          passed: finalCheckPassed,
           installPassed: finalCheckRes.installPassed,
           buildPassed: finalCheckRes.buildPassed,
           hasBuild: finalCheckRes.hasBuild,
@@ -1540,7 +1982,51 @@ export class RunOrchestrator extends EventEmitter {
       });
 
       if (isFatal()) {
-        return await this.finalizeAborted(runId, lm, "error", "Fatal quarantine");
+        return await this.finalizeAborted(runId, lm, "error", "Fatal quarantine", handle);
+      }
+
+      const postCheckKillReason = (handle as any).killedReason ?? getKillReason();
+      if (postCheckKillReason || (lm.outcome as string | null) === "killed") {
+        lm.setOutcome("killed");
+        return await this.executeEarlyExit(
+          runId,
+          handle,
+          "killed",
+          postCheckKillReason ?? "Killed",
+          gitDir,
+          runDir,
+          baseSha
+        );
+      }
+
+      const postCheckStopReason =
+        (handle as any).stopRequestedReason ?? getStopReason();
+      const postCheckBudgetExceeded =
+        scheduler.isBudgetExceeded ||
+        this.budgetBlocksDispatch(budgetGovernor, scheduler);
+      if (
+        postCheckStopReason ||
+        dispatcher.stopped ||
+        dispatcher.gracefulStopped ||
+        scheduler.isStopRequested ||
+        postCheckBudgetExceeded
+      ) {
+        const earlyOutcome: RunOutcome = postCheckBudgetExceeded
+          ? "budget_stopped"
+          : "cancelled";
+        lm.setOutcome(earlyOutcome);
+        return await this.executeEarlyExit(
+          runId,
+          handle,
+          earlyOutcome,
+          postCheckStopReason ??
+            scheduler.stopReason ??
+            scheduler.budgetReason ??
+            (postCheckBudgetExceeded ? "Budget exceeded" : "Stopped"),
+          gitDir,
+          runDir,
+          baseSha
+        );
       }
 
       // 6. Report phase
@@ -1548,42 +2034,44 @@ export class RunOrchestrator extends EventEmitter {
       this.host.runStore.updateRun(runId, { phase: "report" });
 
       const taskSummary = scheduler.getSummary();
-      const allTasks = scheduler.getTasks();
+      const mappedTasks = this.mapSchedulerTasksForReport(scheduler);
 
       const evaluatedOutcome = evaluateReportOutcome({
         outcome: lm.outcome ?? undefined,
         installPassed: finalCheckRes.installPassed,
         buildPassed: finalCheckRes.buildPassed,
+        hasBuild: finalCheckRes.hasBuild,
         testsPassed: finalCheckRes.testsPassed,
         hasTests: finalCheckRes.hasTests,
-        tasks: allTasks.map((t: any) => ({
-          id: t.id,
-          state: t.state,
-          merged: t.state === "merged",
-          failed: t.state === "failed",
-          abandoned: t.state === "abandoned",
-          skipped: t.state === "skipped",
-        })),
+        tasks: mappedTasks,
         mergedTasksCount: taskSummary.merged,
         failedTasksCount: taskSummary.failed,
-        totalTasksCount: allTasks.length,
+        totalTasksCount: mappedTasks.length,
       });
       lm.setOutcome(evaluatedOutcome);
 
+      const repoMeta = this.resolveRepoReportMeta(runId, handle, baseSha);
+      const integrationHead = await this.resolveIntegrationHead(
+        runId,
+        gitDir,
+        finalCheckRes
+      );
+
       const reportArtifacts = buildReportStepArtifacts({
         runId,
+        owner: repoMeta.owner,
+        repo: repoMeta.repo,
+        baseSha: repoMeta.baseSha,
+        integrationHead,
+        engineVersion,
         outcome: evaluatedOutcome,
         installPassed: finalCheckRes.installPassed,
         buildPassed: finalCheckRes.buildPassed,
+        hasBuild: finalCheckRes.hasBuild,
         testsPassed: finalCheckRes.testsPassed,
         hasTests: finalCheckRes.hasTests,
         verifyResult: {
-          passed: Boolean(
-            finalCheckRes.passed ??
-              finalCheckRes.ok ??
-              (finalCheckRes.buildPassed &&
-                (finalCheckRes.testsPassed || !finalCheckRes.hasTests))
-          ),
+          passed: finalCheckPassed,
           installPassed: finalCheckRes.installPassed,
           buildPassed: finalCheckRes.buildPassed,
           hasBuild: finalCheckRes.hasBuild,
@@ -1591,11 +2079,7 @@ export class RunOrchestrator extends EventEmitter {
           hasTests: finalCheckRes.hasTests,
         },
         deathCertificate: handle.deathCertificate,
-        tasks: allTasks.map((t: any) => ({
-          id: t.id,
-          state: t.state,
-          merged: t.state === "merged",
-        })),
+        tasks: mappedTasks,
       });
 
       const collector = new ArtifactCollector({
@@ -1635,10 +2119,15 @@ export class RunOrchestrator extends EventEmitter {
             markdown: reportArtifacts.report.markdown,
             findings: reportArtifacts.report.data,
           },
-          events: this.host.eventStore
-            ? this.host.eventStore.getEvents(runId)
-            : [],
+          skipEvents: true,
         });
+        // Freeze the events artifact from the events recorded so far. Later
+        // events (run.done, admin.publish) append to the run's top-level
+        // events.ndjson, never to this frozen artifact, so its hash holds.
+        await collector.collectEventsSnapshot(
+          this.host.eventStore ? this.host.eventStore.getEvents(runId) : []
+        );
+        manifest = collector.getManifest();
       } catch (_err) {
         // Fallback artifact generation
         manifest = await collector.collectAll({
@@ -1647,6 +2136,7 @@ export class RunOrchestrator extends EventEmitter {
           certificate: handle.deathCertificate,
           report: { markdown: reportArtifacts.report.markdown },
           events: [],
+          skipEvents: Boolean(collector.getArtifact("events")),
         });
       }
       handle.manifest = manifest;
@@ -1735,7 +2225,7 @@ export class RunOrchestrator extends EventEmitter {
         outcome: evaluatedOutcome,
         manifest,
         artifactsStored: true,
-        startedAt: currentRun?.startedAt ?? undefined,
+        ...this.resolveFinalizeTiming(runId),
       });
       handle.finalizeResult = finalizeResult;
 
@@ -1746,7 +2236,124 @@ export class RunOrchestrator extends EventEmitter {
       });
 
       return finalizeResult;
+    } catch (err) {
+      if (handle.finalizeResult) {
+        return handle.finalizeResult;
+      }
+
+      const existingDone = this.findRunDoneEvent(runId);
+      if (existingDone) {
+        const doneData = (existingDone.data ?? {}) as Record<string, unknown>;
+        const existingResult: FinalizeRunResult = {
+          runId,
+          outcome: (doneData.outcome as RunOutcome) ?? lm.outcome ?? "error",
+          durationMs:
+            typeof doneData.durationMs === "number" ? doneData.durationMs : 0,
+          manifest:
+            (doneData.manifest as FinalizeRunResult["manifest"]) ??
+            (handle.manifest as FinalizeRunResult["manifest"]) ??
+            {},
+          boxesDestroyed: Array.isArray(doneData.boxesDestroyed)
+            ? (doneData.boxesDestroyed as string[])
+            : [],
+          residualVerification:
+            (doneData.residualVerification as FinalizeRunResult["residualVerification"]) ?? {
+              verified: true,
+              residualProcessesCount: 0,
+              residualMountsCount: 0,
+              residualBoxesCount: 0,
+              destroyedBoxes: [],
+              residualBoxIds: [],
+              residualProcesses: [],
+              residualMounts: [],
+            },
+          event: existingDone as FinalizeRunResult["event"],
+        };
+        handle.finalizeResult = existingResult;
+        return existingResult;
+      }
+
+      if (isFatal()) {
+        return await this.finalizeAborted(
+          runId,
+          lm,
+          "error",
+          "Fatal quarantine",
+          handle
+        );
+      }
+
+      const killReason = (handle as any).killedReason ?? getKillReason();
+      if (killReason || lm.outcome === "killed") {
+        lm.setOutcome("killed");
+        return await this.executeEarlyExit(
+          runId,
+          handle,
+          "killed",
+          killReason ?? "Killed",
+          gitDir,
+          runDir,
+          baseSha
+        );
+      }
+
+      const stopReason = (handle as any).stopRequestedReason ?? getStopReason();
+      const budgetExceeded =
+        handle.scheduler?.isBudgetExceeded ||
+        this.budgetBlocksDispatch(budgetGovernor, handle.scheduler);
+      if (
+        stopReason ||
+        handle.dispatcher?.stopped ||
+        handle.dispatcher?.gracefulStopped ||
+        handle.scheduler?.isStopRequested ||
+        budgetExceeded
+      ) {
+        const earlyOutcome: RunOutcome = budgetExceeded
+          ? "budget_stopped"
+          : "cancelled";
+        lm.setOutcome(earlyOutcome);
+        return await this.executeEarlyExit(
+          runId,
+          handle,
+          earlyOutcome,
+          stopReason ??
+            handle.scheduler?.stopReason ??
+            handle.scheduler?.budgetReason ??
+            (budgetExceeded ? "Budget exceeded" : "Stopped"),
+          gitDir,
+          runDir,
+          baseSha
+        );
+      }
+
+      const errorObj = err instanceof Error ? err : new Error(String(err));
+      handle.error = errorObj;
+      const rawMessage =
+        errorObj.message || String(err) || "Unrecoverable run error";
+      const safeReason =
+        redactText(rawMessage).trim() || "Unrecoverable run error";
+
+      if ((lm.phase as string) === "done") {
+        return await this.finalizeAborted(runId, lm, "error", safeReason, handle);
+      }
+
+      return await this.executeEarlyExit(
+        runId,
+        handle,
+        "error",
+        safeReason,
+        gitDir,
+        runDir,
+        baseSha
+      );
     } finally {
+      this.runStartTimes.delete(runId);
+      this.replanBudgets.delete(runId);
+      try {
+        handle.dispatcher?.dispose?.();
+      } catch {
+        // ignore dispose errors
+      }
       // The run is over: drop its gateway registrations so a later run cannot inherit them.
       try {
         (this.host.gateway as any)?.clearRunGracefulStop?.(runId);
@@ -1779,6 +2386,18 @@ export class RunOrchestrator extends EventEmitter {
       return latestData?.answer === "Push";
     } catch {
       return false;
+    }
+  }
+
+  /** Returns the latest `run.done` event recorded for this run, if any. */
+  private findRunDoneEvent(runId: string): EventEnvelope | undefined {
+    const store = this.host.eventStore;
+    if (!store || typeof store.getEvents !== "function") return undefined;
+    try {
+      const events = store.getEvents(runId, { kind: "run.done" });
+      return events.length > 0 ? events[events.length - 1] : undefined;
+    } catch {
+      return undefined;
     }
   }
 
@@ -1846,7 +2465,8 @@ export class RunOrchestrator extends EventEmitter {
     reason: string,
     gitDir: string,
     runDir: string,
-    baseSha: string
+    baseSha: string,
+    options?: { skipRunDoneEvent?: boolean }
   ): Promise<FinalizeRunResult> {
     const lm = handle.lifecycleManager;
     lm.setOutcome(outcome);
@@ -1858,21 +2478,35 @@ export class RunOrchestrator extends EventEmitter {
       // Nothing to do: preserved worker worktrees stay in place on disk.
     }
 
-    if (lm.phase !== "report" && lm.canTransitionTo("report", { isEarlyExit: true, reason })) {
+    if (
+      !options?.skipRunDoneEvent &&
+      lm.phase !== "report" &&
+      lm.canTransitionTo("report", { isEarlyExit: true, reason })
+    ) {
       try {
         lm.transitionTo("report", { isEarlyExit: true, reason, outcome });
         this.host.runStore.updateRun(runId, { phase: "report" });
       } catch {}
     }
 
+    const repoMeta = this.resolveRepoReportMeta(runId, handle, baseSha);
+    const integrationHead = await this.resolveIntegrationHead(runId, gitDir);
+    const schedulerTasks = this.mapSchedulerTasksForReport(handle.scheduler);
+
     const reportArtifacts = buildReportStepArtifacts({
       runId,
+      owner: repoMeta.owner,
+      repo: repoMeta.repo,
+      baseSha: repoMeta.baseSha,
+      integrationHead,
+      engineVersion,
       outcome,
       installPassed: outcome === "healthy_already" ? true : false,
       buildPassed: outcome === "healthy_already" ? true : false,
       testsPassed: outcome === "healthy_already" ? true : false,
       hasTests: outcome === "healthy_already" ? true : false,
       deathCertificate: handle.deathCertificate,
+      ...(schedulerTasks.length > 0 ? { tasks: schedulerTasks } : {}),
     });
 
     const collector = new ArtifactCollector({
@@ -1885,6 +2519,23 @@ export class RunOrchestrator extends EventEmitter {
       },
     });
 
+    const safeReason = reason ? redactText(reason).trim() : "";
+    let reportMarkdown = reportArtifacts.report.markdown;
+    if (safeReason) {
+      const outcomeLine = `- **Outcome:** ${outcome}`;
+      if (reportMarkdown.includes(outcomeLine)) {
+        reportMarkdown = reportMarkdown.replace(
+          outcomeLine,
+          `${outcomeLine}\n- **Reason:** ${safeReason}`
+        );
+      } else {
+        reportMarkdown = `${reportMarkdown}\n- **Reason:** ${safeReason}\n`;
+      }
+    }
+    const reportFindings = safeReason
+      ? { ...reportArtifacts.report.data, reason: safeReason }
+      : reportArtifacts.report.data;
+
     let manifest: ArtifactManifest;
     try {
       manifest = await collector.collectAll({
@@ -1892,11 +2543,17 @@ export class RunOrchestrator extends EventEmitter {
         spec: { tasks: handle.pactDraft?.markdown ?? "" },
         certificate: handle.deathCertificate,
         report: {
-          markdown: reportArtifacts.report.markdown,
-          findings: reportArtifacts.report.data,
+          markdown: reportMarkdown,
+          findings: reportFindings,
         },
-        events: this.host.eventStore ? this.host.eventStore.getEvents(runId) : [],
+        skipEvents: true,
       });
+      // Freeze the events artifact from the events recorded so far; later
+      // events append to the top-level log, never to this artifact.
+      await collector.collectEventsSnapshot(
+        this.host.eventStore ? this.host.eventStore.getEvents(runId) : []
+      );
+      manifest = collector.getManifest();
     } catch {
       manifest = collector.getManifest();
     }
@@ -1912,12 +2569,20 @@ export class RunOrchestrator extends EventEmitter {
       backend: this.host.backend,
       lifecycleManager: lm,
       emit: (evt) => {
+        if (
+          options?.skipRunDoneEvent &&
+          (evt.kind === "run.done" ||
+            (evt.kind === "run.phase" && (evt.data as Record<string, unknown>)?.to === "done"))
+        ) {
+          return;
+        }
         this.emitEvent(evt as any);
       },
       outcome,
       manifest,
       artifactsStored: true,
       reason,
+      ...this.resolveFinalizeTiming(runId),
     });
     handle.finalizeResult = finalizeResult;
 
@@ -1934,7 +2599,8 @@ export class RunOrchestrator extends EventEmitter {
     runId: string,
     lm: LifecycleManager,
     outcome: RunOutcome,
-    reason: string
+    reason: string,
+    handle?: RunExecutionHandle
   ): Promise<FinalizeRunResult> {
     lm.setOutcome(outcome);
     if (lm.phase !== "done" && lm.canTransitionTo("done")) {
@@ -1957,7 +2623,11 @@ export class RunOrchestrator extends EventEmitter {
       outcome,
       reason,
       artifactsStored: true,
+      ...this.resolveFinalizeTiming(runId),
     });
+    if (handle) {
+      handle.finalizeResult = result;
+    }
 
     this.host.runStore.updateRun(runId, {
       phase: "done",
@@ -1966,6 +2636,1192 @@ export class RunOrchestrator extends EventEmitter {
     });
 
     return result;
+  }
+
+  private mapSchedulerTasksForReport(scheduler?: Scheduler): Array<{
+    id: string;
+    state: string;
+    merged: boolean;
+    failed: boolean;
+    abandoned: boolean;
+    skipped: boolean;
+    reason?: string;
+    supersedes?: string;
+  }> {
+    if (!scheduler || typeof scheduler.getTasks !== "function") {
+      return [];
+    }
+    return scheduler.getTasks().map((t) => ({
+      id: t.id,
+      state: t.state,
+      merged: t.state === "merged",
+      failed: t.state === "failed",
+      abandoned: t.state === "abandoned",
+      skipped: t.state === "skipped",
+      ...(t.rejectionReason ? { reason: t.rejectionReason } : {}),
+      ...(t.supersedes ? { supersedes: t.supersedes } : {}),
+    }));
+  }
+
+  /** Resolves the clamped per-run re-plan budget (default 1, 0..3; 0 disables). */
+  private resolveMaxReplans(): number {
+    const raw = this.options.maxReplans;
+    const n = typeof raw === "number" && Number.isFinite(raw) ? Math.floor(raw) : 1;
+    return Math.max(0, Math.min(3, n));
+  }
+
+  /**
+   * Resolves the Pact review idle limit (Requirement 13.6, 30.2).
+   * Checks explicit orchestrator options, then any already-instantiated
+   * SettingsStore (`pactIdleLimitMs`), falling back to DEFAULT_PACT_IDLE_LIMIT_MS.
+   */
+  private resolvePactIdleLimitMs(): number {
+    const explicit = this.options.pactIdleLimitMs;
+    if (typeof explicit === "number" && Number.isFinite(explicit) && explicit > 0) {
+      return Math.floor(explicit);
+    }
+    const g = globalThis as unknown as {
+      __settingsStore?: { getSetting?: (key: string) => unknown };
+      __sharedSettingsStore?: { getSetting?: (key: string) => unknown };
+    };
+    const store = g.__settingsStore ?? g.__sharedSettingsStore;
+    if (store && typeof store.getSetting === "function") {
+      try {
+        const val = store.getSetting("pactIdleLimitMs");
+        if (typeof val === "number" && Number.isFinite(val) && val > 0) {
+          return Math.floor(val);
+        }
+      } catch {
+        // Fall through to default if settings store cannot be read.
+      }
+    }
+    return DEFAULT_PACT_IDLE_LIMIT_MS;
+  }
+
+  private isFinalCheckPassed(res: FinalCheckResult): boolean {
+    return Boolean(
+      res.passed ??
+        res.ok ??
+        (res.installPassed === true &&
+          (res.hasBuild === false || res.buildPassed === true) &&
+          (res.hasTests === false || res.testsPassed === true))
+    );
+  }
+
+  private isRunHaltedForReplan(
+    handle: RunExecutionHandle,
+    scheduler: Scheduler
+  ): boolean {
+    return (
+      scheduler.isStopRequested ||
+      scheduler.isBudgetExceeded ||
+      this.isStoppedState ||
+      Boolean((handle as any).stopRequestedReason) ||
+      Boolean((handle as any).killedReason)
+    );
+  }
+
+  /**
+   * Bounded re-plan: called by the dispatcher before the run drains. When a task
+   * failed at maxAttempts (or stalled) and the re-plan budget is not used up, the
+   * Necromancer adds tasks from the real failure evidence instead of letting the
+   * run go partial. Returns true when tasks were added and the loop must keep running.
+   */
+  private async tryReplanBeforeComplete(
+    runId: string,
+    handle: RunExecutionHandle
+  ): Promise<boolean> {
+    const scheduler = handle.scheduler;
+    const skip = (reason: string, taskId?: string): false => {
+      this.emitEvent({
+        runId,
+        kind: "replan.skipped",
+        actor: "necromancer",
+        data: { reason, ...(taskId ? { taskId } : {}), refs: [] },
+      });
+      return false;
+    };
+    if (!scheduler) {
+      return false;
+    }
+    const stalledTasks = scheduler
+      .getTasks()
+      .filter(
+        (t) =>
+          t.state === "rejected" &&
+          /^stalled:/i.test(t.rejectionReason ?? "")
+      );
+    const failed = [...scheduler.getFailedTasks(), ...stalledTasks];
+    // Kill / stop / budget stops never re-plan.
+    if (this.isRunHaltedForReplan(handle, scheduler)) {
+      return failed.length > 0 ? skip("stopped") : false;
+    }
+
+    const budget = this.replanBudgets.get(runId) ?? 0;
+    if (budget <= 0) {
+      return failed.length > 0 ? skip("budget_used") : false;
+    }
+
+    if (failed.length === 0) {
+      return false;
+    }
+    const task = pickReplanTarget(scheduler.getTasks(), failed);
+    this.emitEvent({
+      runId,
+      kind: "replan.started",
+      actor: "necromancer",
+      data: { taskId: task.id, refs: [] },
+    });
+
+    // Consume one unit of the re-plan budget for this attempt.
+    this.replanBudgets.set(runId, budget - 1);
+
+    const evidence = this.buildReplanEvidence(runId, scheduler, task);
+    let added: PactTask[];
+    try {
+      added = await this.runReplanPlanner(
+        runId,
+        handle,
+        evidence.prompt,
+        evidence.coverageTasks
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return skip(`planner_failed: ${redactText(msg).slice(0, 400)}`, task.id);
+    }
+    if (this.isRunHaltedForReplan(handle, scheduler)) {
+      return skip("stopped", task.id);
+    }
+    if (!Array.isArray(added) || added.length === 0) {
+      return skip("planner_added_no_tasks", task.id);
+    }
+    // A Planner that forgets `- supersedes:` would leave the failed task, and
+    // every task blocked behind it, failed even after its replacement merges.
+    // The added tasks replace the failed chain, so name it for them.
+    if (!added.some((t) => typeof t.supersedes === "string" && t.supersedes.trim().length > 0)) {
+      added = added.map((t) => ({ ...t, supersedes: evidence.replacedIds.join(", ") }));
+    }
+
+    const approval = await this.decideReplanApproval(runId, handle, added);
+    if (!approval.approved) {
+      return skip("not_approved", task.id);
+    }
+    if (this.isRunHaltedForReplan(handle, scheduler)) {
+      return skip("stopped", task.id);
+    }
+
+    const result = scheduler.addTasks(added);
+    if (result.added.length === 0) {
+      const rejected = (result as { rejected?: unknown }).rejected;
+      return skip(
+        `tasks_rejected: ${redactText(JSON.stringify(rejected ?? null)).slice(0, 400)}`,
+        task.id
+      );
+    }
+
+    this.commitApprovedReplanTasks(runId, handle, result.added, approval.actor);
+
+    // The live planner path emits pact.revised inside revisePactWithPlanner; the
+    // injected planRunner path does not, so emit it here with the added tasks.
+    if (this.options.planRunner) {
+      this.emitEvent({
+        runId,
+        kind: "pact.revised",
+        actor: "planner",
+        data: {
+          pactVersion: handle.pactDraft?.version ?? 1,
+          tasks: result.added,
+          feedback: evidence.prompt,
+          refs: [],
+        },
+      });
+    }
+
+    return true;
+  }
+
+  /**
+   * Re-plan after a failed final check (all tasks merged, the repository's own
+   * install, build or tests still fail). Uses the same budget, Planner session,
+   * approval and scheduling path as a re-plan after a failed task.
+   */
+  private async tryReplanAfterFinalCheck(
+    runId: string,
+    handle: RunExecutionHandle,
+    finalCheckRes: FinalCheckResult
+  ): Promise<boolean> {
+    const scheduler = handle.scheduler;
+    if (!scheduler) return false;
+    const skip = (reason: string): false => {
+      this.emitEvent({
+        runId,
+        kind: "replan.skipped",
+        actor: "necromancer",
+        data: { reason, trigger: "final_check", refs: [] },
+      });
+      return false;
+    };
+    if (scheduler.isStopRequested || scheduler.isBudgetExceeded || this.isStoppedState) {
+      return skip("stopped");
+    }
+    if (finalCheckRes.installPassed === false) {
+      // A repository that no longer installs needs a dependency task, which the
+      // failed-task path already covers; the final check has nothing new to add.
+    }
+    const budget = this.replanBudgets.get(runId) ?? 0;
+    if (budget <= 0) {
+      return skip("budget_used");
+    }
+    this.replanBudgets.set(runId, budget - 1);
+    this.emitEvent({
+      runId,
+      kind: "replan.started",
+      actor: "necromancer",
+      data: { trigger: "final_check", refs: [] },
+    });
+
+    const rows = ((finalCheckRes as any).details?.beforeAfterRows ?? []) as Array<{
+      key?: string;
+      label?: string;
+      after?: { status?: string; command?: string; output?: string | null; exitCode?: number | null };
+    }>;
+    const failingRows = rows.filter(
+      (r) => r?.after && typeof r.after.status === "string" && /fail/i.test(r.after.status)
+    );
+    const coverageTasks: PactTask[] = scheduler
+      .getTasks()
+      .map((t) => this.scheduledTaskToPactTask(t));
+    const merged = scheduler.getMergedTasks();
+    const files = this.listRepoFilesAtHead(runId);
+
+    const lines: string[] = [];
+    lines.push("# Re-plan after a failed final check");
+    lines.push("");
+    lines.push(
+      "Every approved task merged, but the repository's own final check still fails. " +
+        "Add ADDITIONAL tasks only, in the existing Pact grammar, that make it pass. New task " +
+        "ids continue after the highest existing id. Added tasks may list test files in `files` " +
+        "(for example to replace APIs removed from the language or its test framework), may " +
+        "depend only on merged tasks or each other, and must not weaken, skip or delete tests."
+    );
+    lines.push("");
+    lines.push("## Failing final-check steps");
+    for (const r of failingRows) {
+      const out = typeof r.after?.output === "string" ? r.after.output : "";
+      const tail = redactText(out.split("\n").slice(-80).join("\n"));
+      lines.push(`### ${r.label ?? r.key ?? "step"}: \`${r.after?.command ?? ""}\` (exit ${r.after?.exitCode ?? "unknown"})`);
+      lines.push("```");
+      lines.push(tail.trim().length > 0 ? tail : "(no output recorded)");
+      lines.push("```");
+    }
+    if (failingRows.length === 0) {
+      lines.push("(no failing step output recorded)");
+    }
+    lines.push("");
+    lines.push("## Merged tasks");
+    for (const t of merged) {
+      lines.push(`- ${t.id}: ${t.title}`);
+    }
+    lines.push("");
+    lines.push("## Repository files at the integration head");
+    lines.push(files.slice(0, 400).join("\n"));
+    const prompt = lines.join("\n");
+
+    let added: PactTask[];
+    try {
+      added = await this.runReplanPlanner(runId, handle, prompt, coverageTasks);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return skip(`planner_failed: ${redactText(msg).slice(0, 400)}`);
+    }
+    if (this.isRunHaltedForReplan(handle, scheduler)) {
+      return skip("stopped");
+    }
+    if (!Array.isArray(added) || added.length === 0) {
+      return skip("planner_added_no_tasks");
+    }
+    const approval = await this.decideReplanApproval(runId, handle, added);
+    if (!approval.approved) {
+      return skip("not_approved");
+    }
+    if (this.isRunHaltedForReplan(handle, scheduler)) {
+      return skip("stopped");
+    }
+    const result = scheduler.addTasks(added);
+    if (result.added.length === 0) {
+      return skip(
+        `tasks_rejected: ${redactText(JSON.stringify((result as { rejected?: unknown }).rejected ?? null)).slice(0, 400)}`
+      );
+    }
+    this.commitApprovedReplanTasks(runId, handle, result.added, approval.actor);
+    if (this.options.planRunner) {
+      this.emitEvent({
+        runId,
+        kind: "pact.revised",
+        actor: "planner",
+        data: {
+          pactVersion: handle.pactDraft?.version ?? 1,
+          tasks: result.added,
+          feedback: prompt,
+          refs: [],
+        },
+      });
+    }
+    return true;
+  }
+
+  /** Builds the revision prompt from the real failure evidence and coverage tasks. */
+  private buildReplanEvidence(
+    runId: string,
+    scheduler: Scheduler,
+    task: ScheduledTask
+  ): { prompt: string; coverageTasks: PactTask[]; replacedIds: string[] } {
+    const merged = scheduler.getMergedTasks();
+    const coverageTasks: PactTask[] = scheduler
+      .getTasks()
+      .map((t) => this.scheduledTaskToPactTask(t));
+
+    const reasons = this.collectRejectionReasons(runId, task.id);
+    const tail = this.collectFailingCommandTail(runId, task.id);
+    const files = this.listRepoFilesAtHead(runId);
+    const taskFiles = task.filesInScope.length ? task.filesInScope : task.files;
+
+    const lines: string[] = [];
+    lines.push("# Re-plan after a failed task");
+    lines.push("");
+    // A re-plan task that failed in turn still carries the ids it was meant to
+    // replace; the next re-plan supersedes the whole chain, so one merge clears it.
+    const allTasks = scheduler.getTasks();
+    const chain = supersededChain(allTasks, task.id).filter((id) => {
+      const t = allTasks.find((x) => x.id === id);
+      return (
+        t !== undefined &&
+        (t.state === "failed" || t.state === "blocked" || t.state === "rejected")
+      );
+    });
+    // Scope blocked/pending dependents transitively to tasks depending on this
+    // failure chain, rather than grabbing unrelated branches.
+    const failureSeeds = new Set<string>([task.id, ...chain]);
+    const blockedByFailure = new Set<string>();
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const candidate of allTasks) {
+        if (
+          (candidate.state === "blocked" || candidate.state === "pending") &&
+          !blockedByFailure.has(candidate.id) &&
+          candidate.dependencies.some(
+            (depId) => failureSeeds.has(depId) || blockedByFailure.has(depId)
+          )
+        ) {
+          blockedByFailure.add(candidate.id);
+          grew = true;
+        }
+      }
+    }
+    const blockedDependents = [...blockedByFailure];
+    const supersedeIds = [...new Set([task.id, ...chain, ...blockedDependents])];
+    const blockers = this.collectBlockerReports(runId, task.id);
+    lines.push(
+      `The task below failed after exhausting its attempts. Add ADDITIONAL tasks only, ` +
+        `in the existing Pact grammar, that supersede it. New task ids continue after the ` +
+        `highest existing id. Added tasks may list test files in \`files\`, may depend only ` +
+        `on merged tasks or each other, and MUST name the tasks they supersede with ` +
+        `\`- supersedes: ${supersedeIds.join(", ")}\` (list every id the new tasks replace).`
+    );
+    if (blockedDependents.length > 0) {
+      lines.push(
+        `These tasks are blocked because they depend on ${task.id}; cover their work in the ` +
+          `added tasks too: ${blockedDependents.join(", ")}.`
+      );
+    }
+    lines.push("");
+    lines.push("## Failed task");
+    lines.push(`- id: ${task.id}`);
+    lines.push(`- title: ${task.title}`);
+    lines.push(`- role: ${task.role}`);
+    lines.push(`- files: ${taskFiles.join(", ") || "(none)"}`);
+    lines.push(`- accept: ${task.acceptanceCommand || task.accept || "(none)"}`);
+    lines.push("");
+    lines.push("## Last rejection reasons");
+    if (reasons.length > 0) {
+      for (const r of reasons) {
+        lines.push(`- ${r}`);
+      }
+    } else {
+      lines.push(`- ${task.rejectionReason ?? "No rejection reasons recorded"}`);
+    }
+    lines.push("");
+    lines.push("## Most recent failing command output (tail)");
+    lines.push(tail.trim().length > 0 ? tail : "(no failing command output recorded)");
+    lines.push("");
+    if (blockers.length > 0) {
+      lines.push("## Blockers the Skeleton reported");
+      for (const b of blockers) {
+        lines.push(`- ${b}`);
+      }
+      lines.push("");
+    }
+    lines.push(
+      "Scope rule: a task may change ONLY the files in its `files`. Every file that a " +
+        "rejection reason or blocker above names as outside the scope, or as the source of " +
+        "the failure, MUST be listed in the `files` of the task that fixes it, or that task " +
+        "fails again. Give the added task every file its acceptance command needs changed."
+    );
+    lines.push("");
+    lines.push("## Tasks merged so far");
+    if (merged.length > 0) {
+      for (const m of merged) {
+        lines.push(`- ${m.id}: ${m.title}`);
+      }
+    } else {
+      lines.push("- (none)");
+    }
+    lines.push("");
+    lines.push("## Repository files at integration head");
+    if (files.length > 0) {
+      for (const f of files) {
+        lines.push(`- ${f}`);
+      }
+    } else {
+      lines.push("- (unavailable)");
+    }
+    lines.push("");
+    lines.push(
+      `Return ONLY the additional tasks in the Pact grammar, with new ids starting at ` +
+        `T${nextTaskNumber(scheduler.getTasks())}, each with a \`- supersedes: ${supersedeIds.join(", ")}\` bullet.`
+    );
+
+    return {
+      prompt: lines.join("\n"),
+      coverageTasks,
+      replacedIds: [...new Set([task.id, ...chain])],
+    };
+  }
+
+  /**
+   * What the task's Skeletons reported through `report_blocker` (the last three,
+   * redacted and clipped). They often name the out-of-scope file that blocks the
+   * task, which the rejection reasons and command output do not.
+   */
+  private collectBlockerReports(runId: string, taskId: string): string[] {
+    const events =
+      this.host.eventStore?.getEvents?.(runId, { kinds: ["skeleton.tool_result"] }) ?? [];
+    const out: string[] = [];
+    for (const ev of events) {
+      const data = (ev.data ?? {}) as Record<string, unknown>;
+      if (data.tool !== "report_blocker" || typeof data.text !== "string") {
+        continue;
+      }
+      const skel = (ev as { skeletonId?: string }).skeletonId ?? "";
+      const evTask = (data.taskId as string | undefined) ?? /^skel-(T\d+)-/.exec(skel)?.[1];
+      if (evTask !== taskId) {
+        continue;
+      }
+      out.push(redactText(data.text.replace(/\s+/g, " ").trim()).slice(0, 1200));
+    }
+    return out.slice(-3);
+  }
+
+  /** The rejection reasons from the most recent `verdict` event for a task. */
+  private collectRejectionReasons(runId: string, taskId: string): string[] {
+    const events =
+      this.host.eventStore?.getEvents?.(runId, { kinds: ["verdict"] }) ?? [];
+    let reasons: string[] = [];
+    for (const ev of events) {
+      const data = (ev.data ?? {}) as Record<string, unknown>;
+      const evTask = (ev as { taskId?: string }).taskId ?? data.taskId;
+      if (typeof evTask === "string" && evTask !== taskId) {
+        continue;
+      }
+      const rawReasons = data.reasons;
+      if (Array.isArray(rawReasons)) {
+        const batch: string[] = [];
+        for (const r of rawReasons) {
+          const text =
+            typeof r === "string"
+              ? r
+              : r && typeof (r as { text?: unknown }).text === "string"
+              ? (r as { text: string }).text
+              : "";
+          if (text) {
+            batch.push(text);
+          }
+        }
+        if (batch.length > 0) {
+          reasons = batch;
+        }
+      }
+    }
+    return reasons.slice(-5);
+  }
+
+  /** Tail (<=80 lines, redacted) of the most recent failing command log for a task. */
+  private collectFailingCommandTail(runId: string, taskId: string): string {
+    const allEvents = this.host.eventStore?.getEvents?.(runId) ?? [];
+    const skeletonToTask = new Map<string, string>();
+    for (const ev of allEvents) {
+      const data = (ev.data ?? {}) as Record<string, unknown>;
+      const skel =
+        typeof (ev as { skeletonId?: unknown }).skeletonId === "string"
+          ? ((ev as { skeletonId: string }).skeletonId)
+          : typeof data.skeletonId === "string"
+          ? data.skeletonId
+          : undefined;
+      const tId =
+        typeof (ev as { taskId?: unknown }).taskId === "string"
+          ? ((ev as { taskId: string }).taskId)
+          : typeof data.taskId === "string"
+          ? data.taskId
+          : undefined;
+      if (skel && tId) {
+        skeletonToTask.set(skel, tId);
+      }
+    }
+
+    const events = allEvents.filter((ev) => ev.kind === "command.result");
+    let lastLogRef: string | undefined;
+    for (const ev of events) {
+      const data = (ev.data ?? {}) as Record<string, unknown>;
+      const directTask =
+        typeof (ev as { taskId?: unknown }).taskId === "string"
+          ? ((ev as { taskId: string }).taskId)
+          : typeof data.taskId === "string"
+          ? data.taskId
+          : undefined;
+      const evSkeleton =
+        typeof (ev as { skeletonId?: unknown }).skeletonId === "string"
+          ? ((ev as { skeletonId: string }).skeletonId)
+          : typeof data.skeletonId === "string"
+          ? data.skeletonId
+          : undefined;
+      const resolvedTask =
+        directTask ?? (evSkeleton ? skeletonToTask.get(evSkeleton) : undefined);
+      if (resolvedTask !== undefined) {
+        if (resolvedTask !== taskId) {
+          continue;
+        }
+      } else if (evSkeleton !== undefined || skeletonToTask.size > 0) {
+        // Event belongs to an unmapped skeleton or lacks task attribution while
+        // other skeletons/tasks are tracked: never attribute it to taskId.
+        continue;
+      }
+      const exitCode = typeof data.exitCode === "number" ? data.exitCode : undefined;
+      const status = typeof data.status === "string" ? data.status : "";
+      const failed =
+        (exitCode !== undefined && exitCode !== 0) ||
+        status === "failed" ||
+        data.timedOut === true ||
+        data.oomKilled === true;
+      if (!failed) {
+        continue;
+      }
+      let ref = typeof data.logRef === "string" ? data.logRef : undefined;
+      if (!ref && Array.isArray(data.refs)) {
+        const cmdRef = (data.refs as unknown[]).find(
+          (r) => typeof r === "string" && r.startsWith("cmd:")
+        );
+        if (typeof cmdRef === "string") {
+          ref = cmdRef.slice("cmd:".length);
+        }
+      }
+      if (ref) {
+        lastLogRef = ref;
+      }
+    }
+    if (!lastLogRef) {
+      return "";
+    }
+    let content = "";
+    try {
+      content = this.host.logStore?.getLog?.(lastLogRef) ?? "";
+    } catch {
+      content = "";
+    }
+    if (!content) {
+      return "";
+    }
+    const lines = content.split("\n");
+    return redactText(lines.slice(-80).join("\n"));
+  }
+
+  /** Repository file list at the integration head (best effort). */
+  private listRepoFilesAtHead(runId: string): string[] {
+    const gitDir = path.join(this.runsDir, runId, "git");
+    if (!fs.existsSync(gitDir)) {
+      return [];
+    }
+    try {
+      const out = execFileSync(
+        "git",
+        ["-C", gitDir, "ls-tree", "-r", "--name-only", `graveyard/${runId}`],
+        {
+          encoding: "utf8",
+          env: {
+            PATH: process.env.PATH,
+            LANG: "C.UTF-8",
+            HOME: this.runsDir,
+            GIT_CONFIG_NOSYSTEM: "1",
+            GIT_TERMINAL_PROMPT: "0",
+          } as unknown as NodeJS.ProcessEnv,
+        }
+      );
+      return out
+        .split("\n")
+        .map((s) => s.trim())
+        .filter(Boolean);
+    } catch {
+      return [];
+    }
+  }
+
+  /** Converts a scheduled task back into a Pact task for coverage checks. */
+  private scheduledTaskToPactTask(t: ScheduledTask): PactTask {
+    if (t.raw) {
+      return t.raw;
+    }
+    return {
+      id: t.id,
+      title: t.title,
+      role: t.role,
+      dependencies: t.dependencies,
+      depends: t.dependencies,
+      dependsOn: t.dependencies,
+      files: t.files,
+      filesInScope: t.filesInScope,
+      acceptanceCommand: t.acceptanceCommand,
+      accept: t.accept,
+      hard: t.hard,
+      hardFlag: t.hard,
+      hardRaw: t.hardRaw,
+      ruleIds: t.ruleIds,
+      rules: t.rules,
+      line: t.line,
+      ...(t.supersedes ? { supersedes: t.supersedes } : {}),
+    };
+  }
+
+  /** Runs the Planner in revision mode and returns the additional tasks. */
+  private async runReplanPlanner(
+    runId: string,
+    handle: RunExecutionHandle,
+    revisionPrompt: string,
+    coverageTasks: PactTask[]
+  ): Promise<PactTask[]> {
+    const deathCertificate =
+      handle.deathCertificate ?? createFallbackDeathCertificate(runId, "HEAD");
+
+    if (this.options.planRunner) {
+      const stubSupervisor = {
+        getVerifiedModel: () => getAssignedModelForRole("planner"),
+      } as unknown as SkeletonSupervisor;
+      const ctx: PlanRunnerContext = {
+        runId,
+        deathCertificate,
+        baseSha: "HEAD",
+        supervisor: stubSupervisor,
+        emitEvent: (evt) => {
+          this.emitEvent(evt);
+        },
+        eventStore: this.host.eventStore,
+        feedback: revisionPrompt,
+        isRevision: true,
+        allowSupersedes: true,
+        revisionPrompt,
+        coverageTasks,
+      };
+      const revised = await this.options.planRunner(ctx);
+      return Array.isArray(revised?.tasks) ? revised.tasks : [];
+    }
+
+    // Live Planner session path: reuse the same mechanism as revisePact.
+    const runDir = path.join(this.runsDir, runId);
+    const gitDir = path.join(runDir, "git");
+    const buildersBaseDir = path.join(runDir, "builders", "base");
+    const specDir = path.join(runDir, "spec");
+    const plannerCwd = fs.existsSync(buildersBaseDir)
+      ? buildersBaseDir
+      : fs.existsSync(specDir)
+      ? specDir
+      : fs.existsSync(gitDir)
+      ? gitDir
+      : runDir;
+    const supervisorSkeletonId = `planner-replan-${Date.now()}`;
+    const reviseChunks: string[] = [];
+
+    let gatewayUrl: string | undefined;
+    if (typeof this.host.startGatewayServer === "function") {
+      const addr = await this.host.startGatewayServer();
+      gatewayUrl = addr?.url;
+    }
+
+    const runDirForQuarantine = path.join(this.runsDir, `${runId}-quarantine`);
+    let bearerToken: string | undefined;
+    if (gatewayUrl && this.host.gateway?.registerSkeleton) {
+      const boxes = (handle as any).exhumeBoxes ?? {};
+      const reg = this.host.gateway.registerSkeleton({
+        skeletonId: supervisorSkeletonId,
+        role: "planner",
+        worktreeRoot: plannerCwd,
+        runId,
+        backend: this.host.backend,
+        runbox: boxes.runbox,
+        auditbox: boxes.auditbox,
+      });
+      bearerToken = reg.bearerToken;
+    }
+
+    // Same options as the first Planner session: watchdog, quarantine, gateway
+    // registration and the read-only snapshot.
+    const supervisor = this.host.createSupervisor({
+      runId,
+      skeletonId: supervisorSkeletonId,
+      role: "planner",
+      cwd: plannerCwd,
+      quarantineDir: runDirForQuarantine,
+      watchdogLimitMs: 120000,
+      cancelGracePeriodMs: 5000,
+      brokerOptions: {
+        watchdogLimitMs: 120000,
+        settings: { watchdogLimitMs: 120000 },
+      },
+      baseDir: this.runsDir,
+      gatewayUrl,
+      bearerToken,
+      gateway: this.host.gateway,
+      checkMcpGateway: Boolean(gatewayUrl),
+      isGatewayConnected: gatewayUrl
+        ? () => this.host.gateway.isSkeletonConnected(supervisorSkeletonId)
+        : undefined,
+      pathEnv: this.buildLivePathEnv(),
+      command: "kiro-cli",
+      args: [
+        "acp",
+        "--agent-engine=v2",
+        "--agent",
+        "planner",
+        "--model",
+        getAssignedModelForRole("planner"),
+      ],
+      acpWireFormat: "acp-v1" as const,
+      cancelPromptTimeoutMs: 5000,
+      readOnlySnapshotDir: fs.existsSync(buildersBaseDir) ? buildersBaseDir : undefined,
+      onUpdate: (update: unknown) => {
+        const text = this.extractUpdateText(update);
+        if (text) {
+          reviseChunks.push(text);
+        }
+      },
+    } as any);
+
+    if (
+      typeof (supervisor as any).getVerifiedModel !== "function" ||
+      !(supervisor as any).getVerifiedModel()
+    ) {
+      (supervisor as any).getVerifiedModel = () => CLAUDE_OPUS_5_5_MODEL_ID;
+    }
+
+    try {
+      if (gatewayUrl && typeof (supervisor as any).raise === "function") {
+        await (supervisor as any).raise();
+      }
+      const revised = await revisePactWithPlanner({
+        runId,
+        deathCertificate,
+        previousPact: handle.pactDraft?.markdown ?? "",
+        previousVersion: handle.pactDraft?.version ?? 1,
+        feedback: revisionPrompt,
+        revisionPrompt,
+        allowSupersedes: true,
+        coverageTasks,
+        allowedExternalDependencyIds: (handle.scheduler?.getTasks() ?? [])
+          .filter((t) => t.state === "merged")
+          .map((t) => t.id),
+        replaceableTaskIds: (handle.scheduler?.getTasks() ?? [])
+          .filter((t) => t.state !== "merged")
+          .map((t) => t.id),
+        writePact: false,
+        supervisor: supervisor as any,
+        emitEvent: (evt) => {
+          this.emitEvent(evt);
+        },
+        eventStore: this.host.eventStore,
+        sessionClient:
+          gatewayUrl && typeof (supervisor as any).dispatchTask === "function"
+            ? this.createLivePlannerSessionClient(
+                supervisor,
+                plannerCwd,
+                reviseChunks,
+                deathCertificate,
+                {
+                  allowSupersedes: true,
+                  existingTaskIds: coverageTasks.map((t) => t.id),
+                  coverageTasks,
+                  isReplan: true,
+                }
+              )
+            : undefined,
+      });
+      return Array.isArray(revised?.tasks) ? revised.tasks : [];
+    } finally {
+      if (typeof (supervisor as any).finish === "function") {
+        try {
+          await (supervisor as any).finish();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  /**
+   * Decides whether added re-plan tasks are approved before scheduling them.
+   * When manual re-plan approval is configured, raises a `plan_change` ask and
+   * awaits the user's answer, deadline expiration, or run stop.
+   */
+  private async decideReplanApproval(
+    runId: string,
+    handle: RunExecutionHandle,
+    added: PactTask[]
+  ): Promise<{ approved: boolean; actor: string }> {
+    if (
+      this.options.autoApprovePact === false &&
+      this.options.autoApproveReplans !== true
+    ) {
+      const answer = await this.awaitPlanChangeAsk(runId, handle, added);
+      if (answer === "Add it") {
+        return { approved: true, actor: "user" };
+      }
+      if (answer === "Stop") {
+        void handle.stop("User elected to stop during re-plan review");
+      }
+      return { approved: false, actor: "user" };
+    }
+
+    return { approved: true, actor: "auto-approver" };
+  }
+
+  /**
+   * Commits Scheduler-accepted re-plan tasks to `handle.pactDraft` (tasks,
+   * rendered markdown, sha256, version) and emits `pact.approved` strictly for
+   * the accepted task IDs.
+   */
+  private commitApprovedReplanTasks(
+    runId: string,
+    handle: RunExecutionHandle,
+    acceptedTasks: readonly ScheduledTask[],
+    actor: string
+  ): void {
+    const acceptedIds = acceptedTasks.map((t) => t.id);
+    const newVersion = (handle.pactDraft?.version ?? 1) + 1;
+    if (handle.pactDraft) {
+      const addedPactTasks = acceptedTasks.map((t) =>
+        this.scheduledTaskToPactTask(t)
+      );
+      const updatedTasks = [...handle.pactDraft.tasks, ...addedPactTasks];
+      const updatedMarkdown = renderPact(updatedTasks);
+      const updatedSha256 = crypto
+        .createHash("sha256")
+        .update(updatedMarkdown)
+        .digest("hex");
+      handle.pactDraft = {
+        ...handle.pactDraft,
+        version: newVersion,
+        tasks: updatedTasks,
+        markdown: updatedMarkdown,
+        sha256: updatedSha256,
+      };
+    }
+    const priorApprovedIds: string[] = [];
+    if (this.host.eventStore) {
+      try {
+        const extracted = extractPactState(runId, this.host.eventStore);
+        if (extracted.approvedRecord?.approvedTaskIds) {
+          priorApprovedIds.push(...extracted.approvedRecord.approvedTaskIds);
+        }
+      } catch {
+        // fallback to scheduler approved set below
+      }
+    }
+    const schedulerApproved = handle.scheduler?.getApprovedTaskIds?.();
+    if (schedulerApproved) {
+      for (const id of schedulerApproved) {
+        priorApprovedIds.push(id);
+      }
+    }
+    const unionApprovedIds = Array.from(
+      new Set([...priorApprovedIds, ...acceptedIds])
+    );
+    this.emitEvent({
+      runId,
+      kind: "pact.approved",
+      actor,
+      data: {
+        pactVersion: newVersion,
+        approvedTaskIds: unionApprovedIds,
+        addedTaskIds: acceptedIds,
+      },
+    });
+  }
+
+  /**
+   * Raises a `plan_change` ask and waits until it is answered, expires at its
+   * deadline (defaulting to "Skip it"), or the run stops.
+   */
+  private async awaitPlanChangeAsk(
+    runId: string,
+    handle: RunExecutionHandle,
+    added: PactTask[]
+  ): Promise<string> {
+    const askManager = (
+      (this.host as { askManager?: unknown }).askManager ??
+      (this.host.gateway as { askManager?: unknown } | undefined)?.askManager
+    ) as
+      | {
+          raiseAsk?: (input: unknown) => { askId?: string; expiresAt?: number };
+          getAsk?: (askId: string) => { status?: string; answer?: string } | undefined;
+          expireUnansweredAsks?: (rId?: string) => unknown;
+        }
+      | undefined;
+    if (!askManager || typeof askManager.raiseAsk !== "function") {
+      return "Skip it";
+    }
+    let ask: { askId?: string; expiresAt?: number } | undefined;
+    try {
+      ask = askManager.raiseAsk({
+        runId,
+        kind: "plan_change",
+        question: `Approve ${added.length} re-plan task(s): ${added
+          .map((t) => t.id)
+          .join(", ")}?`,
+        taskId: added[0]?.id,
+      });
+    } catch {
+      return "Skip it";
+    }
+    const askId = ask?.askId;
+    if (!askId || typeof askManager.getAsk !== "function") {
+      return "Skip it";
+    }
+    const deadline =
+      typeof ask?.expiresAt === "number" && Number.isFinite(ask.expiresAt)
+        ? ask.expiresAt
+        : Date.now() + 60_000;
+    const pollMs = Math.max(10, Math.min(200, this.options.pollIntervalMs ?? 50));
+    while (true) {
+      const current = askManager.getAsk(askId);
+      if (!current) return "Skip it";
+      if (current.status === "answered") {
+        return current.answer ?? "Skip it";
+      }
+      if (current.status === "expired") {
+        return "Skip it";
+      }
+      if (
+        this.isStoppedState ||
+        handle.scheduler?.isStopRequested ||
+        handle.scheduler?.isBudgetExceeded ||
+        Boolean((handle as any).stopRequestedReason) ||
+        Boolean((handle as any).killedReason)
+      ) {
+        return "Skip it";
+      }
+      if (Date.now() > deadline) {
+        try {
+          askManager.expireUnansweredAsks?.(runId);
+        } catch {
+          // best effort
+        }
+        return "Skip it";
+      }
+      await new Promise((resolve) => setTimeout(resolve, pollMs));
+    }
+  }
+
+  private resolveFinalizeTiming(runId: string): {
+    startedAt?: number;
+    durationMs?: number;
+  } {
+    const runRecord = this.host.runStore?.getRun?.(runId);
+    let startedAt =
+      typeof runRecord?.startedAt === "number" && runRecord.startedAt > 0
+        ? runRecord.startedAt
+        : this.runStartTimes.get(runId);
+
+    if (
+      typeof startedAt !== "number" &&
+      typeof this.host.eventStore?.getEvents === "function"
+    ) {
+      try {
+        const events = this.host.eventStore.getEvents(runId);
+        if (events.length > 0 && typeof events[0].ts === "number") {
+          startedAt = events[0].ts;
+        }
+      } catch {
+        // Ignore event store lookup errors when computing duration fallback.
+      }
+    }
+
+    if (typeof startedAt !== "number") {
+      return {};
+    }
+    const elapsed = Date.now() - startedAt;
+    if (elapsed > 0) {
+      return { startedAt };
+    }
+    return { startedAt, durationMs: 1 };
+  }
+
+  private resolveRepoReportMeta(
+    runId: string,
+    handle: RunExecutionHandle,
+    fallbackBaseSha?: string
+  ): { owner?: string; repo?: string; baseSha?: string } {
+    const runRecord = this.host?.runStore?.getRun?.(runId);
+    const meta = (runRecord?.metadata ?? {}) as Record<string, unknown>;
+    let owner =
+      typeof meta.owner === "string" && meta.owner.trim()
+        ? meta.owner.trim()
+        : undefined;
+    let repo =
+      typeof meta.repo === "string" && meta.repo.trim()
+        ? meta.repo.trim()
+        : undefined;
+
+    if (!owner || !repo) {
+      for (const candidateUrl of [
+        runRecord?.url,
+        handle.deathCertificate?.repoUrl,
+      ]) {
+        if (typeof candidateUrl !== "string" || !candidateUrl.trim()) continue;
+        const parsed = parseRepoInput(candidateUrl);
+        if (parsed.ok) {
+          owner = owner ?? parsed.owner;
+          repo = repo ?? parsed.repo;
+          break;
+        }
+        const extracted = extractOwnerRepo(candidateUrl);
+        if (extracted) {
+          owner = owner ?? extracted.owner;
+          repo = repo ?? extracted.repo;
+          break;
+        }
+      }
+    }
+
+    const baseSha = [
+      runRecord?.sha,
+      fallbackBaseSha,
+      handle.deathCertificate?.baseSha,
+    ]
+      .find(
+        (s): s is string =>
+          typeof s === "string" && s.trim().length > 0 && s.trim() !== "HEAD"
+      )
+      ?.trim();
+
+    return { owner, repo, baseSha };
+  }
+
+  private async resolveIntegrationHead(
+    runId: string,
+    gitDir: string,
+    finalCheckRes?: FinalCheckResult
+  ): Promise<string | undefined> {
+    const fromFinalCheck =
+      typeof finalCheckRes?.integrationHead === "string"
+        ? finalCheckRes.integrationHead.trim()
+        : typeof finalCheckRes?.headSha === "string"
+          ? String(finalCheckRes.headSha).trim()
+          : "";
+    if (fromFinalCheck) {
+      return fromFinalCheck;
+    }
+
+    try {
+      if (typeof this.gitService?.getIntegrationHeadSha === "function") {
+        const sha = await this.gitService.getIntegrationHeadSha(runId, gitDir);
+        if (sha && sha.trim().length > 0) {
+          return sha.trim();
+        }
+      }
+    } catch {
+      // Branch may not exist yet; fall through to rev-parse if gitDir exists.
+    }
+
+    if (gitDir && fs.existsSync(gitDir)) {
+      try {
+        if (typeof this.gitService?.execGit === "function") {
+          const res = await this.gitService.execGit([
+            "-C",
+            gitDir,
+            "rev-parse",
+            "--verify",
+            `refs/heads/graveyard/${runId}`,
+          ]);
+          const sha = res.stdout.trim();
+          if (sha.length > 0) {
+            return sha;
+          }
+        }
+      } catch {
+        // Integration branch not present.
+      }
+    }
+
+    return undefined;
+  }
+
+  private parsePackageScriptsJson(raw: string): {
+    hasBuild: boolean;
+    hasTests: boolean;
+  } | null {
+    try {
+      const pkg = JSON.parse(raw);
+      if (!pkg || typeof pkg !== "object" || Array.isArray(pkg)) {
+        return null;
+      }
+      const scripts =
+        pkg.scripts && typeof pkg.scripts === "object"
+          ? (pkg.scripts as Record<string, unknown>)
+          : {};
+      const hasBuild = Boolean(
+        typeof scripts.build === "string" && scripts.build.trim().length > 0
+      );
+      const hasTests = Boolean(
+        typeof scripts.test === "string" &&
+          scripts.test.trim().length > 0 &&
+          !scripts.test.includes("no test specified")
+      );
+      return { hasBuild, hasTests };
+    } catch {
+      return null;
+    }
+  }
+
+  private detectPackageScriptsFromPaths(candidatePaths: readonly string[]): {
+    hasPkgJson: boolean;
+    hasBuild: boolean | null;
+    hasTests: boolean | null;
+  } {
+    for (const pkgPath of candidatePaths) {
+      try {
+        if (!fs.existsSync(pkgPath)) continue;
+        const parsed = this.parsePackageScriptsJson(
+          fs.readFileSync(pkgPath, "utf-8")
+        );
+        if (parsed) {
+          return {
+            hasPkgJson: true,
+            hasBuild: parsed.hasBuild,
+            hasTests: parsed.hasTests,
+          };
+        }
+      } catch {
+        // Ignore unreadable package.json and try next candidate.
+      }
+    }
+    return { hasPkgJson: false, hasBuild: null, hasTests: null };
   }
 
   private async defaultFinalCheckRunner(
@@ -2033,27 +3889,43 @@ export class RunOrchestrator extends EventEmitter {
         } catch {}
       }
 
-      let hasPkgJson = false;
-      let hasBuild = false;
-      let hasTests = false;
-      let buildCmd = ["npm", "run", "build"];
-      let testCmd = ["npm", "test"];
-      let installCmd = ["npm", "install", "--ignore-scripts"];
+      const manifestInputs = this.collectExhumeManifestInputs(finalCheckDir);
+      const inspection = inspectRepositoryManifests(manifestInputs);
+      const hasManifest = inspection.manifestFiles.length > 0;
+      const isPython = inspection.primaryLanguage === "python";
 
-      try {
-        const pkgPath = path.join(finalCheckDir, "package.json");
-        if (fs.existsSync(pkgPath)) {
-          hasPkgJson = true;
-          const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8"));
-          hasBuild = Boolean(
-            pkg.scripts?.build && String(pkg.scripts.build).trim().length > 0
-          );
-          hasTests = Boolean(
-            pkg.scripts?.test &&
-              !String(pkg.scripts.test).includes("no test specified")
-          );
-        }
-      } catch {}
+      const installCmd: string[] = hasManifest
+        ? [...inspection.installCommand]
+        : [];
+      const hasBuild: boolean | null = hasManifest
+        ? inspection.build.hasBuildScript
+        : null;
+      const buildCmd: string[] =
+        hasManifest && hasBuild && inspection.build.command
+          ? [...inspection.build.command]
+          : [];
+      let hasTests: boolean | null = hasManifest
+        ? inspection.test.hasTests
+        : null;
+      const testCmd: string[] =
+        hasManifest && hasTests && inspection.test.testCommand
+          ? [...inspection.test.testCommand]
+          : [];
+
+      const installCmdLabel =
+        installCmd.length > 0 ? installCmd.join(" ") : "(none)";
+      const buildCmdLabel =
+        buildCmd.length > 0
+          ? buildCmd.join(" ")
+          : !hasManifest || isPython
+            ? "(none)"
+            : "npm run build";
+      const testCmdLabel =
+        testCmd.length > 0
+          ? testCmd.join(" ")
+          : !hasManifest || isPython
+            ? "(none)"
+            : "npm test";
 
       await this.ensureRunNetworkPolicy(runId);
 
@@ -2075,7 +3947,7 @@ export class RunOrchestrator extends EventEmitter {
         exitCode: null,
         duration: null,
         output: null,
-        command: installCmd.join(" "),
+        command: installCmdLabel,
       };
       let buildCell: {
         status: string;
@@ -2084,12 +3956,83 @@ export class RunOrchestrator extends EventEmitter {
         output: string | null;
         command: string;
       } = {
-        status: "not run",
+        status:
+          hasManifest && hasBuild === false && isPython
+            ? "not run (no build script)"
+            : "not run",
         exitCode: null,
         duration: null,
         output: null,
-        command: buildCmd.join(" "),
+        command: buildCmdLabel,
       };
+      const baselineHadTests =
+        beforeRowsMeta?.test?.status === "passed" ||
+        beforeRowsMeta?.test?.status === "failed";
+
+      let baselineTestFileCount = 0;
+      let baselineTestDefCount = 0;
+      if (resolvedBaseSha && resolvedBaseSha !== "HEAD") {
+        try {
+          const baseTreeRes = await gitService.execGit([
+            "-C",
+            gitDir,
+            "ls-tree",
+            "-r",
+            "--name-only",
+            resolvedBaseSha,
+          ]);
+          if (baseTreeRes.exitCode === 0) {
+            const basePaths = (baseTreeRes.stdout ?? "")
+              .split(/\r?\n/)
+              .map((s) => s.trim())
+              .filter(Boolean);
+            const baseTestFiles = isPython
+              ? findPythonTestFiles(basePaths)
+              : findNodeTestFiles(basePaths);
+            baselineTestFileCount = baseTestFiles.length;
+            for (const rel of baseTestFiles) {
+              try {
+                const showRes = await gitService.execGit([
+                  "-C",
+                  gitDir,
+                  "show",
+                  `${resolvedBaseSha}:${rel}`,
+                ]);
+                if (showRes.exitCode === 0 && showRes.stdout) {
+                  baselineTestDefCount += countTestDefinitionsInContent(
+                    rel,
+                    showRes.stdout
+                  );
+                }
+              } catch {
+                // ignore unreadable baseline file
+              }
+            }
+          }
+        } catch {
+          // ignore git inspection errors
+        }
+      }
+
+      const finalTestFiles = isPython
+        ? findPythonTestFiles(manifestInputs.files.map((f) => f.path))
+        : findNodeTestFiles(manifestInputs.files.map((f) => f.path));
+      let finalTestDefCount = 0;
+      for (const rel of finalTestFiles) {
+        try {
+          const content = fs.readFileSync(path.join(finalCheckDir, rel), "utf-8");
+          finalTestDefCount += countTestDefinitionsInContent(rel, content);
+        } catch {
+          // ignore unreadable candidate file
+        }
+      }
+
+      const baselineOrExistingTestsPresent =
+        baselineHadTests ||
+        baselineTestDefCount > 0 ||
+        finalTestDefCount > 0 ||
+        (baselineTestFileCount > 0 && finalTestFiles.length < baselineTestFileCount);
+
       let testCell: {
         status: string;
         exitCode: number | null;
@@ -2097,130 +4040,166 @@ export class RunOrchestrator extends EventEmitter {
         output: string | null;
         command: string;
       } = {
-        status: "not run",
-        exitCode: null,
+        status:
+          hasManifest && hasTests === false
+            ? baselineOrExistingTestsPresent
+              ? "failed"
+              : "no tests found"
+            : "not run",
+        exitCode:
+          hasManifest && hasTests === false && baselineOrExistingTestsPresent
+            ? 1
+            : null,
         duration: null,
-        output: null,
-        command: testCmd.join(" "),
+        output:
+          hasManifest && hasTests === false
+            ? baselineOrExistingTestsPresent
+              ? "Repository test files were removed compared to baseline"
+              : (inspection.test.reason ?? null)
+            : null,
+        command: testCmdLabel,
       };
 
-      let installPassed = !hasPkgJson;
-      let buildPassed = !hasBuild;
-      let testsPassed = !hasTests;
+      let installPassed: boolean | null = null;
+      let buildPassed: boolean | null = null;
+      let testsPassed: boolean | null =
+        hasManifest && hasTests === false && baselineOrExistingTestsPresent
+          ? false
+          : null;
+      if (hasManifest && hasTests === false && baselineOrExistingTestsPresent) {
+        hasTests = true;
+      }
       let lastExitCode = 0;
 
-      try {
-        const liveBackend = this.wrapBackendForLiveDocker(backend);
-        checkSandbox = await liveBackend.create({
-          idempotencyKey: `auditbox-${runId}-final-${Date.now()}`,
-          labels: { runId, role: "auditbox", phase: "final_check" },
-          user: { uid: 1000 },
-          argv: ["sleep", "infinity"],
-          env: {
-            HOME: "/tmp",
-            npm_config_cache: "/tmp/.npm",
-          },
-          workspace: {
-            mode: "bind",
-            hostPath: finalCheckDir,
-            mountAt: "/workspace",
-          },
-          resources: { diskMiB: 2048 },
-          settings: {
-            maxTimeoutMs: wallClockTimeoutMs,
-            housekeepingTimeoutMs: 60000,
-          },
-          image: boxImage,
-          network: buildSandboxNetworkSpec(getRunNetworkPolicy(runId)),
-        });
-
-        const containerEnv = {
-          HOME: "/tmp",
-          npm_config_cache: "/tmp/.npm",
-        };
-
-        if (hasPkgJson) {
-          const t0 = Date.now();
-          const res = await checkSandbox.run({
-            argv: installCmd,
-            cwd: "/workspace",
-            env: containerEnv,
-            timeoutMs: cmdTimeoutMs,
-            idempotencyKey: `final-install-${runId}-${Date.now()}`,
+      if (hasManifest) {
+        try {
+          const liveBackend = this.wrapBackendForLiveDocker(backend);
+          checkSandbox = await liveBackend.create({
+            idempotencyKey: `auditbox-${runId}-final-${Date.now()}`,
+            labels: { runId, role: "auditbox", phase: "final_check" },
+            user: { uid: 1000 },
+            argv: ["sleep", "infinity"],
+            env: {
+              ...BOX_COMMAND_ENV,
+            },
+            workspace: {
+              mode: "bind",
+              hostPath: finalCheckDir,
+              mountAt: "/workspace",
+            },
+            resources: { diskMiB: 2048 },
+            settings: {
+              maxTimeoutMs: wallClockTimeoutMs,
+              housekeepingTimeoutMs: 60000,
+            },
+            image: boxImage,
+            network: buildSandboxNetworkSpec(getRunNetworkPolicy(runId)),
           });
-          const dur = Date.now() - t0;
-          const code = typeof res.exitCode === "number" ? res.exitCode : 1;
-          installPassed = code === 0;
-          lastExitCode = code;
-          installCell = {
-            status: installPassed ? "passed" : "failed",
-            exitCode: code,
-            duration: dur,
-            output: [res.stdoutTail, res.stderrTail].filter(Boolean).join("\n") || null,
-            command: installCmd.join(" "),
-          };
-        } else {
-          installCell = {
-            status: "passed",
-            exitCode: 0,
-            duration: 0,
-            output: "No package.json present",
-            command: "(none)",
-          };
-        }
 
-        if (installPassed && hasBuild) {
-          const t0 = Date.now();
-          const res = await checkSandbox.run({
-            argv: buildCmd,
-            cwd: "/workspace",
-            env: containerEnv,
-            timeoutMs: cmdTimeoutMs,
-            idempotencyKey: `final-build-${runId}-${Date.now()}`,
-          });
-          const dur = Date.now() - t0;
-          const code = typeof res.exitCode === "number" ? res.exitCode : 1;
-          buildPassed = code === 0;
-          lastExitCode = code;
-          buildCell = {
-            status: buildPassed ? "passed" : "failed",
-            exitCode: code,
-            duration: dur,
-            output: [res.stdoutTail, res.stderrTail].filter(Boolean).join("\n") || null,
-            command: buildCmd.join(" "),
+          const containerEnv = {
+            ...BOX_COMMAND_ENV,
           };
-        } else if (!installPassed && hasBuild) {
-          buildPassed = false;
-        }
 
-        if (installPassed && hasTests) {
-          const t0 = Date.now();
-          const res = await checkSandbox.run({
-            argv: testCmd,
-            cwd: "/workspace",
-            env: containerEnv,
-            timeoutMs: cmdTimeoutMs,
-            idempotencyKey: `final-test-${runId}-${Date.now()}`,
-          });
-          const dur = Date.now() - t0;
-          const code = typeof res.exitCode === "number" ? res.exitCode : 1;
-          testsPassed = code === 0;
-          lastExitCode = code;
-          testCell = {
-            status: testsPassed ? "passed" : "failed",
-            exitCode: code,
-            duration: dur,
-            output: [res.stdoutTail, res.stderrTail].filter(Boolean).join("\n") || null,
-            command: testCmd.join(" "),
-          };
-        } else if (!installPassed && hasTests) {
-          testsPassed = false;
-        }
-      } finally {
-        if (checkSandbox && typeof checkSandbox.destroy === "function") {
-          try {
-            await checkSandbox.destroy();
-          } catch {}
+          if (installCmd.length > 0) {
+            const t0 = Date.now();
+            const res = await checkSandbox.run({
+              argv: installCmd,
+              cwd: "/workspace",
+              env: containerEnv,
+              timeoutMs: cmdTimeoutMs,
+              idempotencyKey: `final-install-${runId}-${Date.now()}`,
+            });
+            const dur = Date.now() - t0;
+            const code = typeof res.exitCode === "number" ? res.exitCode : 1;
+            installPassed = code === 0;
+            lastExitCode = code;
+            installCell = {
+              status: installPassed ? "passed" : "failed",
+              exitCode: code,
+              duration: dur,
+              output:
+                [res.stdoutTail, res.stderrTail].filter(Boolean).join("\n") ||
+                null,
+              command: installCmd.join(" "),
+            };
+          }
+
+          if (installPassed === true && hasBuild === true && buildCmd.length > 0) {
+            const t0 = Date.now();
+            const res = await checkSandbox.run({
+              argv: buildCmd,
+              cwd: "/workspace",
+              env: containerEnv,
+              timeoutMs: cmdTimeoutMs,
+              idempotencyKey: `final-build-${runId}-${Date.now()}`,
+            });
+            const dur = Date.now() - t0;
+            const code = typeof res.exitCode === "number" ? res.exitCode : 1;
+            buildPassed = code === 0;
+            lastExitCode = code;
+            buildCell = {
+              status: buildPassed ? "passed" : "failed",
+              exitCode: code,
+              duration: dur,
+              output:
+                [res.stdoutTail, res.stderrTail].filter(Boolean).join("\n") ||
+                null,
+              command: buildCmd.join(" "),
+            };
+          }
+
+          if (installPassed === true && hasTests === true && testCmd.length > 0) {
+            const t0 = Date.now();
+            const res = await checkSandbox.run({
+              argv: testCmd,
+              cwd: "/workspace",
+              env: containerEnv,
+              timeoutMs: cmdTimeoutMs,
+              idempotencyKey: `final-test-${runId}-${Date.now()}`,
+            });
+            const dur = Date.now() - t0;
+            const code = typeof res.exitCode === "number" ? res.exitCode : 1;
+            lastExitCode = code;
+            if (
+              isPython &&
+              isPytestCollectExitCode5(code) &&
+              !baselineOrExistingTestsPresent
+            ) {
+              hasTests = false;
+              testsPassed = null;
+              testCell = {
+                status: "no tests found",
+                exitCode: code,
+                duration: dur,
+                output:
+                  [res.stdoutTail, res.stderrTail].filter(Boolean).join("\n") ||
+                  null,
+                command: testCmd.join(" "),
+              };
+            } else {
+              testsPassed = code === 0;
+              const rawOut =
+                [res.stdoutTail, res.stderrTail].filter(Boolean).join("\n") ||
+                null;
+              const exit5Note =
+                isPython && isPytestCollectExitCode5(code)
+                  ? "pytest collected 0 tests (exit 5) despite existing or baseline test suite"
+                  : null;
+              testCell = {
+                status: testsPassed ? "passed" : "failed",
+                exitCode: code,
+                duration: dur,
+                output: [exit5Note, rawOut].filter(Boolean).join("\n") || null,
+                command: testCmd.join(" "),
+              };
+            }
+          }
+        } finally {
+          if (checkSandbox && typeof checkSandbox.destroy === "function") {
+            try {
+              await checkSandbox.destroy();
+            } catch {}
+          }
         }
       }
 
@@ -2249,7 +4228,7 @@ export class RunOrchestrator extends EventEmitter {
             exitCode: beforeRowsMeta?.install?.exitCode ?? null,
             duration: beforeRowsMeta?.install?.durationMs ?? null,
             output: beforeRowsMeta?.install?.errorExcerpt ?? null,
-            command: beforeRowsMeta?.install?.command ?? installCmd.join(" "),
+            command: beforeRowsMeta?.install?.command ?? installCmdLabel,
           },
           after: installCell,
         },
@@ -2261,7 +4240,7 @@ export class RunOrchestrator extends EventEmitter {
             exitCode: beforeRowsMeta?.build?.exitCode ?? null,
             duration: beforeRowsMeta?.build?.durationMs ?? null,
             output: beforeRowsMeta?.build?.errorExcerpt ?? null,
-            command: beforeRowsMeta?.build?.command ?? buildCmd.join(" "),
+            command: beforeRowsMeta?.build?.command ?? buildCmdLabel,
           },
           after: buildCell,
         },
@@ -2273,7 +4252,7 @@ export class RunOrchestrator extends EventEmitter {
             exitCode: beforeRowsMeta?.test?.exitCode ?? null,
             duration: beforeRowsMeta?.test?.durationMs ?? null,
             output: beforeRowsMeta?.test?.errorExcerpt ?? null,
-            command: beforeRowsMeta?.test?.command ?? testCmd.join(" "),
+            command: beforeRowsMeta?.test?.command ?? testCmdLabel,
           },
           after: testCell,
         },
@@ -2288,15 +4267,20 @@ export class RunOrchestrator extends EventEmitter {
         },
       });
 
-      const passed = installPassed && buildPassed && (hasTests ? testsPassed : true);
+      const passed =
+        hasManifest &&
+        installPassed === true &&
+        (hasBuild === false || buildPassed === true) &&
+        (hasTests === false || testsPassed === true);
       return {
         ok: passed,
         passed,
         installPassed,
         buildPassed,
         hasBuild,
-        testsPassed: hasTests ? testsPassed : undefined,
+        testsPassed,
         hasTests,
+        integrationHead: integrationSha,
         exitCode: lastExitCode,
         details: {
           beforeAfterRows,
@@ -2304,30 +4288,47 @@ export class RunOrchestrator extends EventEmitter {
       };
     }
 
-    let hasTests = false;
-    let buildPassed = Boolean(integrationSha);
-    let testsPassed = true;
+    let { hasPkgJson, hasBuild, hasTests } = this.detectPackageScriptsFromPaths([
+      path.join(gitDir, "package.json"),
+      path.join(runDir, "builders", "base", "package.json"),
+    ]);
 
-    try {
-      const pkgPath = path.join(gitDir, "package.json");
-      if (fs.existsSync(pkgPath)) {
-        const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8"));
-        hasTests = Boolean(
-          pkg.scripts?.test &&
-            !pkg.scripts.test.includes("no test specified")
-        );
+    if (!hasPkgJson && integrationSha && typeof gitService?.execGit === "function") {
+      try {
+        const showRes = await gitService.execGit([
+          "-C",
+          gitDir,
+          "show",
+          `${integrationSha}:package.json`,
+        ]);
+        const parsed = this.parsePackageScriptsJson(showRes.stdout);
+        if (parsed) {
+          hasPkgJson = true;
+          hasBuild = parsed.hasBuild;
+          hasTests = parsed.hasTests;
+        }
+      } catch {
+        // No package.json on integration branch.
       }
-    } catch {}
+    }
 
-    const passed = buildPassed && (hasTests ? testsPassed : true);
+    const installPassed: boolean | null = null;
+    const buildPassed: boolean | null = null;
+    const testsPassed: boolean | null = null;
+    const passed =
+      installPassed === true &&
+      (hasBuild === false || buildPassed === true) &&
+      (hasTests === false || testsPassed === true);
 
     return {
       ok: passed,
       passed,
-      installPassed: true,
+      installPassed,
       buildPassed,
-      testsPassed: hasTests ? testsPassed : undefined,
+      hasBuild,
+      testsPassed,
       hasTests,
+      integrationHead: integrationSha || undefined,
     };
   }
 
@@ -2335,7 +4336,13 @@ export class RunOrchestrator extends EventEmitter {
     plannerSupervisor: any,
     plannerCwd: string,
     chunks: string[],
-    deathCertificate?: DeathCertificate
+    deathCertificate?: DeathCertificate,
+    parseOptions?: {
+      allowSupersedes?: boolean;
+      existingTaskIds?: readonly string[];
+      coverageTasks?: readonly PactTask[];
+      isReplan?: boolean;
+    }
   ): { prompt: (promptText: string) => Promise<string> } {
     const extractCandidatePactText = (raw: string): string => {
       const fenced = raw.match(/```(?:markdown|tasks)?\s*([\s\S]*?)```/);
@@ -2409,23 +4416,41 @@ export class RunOrchestrator extends EventEmitter {
       .filter(Boolean)
       .join("\n\n");
 
+    const pactParseOptions = {
+      ...(parseOptions?.allowSupersedes ? { allowSupersedes: true } : {}),
+      ...(parseOptions?.existingTaskIds
+        ? { existingTaskIds: parseOptions.existingTaskIds }
+        : {}),
+    };
+
     return {
       prompt: async (promptText: string) => {
         chunks.length = 0;
         const beforeTurn = snapshotSpecFiles();
-        const guidance = [
-          promptText,
-          excerpts ? `## Death Certificate Failure Excerpts\n${excerpts}` : "",
-          "## Strict Pact Output Rules",
-          "1. Cite ONLY rule IDs M1 through M6 in `- rules:` (NEVER cite M7 or higher).",
-          "2. Put ONLY the `- [ ] T1. ...` task list and indented fields inside a single ```markdown ... ``` fence, with NO prose, headings, or trailing `Rules:` section inside the fence.",
-          "3. Every failure listed in the Death Certificate must match at least one task by ruleId, file path, or failure step keyword ('test', 'build', 'install', or 'retry') in the task title.",
-          "4. OVERRIDE REQUIREMENT #3 ABOVE FOR LIVE EXECUTION: Output ONLY actionable code/dependency repair task(s) (prefer a SINGLE 'soul-stitcher' task covering package.json, package-lock.json, and source/test files, or 'bonesetter' ONLY if root manifest/lockfile changes alone make 'npm test' pass). Do NOT include separate no-op 'Grimoire syntax/gate', 'Warden final check', or 'Scribe report' placeholder tasks — RunOrchestrator executes Grimoire, Warden final check, and Scribe report automatically and every task in tasks.md must produce a non-empty git diff.",
-          "5. Use a single direct command for '- accept:' on every task — prefer 'npm test' (do NOT use shell '&&' chains or require non-existent files like 'spec/tasks.md').",
-          "6. Workers execute commands inside sandbox_exec with direct argv only — NEVER plan acceptance criteria that require files outside the git repository.",
-        ]
-          .filter(Boolean)
-          .join("\n\n");
+        const guidance = parseOptions?.isReplan
+          ? [
+              promptText,
+              "## Strict Re-plan Output Rules",
+              "1. Cite ONLY rule IDs M1 through M6 in `- rules:` (NEVER cite M7 or higher).",
+              "2. Put ONLY your additional `- [ ] T<n>. ...` replacement tasks and indented fields (including `- supersedes: <ids>`) inside a single ```markdown ... ``` fence, with NO prose, headings, or trailing `Rules:` section inside the fence.",
+              "3. New task IDs must continue after the highest existing task ID and may depend only on merged tasks or earlier tasks in this re-plan batch.",
+              "4. Use a single direct command for `- accept:` on every task (do NOT use shell `&&` chains or require files outside the git repository).",
+            ]
+              .filter(Boolean)
+              .join("\n\n")
+          : [
+              promptText,
+              excerpts ? `## Death Certificate Failure Excerpts\n${excerpts}` : "",
+              "## Strict Pact Output Rules",
+              "1. Cite ONLY rule IDs M1 through M6 in `- rules:` (NEVER cite M7 or higher).",
+              "2. Put ONLY the `- [ ] T1. ...` task list and indented fields inside a single ```markdown ... ``` fence, with NO prose, headings, or trailing `Rules:` section inside the fence.",
+              "3. Every failure listed in the Death Certificate must match at least one task by ruleId, file path, or failure step keyword ('test', 'build', 'install', or 'retry') in the task title.",
+              "4. OVERRIDE REQUIREMENT #3 ABOVE FOR LIVE EXECUTION: Output ONLY actionable code/dependency repair task(s) (prefer a SINGLE 'soul-stitcher' task covering package.json, package-lock.json, and source/test files, or 'bonesetter' ONLY if root manifest/lockfile changes alone make 'npm test' pass). Do NOT include separate no-op 'Grimoire syntax/gate', 'Warden final check', or 'Scribe report' placeholder tasks — RunOrchestrator executes Grimoire, Warden final check, and Scribe report automatically and every task in tasks.md must produce a non-empty git diff.",
+              "5. Use a single direct command for '- accept:' on every task — prefer 'npm test' (do NOT use shell '&&' chains or require non-existent files like 'spec/tasks.md').",
+              "6. Workers execute commands inside sandbox_exec with direct argv only — NEVER plan acceptance criteria that require files outside the git repository.",
+            ]
+              .filter(Boolean)
+              .join("\n\n");
 
         await plannerSupervisor.dispatchTask({
           taskId: "plan",
@@ -2434,28 +4459,31 @@ export class RunOrchestrator extends EventEmitter {
         });
 
         let candidate = extractCandidatePactText(readSpecOrChunks(beforeTurn));
-        let parsed = parsePact(candidate);
+        let parsed = parsePact(candidate, pactParseOptions);
         if (!parsed.ok) {
           const errSummary = parsed.errors
             .map((e) => `[line ${e.line}] ${e.message}`)
             .join("; ");
           chunks.length = 0;
           const beforeGrammarFix = snapshotSpecFiles();
+          const retryPrompt = parseOptions?.isReplan
+            ? `Your re-plan Pact had syntax errors: ${errSummary}\n` +
+              `Re-output ONLY a valid \`\`\`markdown ... \`\`\` fence containing your additional '- [ ] T<n>. ...' tasks citing only M1..M6 rules and '- supersedes: ...', with NO extra prose inside the fence.`
+            : `Your Pact had syntax errors: ${errSummary}\n` +
+              `Re-output ONLY a valid \`\`\`markdown ... \`\`\` fence containing '- [ ] T1. ...' tasks citing only M1..M6 rules, with NO extra prose inside the fence.`;
           await plannerSupervisor.dispatchTask({
             taskId: "plan-fix-grammar",
-            taskText:
-              `Your Pact had syntax errors: ${errSummary}\n` +
-              `Re-output ONLY a valid \`\`\`markdown ... \`\`\` fence containing '- [ ] T1. ...' tasks citing only M1..M6 rules, with NO extra prose inside the fence.`,
+            taskText: retryPrompt,
             role: "planner",
           });
           candidate = extractCandidatePactText(readSpecOrChunks(beforeGrammarFix));
-          parsed = parsePact(candidate);
+          parsed = parsePact(candidate, pactParseOptions);
         }
 
         // Strip trailing pipeline-phase placeholders (Grimoire gate / Warden final check / Scribe report)
         // when actionable repair tasks exist: merge gating rejects empty diffs, while RunOrchestrator
         // executes Grimoire, Warden, and Scribe phases natively.
-        if (parsed.ok && parsed.tasks.length > 1) {
+        if (!parseOptions?.isReplan && parsed.ok && parsed.tasks.length > 1) {
           const actionable = parsed.tasks.filter((t) => !isNonRemovableTask(t));
           if (actionable.length > 0 && actionable.length < parsed.tasks.length) {
             const cov = verifyDeathCertificateCoverage(
@@ -2501,8 +4529,7 @@ export class RunOrchestrator extends EventEmitter {
               ...spec,
               argv: spec?.argv ?? spec?.command ?? ["sleep", "infinity"],
               env: {
-                HOME: "/tmp",
-                npm_config_cache: "/tmp/.npm",
+                ...BOX_COMMAND_ENV,
                 ...(spec?.env ?? {}),
               },
             };
@@ -2526,14 +4553,14 @@ export class RunOrchestrator extends EventEmitter {
   }
 
   private collectExhumeManifestInputs(treeDir: string): {
-    files: string[];
+    files: FileEntry[];
     packageJson?: string;
     pyprojectToml?: string;
     setupPy?: string;
     pipfile?: string;
     requirementsTxt?: string;
   } {
-    const files: string[] = [];
+    const files: FileEntry[] = [];
     const walk = (dir: string, prefix: string): void => {
       let entries: fs.Dirent[];
       try {
@@ -2555,7 +4582,24 @@ export class RunOrchestrator extends EventEmitter {
         if (entry.isDirectory()) {
           walk(full, rel);
         } else if (entry.isFile()) {
-          files.push(rel);
+          const base = entry.name;
+          const shouldRead =
+            base === "package.json" ||
+            base === "pyproject.toml" ||
+            base === "setup.py" ||
+            base === "setup.cfg" ||
+            base === "tox.ini" ||
+            base === "Pipfile" ||
+            isPythonRequirementsFilename(base);
+          let content: string | undefined;
+          if (shouldRead) {
+            try {
+              content = fs.readFileSync(full, "utf-8");
+            } catch {
+              content = undefined;
+            }
+          }
+          files.push(content !== undefined ? { path: rel, content } : { path: rel });
         }
       }
     };
@@ -2687,7 +4731,7 @@ export class RunOrchestrator extends EventEmitter {
     const proxyPort = 8080;
 
     if (hasDockerNetwork) {
-      const boxImage = this.resolveBoxImage(this.host.backend);
+      const proxyImage = resolveProxyImage();
       try {
         let proxyRunning = false;
         try {
@@ -2765,7 +4809,7 @@ srv.listen(8080, "0.0.0.0");
               "--cap-drop=ALL",
               "--security-opt",
               "no-new-privileges",
-              boxImage,
+              proxyImage,
               "node",
               "-e",
               proxyScript,
@@ -2862,6 +4906,7 @@ srv.listen(8080, "0.0.0.0");
     const handle = this.activeRuns.get(runId);
     if (handle) {
       (handle as any).stopRequestedReason = reason;
+      this.pactWaitWakers.get(runId)?.();
       if (handle.dispatcher) {
         await handle.dispatcher.stop(reason);
       }
@@ -2882,6 +4927,7 @@ srv.listen(8080, "0.0.0.0");
     if (handle) {
       (handle as any).stopRequestedReason = reason;
       (handle as any).gracefulStop = true;
+      this.pactWaitWakers.get(runId)?.();
     }
     try {
       (this.host.gateway as any)?.markRunGracefulStop?.(runId);
@@ -2898,6 +4944,7 @@ srv.listen(8080, "0.0.0.0");
     if (handle) {
       (handle as any).killedReason = reason;
       handle.lifecycleManager.setOutcome("killed");
+      this.pactWaitWakers.get(runId)?.();
       if (handle.dispatcher) {
         await handle.dispatcher.stop(reason);
       }
@@ -2922,19 +4969,21 @@ srv.listen(8080, "0.0.0.0");
       } catch {}
     }
 
-    this.emitEvent({
-      runId,
-      kind: "pact.approved",
-      actor: approvalInput.approvedBy ?? "user",
-      data: {
-        pactVersion: handle?.pactDraft?.version ?? 1,
-        approvedTaskIds:
-          approvalInput.approvedTaskIds ??
-          handle?.pactDraft?.tasks.map((t) => t.id) ??
-          [],
-        caps: approvalInput.caps ?? {},
-      },
-    });
+    if (!approvalInput.skipEventEmit) {
+      this.emitEvent({
+        runId,
+        kind: "pact.approved",
+        actor: approvalInput.approvedBy ?? "user",
+        data: {
+          pactVersion: approvalInput.pactVersion ?? handle?.pactDraft?.version ?? 1,
+          approvedTaskIds:
+            approvalInput.approvedTaskIds ??
+            handle?.pactDraft?.tasks.map((t) => t.id) ??
+            [],
+          caps: approvalInput.caps ?? {},
+        },
+      });
+    }
 
     if (deferred) {
       deferred.resolve(approvalInput);
@@ -2948,6 +4997,22 @@ srv.listen(8080, "0.0.0.0");
     const handle = this.activeRuns.get(runId);
     if (!handle) {
       throw new Error(`Run ${runId} is not actively executing`);
+    }
+
+    const phaseAtEntry = handle.getPhase();
+    const approvedAtEntry =
+      this.host.eventStore &&
+      extractPactState(runId, this.host.eventStore).isApproved;
+    if (
+      approvedAtEntry ||
+      phaseAtEntry === "legion" ||
+      phaseAtEntry === "final_check" ||
+      phaseAtEntry === "report" ||
+      phaseAtEntry === "done"
+    ) {
+      throw new Error(
+        `Pact for run ${runId} has already been approved and cannot be revised`
+      );
     }
 
     const currentDraft = handle.pactDraft;
@@ -3076,6 +5141,7 @@ srv.listen(8080, "0.0.0.0");
           previousPact: currentDraft ? currentDraft.markdown : "",
           previousVersion: currentDraft ? currentDraft.version : 1,
           feedback,
+          eventKind: "pact.drafted",
           supervisor: supervisor as any,
           emitEvent: (evt) => {
             this.emitEvent(evt);
@@ -3098,6 +5164,22 @@ srv.listen(8080, "0.0.0.0");
           } catch {}
         }
       }
+    }
+
+    const phaseAfterPlan = handle.getPhase();
+    const approvedAfterPlan =
+      this.host.eventStore &&
+      extractPactState(runId, this.host.eventStore).isApproved;
+    if (
+      approvedAfterPlan ||
+      phaseAfterPlan === "legion" ||
+      phaseAfterPlan === "final_check" ||
+      phaseAfterPlan === "report" ||
+      phaseAfterPlan === "done"
+    ) {
+      throw new Error(
+        `Pact for run ${runId} was approved while revision was in progress`
+      );
     }
 
     handle.pactDraft = revised;
@@ -3259,6 +5341,13 @@ srv.listen(8080, "0.0.0.0");
     this.isStoppedState = true;
     this.drainQueue();
 
+    for (const wake of this.pactWaitWakers.values()) {
+      try {
+        wake();
+      } catch {}
+    }
+    this.pactWaitWakers.clear();
+
     const handles = Array.from(this.activeRuns.values());
     for (const h of handles) {
       try {
@@ -3282,13 +5371,63 @@ srv.listen(8080, "0.0.0.0");
 // Singleton & Factory Exports
 // -----------------------------------------------------------------------------
 
+export const DEFAULT_WEB_MAX_REPLANS = 2;
+
+/**
+ * Resolves the web-run re-plan budget from `GG_MAX_REPLANS` (integer, clamped
+ * 0..3; defaults to 2 when unset, blank, or non-numeric).
+ */
+export function resolveWebMaxReplans(
+  raw: string | undefined = process.env.GG_MAX_REPLANS
+): number {
+  if (raw === undefined || raw === null) {
+    return DEFAULT_WEB_MAX_REPLANS;
+  }
+  const trimmed = String(raw).trim();
+  if (trimmed.length === 0) {
+    return DEFAULT_WEB_MAX_REPLANS;
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed)) {
+    return DEFAULT_WEB_MAX_REPLANS;
+  }
+  return Math.max(0, Math.min(3, Math.trunc(parsed)));
+}
+
+/**
+ * Resolves whether bounded Legion re-plans are auto-approved on web runs via
+ * `GG_AUTO_APPROVE_REPLANS`. Defaults to `true` so web live runs wait for human
+ * approval on the initial Pact while recovering automatically from mid-run
+ * task failures; set `GG_AUTO_APPROVE_REPLANS=false` (or `0` / `no`) to require
+ * manual `plan_change` ask approval for every re-plan. Every re-plan task is
+ * still gated by Pact grammar, `Scheduler.addTasks` CommandPolicy/scope/rule
+ * validation, the Grimoire syntax gate, and Warden review.
+ */
+export function resolveWebAutoApproveReplans(
+  raw: string | undefined = process.env.GG_AUTO_APPROVE_REPLANS
+): boolean {
+  if (raw === undefined || raw === null) {
+    return true;
+  }
+  const normalized = String(raw).trim().toLowerCase();
+  if (normalized === "false" || normalized === "0" || normalized === "no") {
+    return false;
+  }
+  return true;
+}
+
 let defaultRunOrchestratorInstance: RunOrchestrator | null = null;
 
 export function getRunOrchestrator(
   options?: RunOrchestratorOptions
 ): RunOrchestrator {
   if (!defaultRunOrchestratorInstance) {
-    defaultRunOrchestratorInstance = new RunOrchestrator(options);
+    defaultRunOrchestratorInstance = new RunOrchestrator({
+      autoApprovePact: false,
+      autoApproveReplans: resolveWebAutoApproveReplans(),
+      maxReplans: resolveWebMaxReplans(),
+      ...options,
+    });
   }
   return defaultRunOrchestratorInstance;
 }

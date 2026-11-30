@@ -57,10 +57,31 @@ export type EventEmitCallback = (event: {
   skeletonId?: string;
 }) => void | Promise<void>;
 
+export type ApprovalStallSignal =
+  | {
+      type: "stall";
+      reason: "expired_unanswered" | "pending_superseded" | "owner_denied";
+      runId: string;
+      skeletonId: string;
+      approvalId: string;
+      argv: string[];
+    }
+  | {
+      type: "reset";
+      reason: "owner_approved" | "pattern_approved" | "grant_consumed";
+      runId: string;
+      skeletonId: string;
+      approvalId?: string;
+      argv?: string[];
+    };
+
+export type ApprovalStallListener = (signal: ApprovalStallSignal) => void;
+
 export interface ApprovalManagerOptions {
   defaultWaitMs?: number;
   approvalWaitMs?: number;
   onEmitEvent?: EventEmitCallback;
+  onStallSignal?: ApprovalStallListener;
   runStore?: RunStore;
   eventStore?: EventStore;
 }
@@ -139,6 +160,12 @@ export class ApprovalManager {
   // Run-scoped approved patterns keyed by runId
   private readonly runPatterns: Map<string, Set<string>> = new Map();
 
+  // Listeners notified on consecutive stall events and resets
+  private readonly stallListeners: Set<ApprovalStallListener> = new Set();
+
+  // Approval IDs already recorded as a stall event so an ID is never counted twice
+  private readonly stallCountedApprovalIds: Set<string> = new Set();
+
   constructor(options?: ApprovalManagerOptions) {
     const wait = options?.defaultWaitMs ?? options?.approvalWaitMs;
     if (typeof wait !== "number" || isNaN(wait) || wait < 1) {
@@ -148,8 +175,46 @@ export class ApprovalManager {
     }
     this.defaultWaitMs = wait;
     this.onEmitEvent = options?.onEmitEvent;
+    if (typeof options?.onStallSignal === "function") {
+      this.stallListeners.add(options.onStallSignal);
+    }
     this.runStore = options?.runStore;
     this.eventStore = options?.eventStore;
+  }
+
+  public onStallSignal(listener: ApprovalStallListener): () => void {
+    this.stallListeners.add(listener);
+    return () => {
+      this.stallListeners.delete(listener);
+    };
+  }
+
+  private emitStallSignal(signal: ApprovalStallSignal): void {
+    for (const listener of [...this.stallListeners]) {
+      try {
+        listener(signal);
+      } catch {
+        // Listener errors must not affect approval processing.
+      }
+    }
+  }
+
+  private recordApprovalStall(
+    reason: "expired_unanswered" | "pending_superseded" | "owner_denied",
+    req: { approvalId: string; runId: string; skeletonId: string; argv: string[] }
+  ): void {
+    if (!req.skeletonId || this.stallCountedApprovalIds.has(req.approvalId)) {
+      return;
+    }
+    this.stallCountedApprovalIds.add(req.approvalId);
+    this.emitStallSignal({
+      type: "stall",
+      reason,
+      runId: req.runId,
+      skeletonId: req.skeletonId,
+      approvalId: req.approvalId,
+      argv: [...req.argv],
+    });
   }
 
   /**
@@ -288,6 +353,18 @@ export class ApprovalManager {
       ...(redactedDetail !== undefined ? { detail: redactedDetail } : {}),
     };
 
+    if (actualSkeletonId) {
+      for (const prev of this.pendingRequests.values()) {
+        if (
+          prev.skeletonId === actualSkeletonId &&
+          prev.runId === runId &&
+          prev.status === "approval_pending"
+        ) {
+          this.recordApprovalStall("pending_superseded", prev);
+        }
+      }
+    }
+
     this.pendingRequests.set(approvalId, request);
     this.records.set(approvalId, request);
 
@@ -348,6 +425,16 @@ export class ApprovalManager {
             refs: [],
           },
         });
+        if (actualSkeletonId) {
+          this.emitStallSignal({
+            type: "reset",
+            reason: "pattern_approved",
+            runId,
+            skeletonId: actualSkeletonId,
+            approvalId,
+            argv: redactedArgv,
+          });
+        }
         return this.records.get(approvalId) ?? approved;
       }
     } catch {
@@ -561,6 +648,16 @@ export class ApprovalManager {
         },
       });
 
+      const rawDecision =
+        typeof resolution === "object"
+          ? resolution.decision ?? resolution.status
+          : resolution;
+      const stallReason =
+        rawDecision === "expired" || rawDecision === "timeout"
+          ? "expired_unanswered"
+          : "owner_denied";
+      this.recordApprovalStall(stallReason, req);
+
       return req;
     }
 
@@ -571,6 +668,7 @@ export class ApprovalManager {
       req.resolutionReason = req.deniedReason;
       req.instruction = "Command was denied due to deadline expiration. Please re-plan your task.";
       this.records.set(approvalId, req);
+      this.recordApprovalStall("expired_unanswered", req);
       return null;
     }
 
@@ -633,6 +731,17 @@ export class ApprovalManager {
         refs: [],
       },
     });
+
+    if (req.skeletonId) {
+      this.emitStallSignal({
+        type: "reset",
+        reason: "owner_approved",
+        runId: req.runId,
+        skeletonId: req.skeletonId,
+        approvalId,
+        argv: [...req.argv],
+      });
+    }
 
     return req;
   }
@@ -878,9 +987,30 @@ export class ApprovalManager {
     approvalId?: string
   ): boolean {
     if (this.isPatternApproved(runId, argv, { cwd, skeletonId })) {
+      if (skeletonId) {
+        this.emitStallSignal({
+          type: "reset",
+          reason: "pattern_approved",
+          runId,
+          skeletonId,
+          approvalId,
+          argv: argv.map((a) => redactText(a)),
+        });
+      }
       return true;
     }
-    return this.consumeGrant(skeletonId, argv, cwd, approvalId, runId);
+    const consumed = this.consumeGrant(skeletonId, argv, cwd, approvalId, runId);
+    if (consumed && skeletonId) {
+      this.emitStallSignal({
+        type: "reset",
+        reason: "grant_consumed",
+        runId,
+        skeletonId,
+        approvalId,
+        argv: argv.map((a) => redactText(a)),
+      });
+    }
+    return consumed;
   }
 
   /**
@@ -937,9 +1067,12 @@ export class ApprovalManager {
     }
 
     if (req && Date.now() > req.expiresAt) {
+      const wasUnanswered = req.status === "approval_pending";
       req.status = "denied";
       req.resolvedAt = Date.now();
-      req.deniedReason = "Approval request unanswered past deadline; treated as denied (Requirement 20.14)";
+      req.deniedReason = wasUnanswered
+        ? "Approval request unanswered past deadline; treated as denied (Requirement 20.14)"
+        : "Approval grant expired before execution";
       req.instruction = "Command was denied due to deadline expiration. Please re-plan your task.";
       this.pendingRequests.delete(approvalId);
       this.grantsByApprovalId.delete(approvalId);
@@ -959,6 +1092,10 @@ export class ApprovalManager {
           refs: [],
         },
       });
+
+      if (wasUnanswered) {
+        this.recordApprovalStall("expired_unanswered", req);
+      }
 
       return {
         status: "denied",
@@ -987,11 +1124,15 @@ export class ApprovalManager {
         continue;
       }
       if (now > req.expiresAt) {
+        const wasUnanswered = req.status === "approval_pending";
         req.status = "denied";
         req.resolvedAt = now;
-        req.deniedReason = "Approval request unanswered past deadline; treated as denied (Requirement 20.14)";
+        req.deniedReason = wasUnanswered
+          ? "Approval request unanswered past deadline; treated as denied (Requirement 20.14)"
+          : "Approval grant expired before execution";
         req.instruction = "Command was denied due to deadline expiration. Please re-plan your task.";
         this.pendingRequests.delete(id);
+        this.grantsByApprovalId.delete(id);
         expired.push(req);
 
         await this.emitEvent({
@@ -1009,6 +1150,10 @@ export class ApprovalManager {
             refs: [],
           },
         });
+
+        if (wasUnanswered) {
+          this.recordApprovalStall("expired_unanswered", req);
+        }
       }
     }
 
@@ -1092,6 +1237,9 @@ export class ApprovalManager {
     for (const [id, req] of this.pendingRequests.entries()) {
       if (now > req.expiresAt) {
         this.pendingRequests.delete(id);
+        if (req.status === "approval_pending") {
+          this.recordApprovalStall("expired_unanswered", req);
+        }
       }
     }
   }

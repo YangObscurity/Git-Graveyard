@@ -43,6 +43,14 @@ export interface ArtifactManifest {
 
 export type EmitEventFn = (event: EventEnvelope) => void | Promise<void>;
 
+const ARTIFACT_FILE_NAMES: Record<ArtifactKind, string> = {
+  patch: "all.patch",
+  spec: "spec.json",
+  report: "report.md",
+  events: "events.ndjson",
+  certificate: "death-certificate.json",
+};
+
 export interface ArtifactCollectorOptions {
   runId: string;
   artifactsDir?: string;
@@ -83,6 +91,8 @@ export interface CollectAllInputs {
     | readonly EventEnvelope[]
     | Iterable<EventEnvelope>
     | AsyncIterable<EventEnvelope>;
+  /** When true, collectAll skips events.ndjson so the caller can freeze a single snapshot afterwards. */
+  skipEvents?: boolean;
 }
 
 /**
@@ -524,6 +534,68 @@ export class ArtifactCollector {
   }
 
   /**
+   * Freezes the events artifact from an explicit snapshot of the run's events.
+   *
+   * The artifact is exactly the bytes handed in here, hashed and written
+   * immutably. The full event log keeps growing at the run's top-level
+   * `events.ndjson` (which is not an artifact), so the recorded hash can never
+   * be invalidated by events appended after this snapshot (Requirement 26.11).
+   */
+  async collectEventsSnapshot(
+    events:
+      | string
+      | Buffer
+      | readonly EventEnvelope[]
+      | Iterable<EventEnvelope>
+      | AsyncIterable<EventEnvelope>
+  ): Promise<StoredArtifact> {
+    let payload: string | Buffer;
+    if (typeof events === "string" || Buffer.isBuffer(events)) {
+      payload = events;
+    } else if (events && Symbol.asyncIterator in Object(events)) {
+      const chunks: string[] = [];
+      for await (const event of events as AsyncIterable<EventEnvelope>) {
+        chunks.push(JSON.stringify(event) + "\n");
+      }
+      payload = chunks.join("");
+    } else if (events && Symbol.iterator in Object(events)) {
+      const chunks: string[] = [];
+      for (const event of events as Iterable<EventEnvelope>) {
+        chunks.push(JSON.stringify(event) + "\n");
+      }
+      payload = chunks.join("");
+    } else {
+      payload = "";
+    }
+    return this.writeFrozenArtifact("events", payload);
+  }
+
+  /**
+   * Writes one artifact's frozen bytes and records its sha256/byteSize. The
+   * frozen snapshot is what the artifact's `artifact.ready` hash commits to:
+   * later events appended to the run's top-level `events.ndjson` never touch
+   * these bytes, so the recorded hash stays verifiable (Requirement 26.11).
+   */
+  private async writeFrozenArtifact(
+    kind: ArtifactKind,
+    content: string | Buffer
+  ): Promise<StoredArtifact> {
+    const fileName = ARTIFACT_FILE_NAMES[kind];
+    const written = await this.writeImmutableFile(fileName, content);
+    const artifact: StoredArtifact = {
+      kind,
+      path: written.filePath,
+      fileName,
+      sha256: written.sha256,
+      byteSize: written.byteSize,
+      createdAt: this.nowFn(),
+    };
+    this.storedArtifacts.set(kind, artifact);
+    await this.emitArtifactReady(artifact);
+    return artifact;
+  }
+
+  /**
    * Assembles all five artifacts for the done phase.
    */
   async collectAll(inputs?: CollectAllInputs): Promise<ArtifactManifest> {
@@ -533,7 +605,9 @@ export class ArtifactCollector {
     await this.collectSpecBundle(inputs?.spec);
     await this.collectCertificate(inputs?.certificate);
     await this.collectReport(inputs?.report);
-    await this.collectEvents(inputs?.events);
+    if (!inputs?.skipEvents) {
+      await this.collectEvents(inputs?.events);
+    }
 
     return this.getManifest();
   }

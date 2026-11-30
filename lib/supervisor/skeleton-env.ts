@@ -135,19 +135,27 @@ export interface ProvisionSkeletonOptions {
   role: SkeletonRole | string;
   templatesDir?: string;
   model?: string;
+  commandPolicyPath?: string;
 }
 
 const BUILTIN_KIRO_TOOLS = new Set(["read", "write", "code", "grep", "glob"]);
 
-function synthesizeKiroAgentJsonFromMarkdown(
+interface ParsedMarkdownTemplate {
+  description: string;
+  model: string;
+  rawTools: string[];
+  body: string;
+}
+
+function parseMarkdownTemplate(
   markdownContent: string,
   normRole: string,
   overrideModel?: string
-): string {
+): ParsedMarkdownTemplate {
   const normalized = markdownContent.replace(/\r\n/g, "\n");
   let description = `Skeleton role: ${normRole}`;
   let model = overrideModel ?? CLAUDE_SONNET_5_5_MODEL_ID;
-  const tools: string[] = [];
+  const rawTools: string[] = [];
   let body = normalized;
 
   const fmMatch = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/.exec(normalized);
@@ -183,10 +191,7 @@ function synthesizeKiroAgentJsonFromMarkdown(
       if (inTools) {
         const itemMatch = /^\s*-\s+([a-zA-Z0-9_-]+)\s*$/.exec(line);
         if (itemMatch) {
-          const toolName = itemMatch[1].trim();
-          tools.push(
-            BUILTIN_KIRO_TOOLS.has(toolName) ? toolName : `@necromancer/${toolName}`
-          );
+          rawTools.push(itemMatch[1].trim());
           continue;
         }
         if (/^[a-zA-Z0-9_-]+:/.test(line)) {
@@ -196,12 +201,144 @@ function synthesizeKiroAgentJsonFromMarkdown(
     }
   }
 
+  return { description, model, rawTools, body };
+}
+
+function roleUsesSandboxExec(tools: readonly unknown[]): boolean {
+  return tools.some(
+    (t) => t === "sandbox_exec" || t === "@necromancer/sandbox_exec"
+  );
+}
+
+function resolveCommandPolicyPath(
+  currentDir: string,
+  explicitPath?: string
+): string {
+  if (explicitPath !== undefined) {
+    return explicitPath;
+  }
+  const siblingPath = path.resolve(currentDir, "../gateway/command-policy.json");
+  if (fs.existsSync(siblingPath)) {
+    return siblingPath;
+  }
+  return path.resolve(process.cwd(), "lib/gateway/command-policy.json");
+}
+
+/**
+ * Generates the "## Command rules" markdown section from the committed command
+ * policy JSON. Returns null when the policy file cannot be read or parsed so
+ * Skeleton provisioning still succeeds without the section.
+ */
+export function buildCommandRulesSection(
+  policyPath: string,
+  grantedTools?: readonly string[]
+): string | null {
+  let parsed: unknown;
+  try {
+    const raw = fs.readFileSync(policyPath, "utf-8");
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+
+  if (
+    !parsed ||
+    typeof parsed !== "object" ||
+    !Array.isArray((parsed as { allowedCommands?: unknown }).allowedCommands)
+  ) {
+    return null;
+  }
+
+  const entries = (
+    parsed as {
+      allowedCommands: Array<{
+        name?: unknown;
+        binaries?: unknown;
+        flags?: unknown;
+      }>;
+    }
+  ).allowedCommands;
+
+  const commandNames: string[] = [];
+  const versionDetails: string[] = [];
+
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object") continue;
+    const name = typeof entry.name === "string" ? entry.name.trim() : "";
+    if (name) {
+      commandNames.push(name);
+    }
+    if (Array.isArray(entry.binaries)) {
+      const binaries = entry.binaries.filter(
+        (b): b is string => typeof b === "string" && b.trim().length > 0
+      );
+      const flags = Array.isArray(entry.flags)
+        ? entry.flags.filter(
+            (f): f is string => typeof f === "string" && f.trim().length > 0
+          )
+        : [];
+      if (binaries.length > 0) {
+        const flagNote = flags.length > 0 ? ` (${flags.join(", ")})` : "";
+        versionDetails.push(
+          `${name || "version commands"}${flagNote}: ${binaries.join(", ")}`
+        );
+      }
+    }
+  }
+
+  const hasTool = (name: string): boolean => {
+    if (!grantedTools) return true;
+    return grantedTools.some((t) => t === name || t.endsWith(`/${name}`));
+  };
+  const canWrite = hasTool("write");
+  const usesWardenVerdict = grantedTools !== undefined && hasTool("warden_verdict");
+
+  const writeGuidance = canWrite
+    ? "- Create and change files only with the `write` tool. Never write or edit files through `sandbox_exec` (`python -c`, `sed`, `echo ... >`, `tee`, `cp` and the like); such requests will not be approved."
+    : "- Read-only role (no `write` tool): never write, create, or edit files through `sandbox_exec` (`python -c`, `sed`, `echo ... >`, `tee`, `cp` and the like); such requests will not be approved.";
+  const completionGuidance = canWrite
+    ? "- Do not run `git` in the box; the engine records your changes from the worktree and makes the commit. Report the task result when the acceptance command passes."
+    : usesWardenVerdict
+    ? "- Do not run `git` in the box. Submit your review verdict with `warden_verdict`."
+    : "- Do not run `git` in the box. Report your triage findings with `report_task_result`.";
+
+  const lines = [
+    "## Command rules",
+    "",
+    "- Read and inspect files with the `read` tool; do not use `sandbox_exec` for `cat`, `head`, `tail`, `wc`, `ls`, `grep`, `find` or `git show`.",
+    writeGuidance,
+    completionGuidance,
+    `- \`sandbox_exec\` runs these without approval inside the worktree: ${commandNames.join(", ")}.`,
+  ];
+  if (versionDetails.length > 0) {
+    lines.push(
+      `- Version-command binaries allowed without approval: ${versionDetails.join("; ")}.`
+    );
+  }
+  lines.push(
+    "- Every other command waits for the Owner's approval and may expire unanswered; use one only when nothing in the list can do the job, and say why in the request.",
+    "- `argv` is executed directly, not by a shell: never put `|`, `>`, `<`, `&&`, `;` or backticks in `argv`. Run the repository's own test entry (`npm test`, `python -m pytest`, `python -m unittest`) instead of re-creating its pipeline by hand."
+  );
+
+  return lines.join("\n");
+}
+
+function synthesizeKiroAgentJsonFromMarkdown(
+  markdownContent: string,
+  normRole: string,
+  overrideModel?: string
+): string {
+  const parsed = parseMarkdownTemplate(markdownContent, normRole, overrideModel);
+  const tools = parsed.rawTools.map((toolName) =>
+    BUILTIN_KIRO_TOOLS.has(toolName) ? toolName : `@necromancer/${toolName}`
+  );
+
   return (
     JSON.stringify(
       {
         name: normRole,
-        description,
-        prompt: body || null,
+        description: parsed.description,
+        prompt: parsed.body || null,
         mcpServers: {},
         tools,
         toolAliases: {},
@@ -209,7 +346,7 @@ function synthesizeKiroAgentJsonFromMarkdown(
         resources: [],
         toolsSettings: {},
         includeMcpJson: false,
-        model,
+        model: parsed.model,
       },
       null,
       2
@@ -306,7 +443,7 @@ export function provisionSkeletonEnvironment(
     linkHostKiroAuthStore(os.homedir(), paths.homeDir);
   }
 
-  // Requirement 14.2: Copy role agent template unchanged
+  // Requirement 14.2: Provision role agent file (and append policy command rules when sandbox_exec is enabled)
   const normRole = normalizeRole(role) ?? (typeof role === "string" ? role.toLowerCase() : "");
   if (!normRole) {
     return;
@@ -333,17 +470,68 @@ export function provisionSkeletonEnvironment(
     `${normRole.replace(/-/g, "_")}.md`,
   ];
 
+  const policyPath = resolveCommandPolicyPath(currentDir, options.commandPolicyPath);
+
   for (const name of candidateTemplateNames) {
     const srcPath = path.join(defaultTemplatesDir, name);
     if (fs.existsSync(srcPath)) {
-      const content = fs.readFileSync(srcPath, "utf-8");
+      const rawContent = fs.readFileSync(srcPath, "utf-8");
       const ext = path.extname(name);
+      let finalContent = rawContent;
+
+      if (ext === ".md") {
+        const parsedTemplate = parseMarkdownTemplate(
+          rawContent,
+          normRole,
+          options.model
+        );
+        if (roleUsesSandboxExec(parsedTemplate.rawTools)) {
+          const rulesSection = buildCommandRulesSection(
+            policyPath,
+            parsedTemplate.rawTools
+          );
+          if (rulesSection) {
+            finalContent = `${rawContent.trimEnd()}\n\n${rulesSection}\n`;
+          }
+        }
+      } else if (ext === ".json") {
+        try {
+          const parsedJson = JSON.parse(rawContent) as Record<string, unknown>;
+          if (
+            parsedJson &&
+            typeof parsedJson === "object" &&
+            Array.isArray(parsedJson.tools) &&
+            roleUsesSandboxExec(parsedJson.tools) &&
+            (typeof parsedJson.prompt === "string" ||
+              parsedJson.prompt === null ||
+              parsedJson.prompt === undefined)
+          ) {
+            const rulesSection = buildCommandRulesSection(
+              policyPath,
+              parsedJson.tools.filter((t): t is string => typeof t === "string")
+            );
+            if (rulesSection) {
+              const basePrompt =
+                typeof parsedJson.prompt === "string"
+                  ? parsedJson.prompt.trimEnd()
+                  : "";
+              parsedJson.prompt = basePrompt
+                ? `${basePrompt}\n\n${rulesSection}`
+                : rulesSection;
+              finalContent = JSON.stringify(parsedJson, null, 2) + "\n";
+            }
+          }
+        } catch {
+          // Leave malformed JSON template untouched
+        }
+      }
+
       // kiro-cli 3.1.0 discovers <workspace>/.kiro/agents/*.json (probe P6) and
       // ignores KIRO_HOME; the same file is written under $KIRO_HOME for older
       // readers and under the Skeleton's HOME, which is the one that loads.
       const fileName = `${normRole}${ext}`;
-      fs.writeFileSync(path.join(paths.agentsDir, fileName), content, "utf-8");
-      fs.writeFileSync(path.join(paths.homeAgentsDir, fileName), content, "utf-8");
+      fs.writeFileSync(path.join(paths.agentsDir, fileName), finalContent, "utf-8");
+      fs.writeFileSync(path.join(paths.homeAgentsDir, fileName), finalContent, "utf-8");
 
       if (ext === ".md") {
         const jsonName = `${normRole}.json`;
@@ -351,7 +539,7 @@ export function provisionSkeletonEnvironment(
         const agentsJsonPath = path.join(paths.agentsDir, jsonName);
         if (!fs.existsSync(homeJsonPath) && !fs.existsSync(path.join(defaultTemplatesDir, jsonName))) {
           const synthesized = synthesizeKiroAgentJsonFromMarkdown(
-            content,
+            finalContent,
             normRole,
             options.model
           );

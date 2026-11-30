@@ -1,7 +1,6 @@
 "use client";
 
 import React from "react";
-import { CryptOrnament } from "@/components/ui/CryptOrnament";
 import { StateGlyph } from "@/components/ui/StateGlyph";
 import { StatusPill } from "@/components/ui/StatusPill";
 
@@ -91,7 +90,7 @@ function RelicFileIcon({ kind }: { kind: string }) {
     k === "certificate"
       ? "text-[var(--crimson-seal-bright)]"
       : k === "patch"
-      ? "text-[var(--necromancy-emerald-bright)]"
+      ? "text-[var(--state-risen-fg)]"
       : k === "spec"
       ? "text-[var(--spectral-violet)]"
       : k === "report"
@@ -133,7 +132,7 @@ export function ReliquaryArtifactDownloads({
         data-ui-element="reliquary-artifacts"
         data-ui-state="packing"
       >
-        <div className="inline-block w-6 h-6 border-2 border-emerald-500/30 border-t-emerald-400 rounded-full animate-spin" />
+        <div className="inline-block w-6 h-6 border-2 border-[var(--kiro-purple)]/30 border-t-[var(--kiro-purple)] rounded-full animate-spin" />
         <p className="text-sm font-semibold text-bone">
           Packing the relics
         </p>
@@ -153,7 +152,7 @@ export function ReliquaryArtifactDownloads({
         data-ui-element="reliquary-artifacts"
         data-ui-state="empty"
       >
-        <CryptOrnament kind="wax-seal" className="w-7 h-7 text-dust mx-auto" />
+        <StateGlyph family="idle" variant="folder" className="w-7 h-7 mx-auto" />
         <p className="text-sm text-ash">
           No recorded artifact metadata available.{" "}
           <a
@@ -258,7 +257,7 @@ export function ReliquaryArtifactDownloads({
           return (
             <div
               key={art.id}
-              className={`crypt-panel rounded-2xl p-4 sm:px-5 hover:border-[var(--necromancy-emerald-border)] hover:bg-[var(--bg-slab-hover)] transition-colors flex flex-col lg:flex-row lg:items-center justify-between gap-4 ${
+              className={`crypt-panel rounded-2xl p-4 sm:px-5 hover:border-[var(--spectral-violet-border)] hover:bg-[var(--bg-slab-hover)] transition-colors flex flex-col lg:flex-row lg:items-center justify-between gap-4 ${
                 isSpec ? "crypt-kiro-rim" : ""
               }`}
               data-testid={`artifact-card-${art.id}`}

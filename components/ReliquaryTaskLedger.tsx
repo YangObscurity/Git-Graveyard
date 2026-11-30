@@ -3,7 +3,7 @@
 import React from "react";
 import type { TaskState } from "@/lib/events/types";
 import { StatusPill, type StatusPillProps } from "@/components/ui/StatusPill";
-import { CryptOrnament } from "@/components/ui/CryptOrnament";
+import { StateGlyph } from "@/components/ui/StateGlyph";
 import { Mascot, type MascotRole, type MascotState } from "@/components/ui/Mascot";
 
 export interface TaskLedgerItem {
@@ -103,7 +103,7 @@ export function ReliquaryTaskLedger({
           <StatusPill
             tone="emerald"
             label="approve"
-            icon={<CryptOrnament kind="wax-seal" className="w-3.5 h-3.5 text-[var(--state-risen-fg)]" />}
+            icon={<StateGlyph family="risen" variant="seal" />}
             className="text-xs px-2.5 py-0.5 normal-case tracking-wide"
           />
         </div>

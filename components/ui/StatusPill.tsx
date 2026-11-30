@@ -80,7 +80,7 @@ export function StatusPill({
       {pulse && (
         <span
           aria-hidden="true"
-          className={`w-1.5 h-1.5 rounded-full shrink-0 crypt-pulse-emerald ${styles.dot}`}
+          className={`w-1.5 h-1.5 rounded-full shrink-0 crypt-pulse ${styles.dot}`}
         />
       )}
       <span aria-hidden="true" className="inline-flex items-center shrink-0">

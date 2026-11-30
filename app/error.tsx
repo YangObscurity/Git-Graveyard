@@ -23,7 +23,7 @@ export default function RouteError({
           failing, return to the Gate.
         </p>
         {error.digest && (
-          <p className="text-[11px] text-dust">Error reference: {error.digest}</p>
+          <p className="text-xs text-dust">Error reference: {error.digest}</p>
         )}
         <div className="flex flex-wrap gap-3 pt-1">
           <button

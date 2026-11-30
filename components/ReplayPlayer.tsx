@@ -3,11 +3,17 @@
 import React, { useEffect, useState, useMemo, useCallback } from "react";
 import Link from "next/link";
 import type { EventEnvelope } from "@/lib/events/types";
+import { ReplayStage } from "@/components/replay/ReplayStage";
+import {
+  nextDelayMs,
+  type ReplayPacing,
+  type ReplaySpeed,
+} from "@/lib/ui/replay-clock";
 import { summarizeEvent } from "@/lib/ui/event-summary";
 import { routes } from "@/lib/ui/run-routes";
 import { StateGlyph } from "@/components/ui/StateGlyph";
 import { StatusPill } from "@/components/ui/StatusPill";
-import { CryptOrnament } from "@/components/ui/CryptOrnament";
+import { SealBadge } from "@/components/ui/SealBadge";
 import {
   isShortcutsDisabled,
   subscribeShortcutsPreference,
@@ -42,6 +48,8 @@ export interface ReplayPlayerProps {
   autoPlay?: boolean;
   /** Explicit error message (tests and SSR); when omitted the player fetches. */
   initialError?: string | null;
+  /** Start the stage's 10-second 2x intro from the first event on load. */
+  intro?: boolean;
 }
 
 export interface ReplayTimelineEvent {
@@ -122,7 +130,7 @@ function getEventKindBadgeClass(kind: string): string {
     return "bg-rose-950/60 text-[var(--state-fail-fg)] border-[var(--crimson-seal-border)]";
   }
   if (k.startsWith("skeleton.") || k.startsWith("gate.") || k.startsWith("verdict")) {
-    return "bg-emerald-950/50 text-[var(--state-risen-fg)] border-[var(--necromancy-emerald-border)]";
+    return "bg-[var(--state-risen-bg)] text-[var(--state-risen-fg)] border-[var(--state-risen-border)]";
   }
   if (k.startsWith("pact.") || k.startsWith("necromancer.")) {
     return "bg-[var(--spectral-violet-dim)] text-bone border-[var(--spectral-violet-border)]";
@@ -176,6 +184,7 @@ export function ReplayPlayer({
   to,
   autoPlay = false,
   initialError,
+  intro = false,
 }: ReplayPlayerProps) {
   const [events, setEvents] = useState<EventEnvelope[]>(initialEvents ?? []);
   const [loading, setLoading] = useState<boolean>(initialEvents === undefined);
@@ -193,6 +202,7 @@ export function ReplayPlayer({
   });
   const [isPlaying, setIsPlaying] = useState<boolean>(autoPlay);
   const [playbackSpeed, setPlaybackSpeed] = useState<number>(1);
+  const [pacing, setPacing] = useState<ReplayPacing>("even");
   const [elapsedReplayMs, setElapsedReplayMs] = useState<number>(0);
   const [shortcutsDisabled, setShortcutsDisabled] = useState<boolean>(false);
   const [reducedMotion, setReducedMotion] = useState<boolean>(false);
@@ -307,13 +317,47 @@ export function ReplayPlayer({
     );
   }, [events]);
 
-  // Autoplay ticker
+  // Visible items based on playback index
+  const visibleItems = useMemo(() => {
+    const count = Math.min(playbackIndex, timeline.length);
+    return timeline.slice(0, count);
+  }, [timeline, playbackIndex]);
+
+  // The stage and the event list share one cursor: playbackIndex.
+  const stageEvents = useMemo(
+    () =>
+      timeline
+        .filter((item): item is ReplayTimelineEvent => item.type === "event")
+        .map((item) => item.event),
+    [timeline]
+  );
+  const stageCursor = useMemo(
+    () => visibleItems.filter((item) => item.type === "event").length,
+    [visibleItems]
+  );
+
+  // Autoplay ticker driven by shared replay-clock pacing & speed
   useEffect(() => {
     if (!isPlaying) {
       return;
     }
-    const intervalMs = Math.max(100, Math.floor(1000 / playbackSpeed));
-    const timer = setInterval(() => {
+    if (playbackIndex >= timeline.length) {
+      setIsPlaying(false);
+      return;
+    }
+    const nextItem = timeline[playbackIndex];
+    const delayMs =
+      nextItem?.type === "event"
+        ? Math.max(
+            16,
+            nextDelayMs(stageEvents, stageCursor, {
+              pacing,
+              speed: playbackSpeed,
+            })
+          )
+        : Math.max(100, Math.floor(1000 / Math.max(1, playbackSpeed)));
+
+    const timer = setTimeout(() => {
       setPlaybackIndex((prev) => {
         if (prev >= timeline.length) {
           setIsPlaying(false);
@@ -321,19 +365,41 @@ export function ReplayPlayer({
         }
         return prev + 1;
       });
-      setElapsedReplayMs((prev) => prev + intervalMs * playbackSpeed);
-    }, intervalMs);
+      setElapsedReplayMs((prev) => prev + delayMs * playbackSpeed);
+    }, delayMs);
 
     return () => {
-      clearInterval(timer);
+      clearTimeout(timer);
     };
-  }, [isPlaying, playbackSpeed, timeline.length]);
-
-  // Visible items based on playback index
-  const visibleItems = useMemo(() => {
-    const count = Math.min(playbackIndex, timeline.length);
-    return timeline.slice(0, count);
-  }, [timeline, playbackIndex]);
+  }, [isPlaying, playbackIndex, timeline, stageEvents, stageCursor, pacing, playbackSpeed]);
+  const handleStageCursorChange = useCallback(
+    (nextCursor: number) => {
+      const target = Math.max(0, Math.min(stageEvents.length, Math.floor(nextCursor)));
+      if (target === 0) {
+        setPlaybackIndex(0);
+        return;
+      }
+      let seen = 0;
+      for (let i = 0; i < timeline.length; i++) {
+        if (timeline[i].type === "event") {
+          seen += 1;
+          if (seen === target) {
+            setPlaybackIndex(i + 1);
+            return;
+          }
+        }
+      }
+      setPlaybackIndex(timeline.length);
+    },
+    [stageEvents.length, timeline]
+  );
+  const [introTrigger, setIntroTrigger] = useState<number>(0);
+  useEffect(() => {
+    if (intro && stageEvents.length > 0) {
+      setIsPlaying(false);
+      setIntroTrigger((n) => (n === 0 ? 1 : n));
+    }
+  }, [intro, stageEvents.length]);
 
   const lastVisibleEvent = useMemo(() => {
     for (let i = visibleItems.length - 1; i >= 0; i--) {
@@ -379,6 +445,10 @@ export function ReplayPlayer({
     function onKeyDown(e: KeyboardEvent) {
       if (isShortcutsDisabled()) return;
       const target = e.target as HTMLElement | null;
+      // Keys pressed inside the stage are handled by its own timeline.
+      if (target && typeof target.closest === "function" && target.closest('[data-testid="replay-stage"]')) {
+        return;
+      }
       if (
         target &&
         (target.tagName === "INPUT" ||
@@ -524,7 +594,7 @@ export function ReplayPlayer({
     );
 
     return (
-      <div className="sticky bottom-3 z-30 max-w-6xl mx-auto px-4 sm:px-6">
+      <div className="max-w-6xl mx-auto px-4 sm:px-6">
         <div className="crypt-panel-engraved rounded-2xl bg-[var(--bg-glass)] backdrop-blur-md p-4 sm:p-5 space-y-3.5 shadow-2xl">
           {/* Interactive Timeline Scrubber Track */}
           <div className="space-y-2">
@@ -545,7 +615,7 @@ export function ReplayPlayer({
             <div className="relative h-6 flex items-center">
               <div className="w-full h-2 rounded-full bg-[var(--bg-recessed)] border border-[var(--border-hairline)] overflow-hidden">
                 <div
-                  className={`h-full bg-gradient-to-r from-emerald-600 to-emerald-400 ${
+                  className={`h-full bg-gradient-to-r from-[var(--kiro-purple)] to-[#c49bff] ${
                     reducedMotion ? "transition-none" : "transition-all duration-150"
                   }`}
                   style={{ width: `${progressPct}%` }}
@@ -578,7 +648,7 @@ export function ReplayPlayer({
                     setIsPlaying(false);
                     setPlaybackIndex(marker.index);
                   }}
-                  className="px-2.5 py-0.5 rounded-lg text-xs border border-[var(--border-hairline)] bg-[var(--bg-recessed)] text-ash hover:text-[var(--state-risen-fg)] hover:border-[var(--necromancy-emerald-border)] transition-colors cursor-pointer"
+                  className="px-2.5 py-0.5 rounded-lg text-xs border border-[var(--border-hairline)] bg-[var(--bg-recessed)] text-ash hover:text-[var(--fg-bone)] hover:border-[var(--kiro-purple)] transition-colors cursor-pointer"
                 >
                   {marker.label}
                 </button>
@@ -649,7 +719,7 @@ export function ReplayPlayer({
                     onClick={() => setPlaybackSpeed(speed)}
                     className={`px-2.5 py-1 rounded-lg text-xs border transition-colors cursor-pointer ${
                       playbackSpeed === speed
-                        ? "bg-emerald-950/60 text-[var(--state-risen-fg)] border-[var(--necromancy-emerald-border)] font-semibold"
+                        ? "bg-[var(--kiro-purple-soft)] text-[var(--fg-bone)] border-[var(--kiro-purple)] font-semibold"
                         : "bg-[var(--bg-recessed)] text-ash border-[var(--border-hairline)] hover:text-bone"
                     }`}
                   >
@@ -695,7 +765,7 @@ export function ReplayPlayer({
             data-testid="replay-loading"
             className="crypt-panel rounded-2xl p-6 text-ash text-sm flex items-center gap-3"
           >
-            <span className="w-2 h-2 rounded-full bg-emerald-400 crypt-pulse-emerald" aria-hidden="true" />
+            <span className="w-2 h-2 rounded-full bg-[var(--kiro-purple)] crypt-pulse" aria-hidden="true" />
             <span>Loading replay events...</span>
           </div>
         </div>
@@ -779,7 +849,46 @@ export function ReplayPlayer({
     >
       {renderBanner()}
 
+      {stageEvents.length > 0 && (
+        <section
+          data-testid="replay-stage-panel"
+          aria-label="Replay stage"
+          className="max-w-[1600px] mx-auto px-4 sm:px-6"
+        >
+          <div className="flex items-center justify-end mb-2">
+            <button
+              type="button"
+              data-testid="replay-play-intro"
+              onClick={() => {
+                setIsPlaying(false);
+                setIntroTrigger((n) => n + 1);
+              }}
+              className="px-3 py-1.5 rounded-lg text-xs border border-[var(--border-hairline)] bg-[var(--bg-recessed)] text-[var(--fg-bone)] hover:border-[var(--kiro-purple)] transition-colors"
+            >
+              Play 10s intro
+            </button>
+          </div>
+          <ReplayStage
+            events={stageEvents}
+            cursor={stageCursor}
+            onCursorChange={handleStageCursorChange}
+            playing={isPlaying}
+            onPlayingChange={setIsPlaying}
+            pacing={pacing}
+            onPacingChange={setPacing}
+            speed={
+              (playbackSpeed >= 4 ? 4 : playbackSpeed === 2 ? 2 : 1) as ReplaySpeed
+            }
+            onSpeedChange={(nextSpeed) => setPlaybackSpeed(nextSpeed)}
+            introTrigger={introTrigger}
+          />
+        </section>
+      )}
+
       <div className="max-w-6xl mx-auto px-4 sm:px-6 space-y-3">
+        <h2 className="text-xs uppercase tracking-wider text-[var(--fg-ash)] pt-2">
+          Event log
+        </h2>
         {visibleItems.map((item, idx) => {
           if (item.type === "gap") {
             const gapLabel =
@@ -912,8 +1021,8 @@ export function ReplayPlayer({
             data-testid="replay-ended-state"
             className="crypt-panel-engraved rounded-2xl p-8 text-center space-y-4 mt-6"
           >
-            <div className="flex justify-center text-[var(--necromancy-emerald-bright)]">
-              <CryptOrnament kind="wax-seal" className="w-10 h-10" />
+            <div className="flex justify-center">
+              <SealBadge variant="check" size={40} />
             </div>
             <div className="font-serif-ritual text-xl font-bold text-bone">
               Run ended

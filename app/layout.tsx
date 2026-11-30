@@ -23,7 +23,7 @@ export default function RootLayout({
 }) {
   return (
     <html lang="en" className={`dark ${fontVariableClasses}`}>
-      <body className="crypt-bg-atmosphere text-bone antialiased min-h-screen font-body selection:bg-emerald-500/30 selection:text-emerald-200 flex flex-col">
+      <body className="crypt-bg-atmosphere text-bone antialiased min-h-screen font-body selection:bg-[var(--kiro-purple)] selection:text-white flex flex-col">
         <AriaAnnouncerProvider>
           <SkipLink />
           <CryptNav />

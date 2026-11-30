@@ -9,8 +9,8 @@ import { rememberInviteCode } from "@/lib/ui/invite-session";
 import { routes } from "@/lib/ui/run-routes";
 import { HealthBadge } from "./HealthBadge";
 import { RecentRuns } from "./RecentRuns";
-import { CryptOrnament } from "./ui/CryptOrnament";
 import { Mascot } from "./ui/Mascot";
+import { SealBadge } from "./ui/SealBadge";
 import { StateGlyph } from "./ui/StateGlyph";
 import { StatusPill } from "./ui/StatusPill";
 import { GlossedTerm } from "@/components/GlossedTerm";
@@ -108,7 +108,10 @@ export function GateView() {
 
   const [repoUrl, setRepoUrl] = useState("");
   const [inviteCode, setInviteCode] = useState("");
+  const [showInviteCode, setShowInviteCode] = useState(false);
   const [commitSha, setCommitSha] = useState("");
+  const repoInputRef = React.useRef<HTMLInputElement | null>(null);
+  const diagnoseBtnRef = React.useRef<HTMLButtonElement | null>(null);
 
   const [healthStatus, setHealthStatus] = useState<string | null>(null);
   const [queueLength, setQueueLength] = useState<number>(0);
@@ -178,6 +181,46 @@ export function GateView() {
   const isUnavailable =
     healthStatus === "unavailable" ||
     badgeText === "Live runs: unavailable";
+
+  /**
+   * One-click repository suggestions. Clicking one fills the URL field and
+   * focuses the Diagnose button; it never starts a run by itself. Recorded-run
+   * reasons reflect their saved evidence; unrecorded suggestions carry no
+   * invented dates or counts.
+   */
+  const SUGGESTED_REPOS: ReadonlyArray<{ url: string; label: string; reason: string }> = [
+    {
+      url: "https://github.com/opendoor-labs/pyfin",
+      label: "opendoor-labs/pyfin",
+      reason: "Python 2 era: numpy 1.8 will not install on Python 3.12",
+    },
+    {
+      url: "https://github.com/paypal/gnomon",
+      label: "paypal/gnomon",
+      reason: "npm test crashes on Node 22",
+    },
+    {
+      url: "https://github.com/floatdrop/gulp-plumber",
+      label: "floatdrop/gulp-plumber",
+      reason: "primordials is not defined on Node 22",
+    },
+    {
+      url: "https://github.com/nlhepler/pydot",
+      label: "nlhepler/pydot",
+      reason: "Legacy Python repository — click Diagnose to inspect live",
+    },
+  ];
+
+  function applySuggestion(url: string) {
+    setRepoUrl(url);
+    setFormError(null);
+    setFormSuccess(null);
+    // Focus the Diagnose button so the visitor can run the autopsy in one more
+    // keystroke; this never starts a run.
+    requestAnimationFrame(() => {
+      diagnoseBtnRef.current?.focus();
+    });
+  }
 
   function handleAutopsy(e?: React.FormEvent) {
     if (e) {
@@ -318,11 +361,7 @@ export function GateView() {
               data-testid="status-explanation-paused"
               className="crypt-notice crypt-notice--wait text-sm"
             >
-              <CryptOrnament
-                kind="wax-seal"
-                sealed={true}
-                className="w-8 h-8 text-[var(--arcane-amber)] shrink-0"
-              />
+              <StateGlyph family="wait" variant="hourglass" />
               <div className="space-y-1.5 min-w-0">
                 <div className="flex items-center gap-2">
                   <StatusPill tone="amber" label="Notice: Live runs paused" />
@@ -340,11 +379,7 @@ export function GateView() {
               data-testid="status-explanation-unavailable"
               className="crypt-notice crypt-notice--fail text-sm"
             >
-              <CryptOrnament
-                kind="wax-seal"
-                sealed={true}
-                className="w-8 h-8 text-[var(--crimson-seal)] shrink-0"
-              />
+              <StateGlyph family="fail" variant="seal-broken" />
               <div className="space-y-1.5 min-w-0">
                 <div className="flex items-center gap-2">
                   <StatusPill
@@ -393,6 +428,7 @@ export function GateView() {
                   <input
                     id="repo-url-input"
                     data-testid="repo-url-input"
+                    ref={repoInputRef}
                     type="text"
                     value={repoUrl}
                     onChange={(e) => setRepoUrl(e.target.value)}
@@ -404,6 +440,36 @@ export function GateView() {
                 </div>
               </div>
 
+              {/* One-click repository suggestions (fills the field, never starts a run) */}
+              <div
+                data-testid="gate-suggestions"
+                className="space-y-2"
+                aria-label="Try a dead repository"
+              >
+                <p className="text-xs font-semibold text-[var(--fg-parchment)]">
+                  Try a dead repository
+                </p>
+                <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {SUGGESTED_REPOS.map((s) => (
+                    <li key={s.url}>
+                      <button
+                        type="button"
+                        data-testid={`gate-suggestion-${s.label}`}
+                        onClick={() => applySuggestion(s.url)}
+                        className="w-full text-left crypt-well rounded-xl px-3 py-2 border border-[var(--border-hairline)] hover:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] transition-colors cursor-pointer"
+                      >
+                        <span className="block font-mono text-xs font-semibold text-bone break-all">
+                          {s.label}
+                        </span>
+                        <span className="block text-xs text-[var(--fg-ash)] mt-0.5">
+                          {s.reason}
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
                 <div className="crypt-field">
                   <label
@@ -412,17 +478,31 @@ export function GateView() {
                   >
                     Invite Code (required for live runs)
                   </label>
-                  <input
-                    id="invite-code-input"
-                    data-testid="invite-code-input"
-                    type="text"
-                    value={inviteCode}
-                    onChange={(e) => setInviteCode(e.target.value)}
-                    aria-invalid={isInviteError || undefined}
-                    aria-describedby={formError ? "gate-form-error" : undefined}
-                    placeholder="Enter invite code"
-                    className="crypt-input"
-                  />
+                  <div className="flex items-stretch gap-2">
+                    <input
+                      id="invite-code-input"
+                      data-testid="invite-code-input"
+                      type={showInviteCode ? "text" : "password"}
+                      autoComplete="off"
+                      value={inviteCode}
+                      onChange={(e) => setInviteCode(e.target.value)}
+                      aria-invalid={isInviteError || undefined}
+                      aria-describedby={formError ? "gate-form-error" : undefined}
+                      placeholder="Enter invite code"
+                      className="crypt-input flex-1"
+                    />
+                    <button
+                      type="button"
+                      data-testid="invite-code-toggle"
+                      aria-pressed={showInviteCode}
+                      aria-controls="invite-code-input"
+                      aria-label={showInviteCode ? "Hide invite code" : "Show invite code"}
+                      onClick={() => setShowInviteCode((prev) => !prev)}
+                      className="crypt-btn-ghost px-3 rounded text-xs font-semibold shrink-0"
+                    >
+                      {showInviteCode ? "Hide" : "Show"}
+                    </button>
+                  </div>
                 </div>
                 <div className="crypt-field">
                   <label
@@ -497,10 +577,9 @@ export function GateView() {
                   data-testid="submit-start-run"
                   className="crypt-btn-primary text-xs"
                 >
-                  <CryptOrnament
-                    kind="wax-seal"
-                    sealed={isPaused || (isUnavailable && !healthLoading)}
-                    className="w-4 h-4"
+                  <SealBadge
+                    variant={isPaused || (isUnavailable && !healthLoading) ? "shield" : "check"}
+                    size={16}
                   />
                   <span>{submitting ? "Submitting..." : "Start Live Run"}</span>
                 </button>
@@ -508,6 +587,7 @@ export function GateView() {
                 <button
                   type="button"
                   onClick={handleAutopsy}
+                  ref={diagnoseBtnRef}
                   data-testid="submit-diagnose-autopsy"
                   className="crypt-btn-ghost text-xs"
                 >
@@ -589,7 +669,7 @@ export function GateView() {
         data-testid="gate-footer"
         className="mt-auto pt-3 pb-4 text-center text-xs text-[var(--fg-ash)] space-y-3"
       >
-        <CryptOrnament kind="divider" />
+        <hr aria-hidden="true" className="border-0 border-t border-[var(--border-hairline)] my-0" />
         <p>{GATE_FOOTER}</p>
       </footer>
     </div>

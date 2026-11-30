@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useState, useEffect, useCallback, useMemo } from "react";
-import { fetchRunEvents, fetchRunSummary } from "@/lib/ui/api";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { eventStreamUrl, fetchRunEvents, fetchRunSummary } from "@/lib/ui/api";
 import { certificateFromRun } from "@/lib/ui/certificate";
 import { recallInviteCode, rememberInviteCode } from "@/lib/ui/invite-session";
 import { buildRunView } from "@/lib/ui/run-model";
@@ -17,7 +17,7 @@ import type {
 import { PactBudgetSettings } from "./PactBudgetSettings";
 import { PactChannel, type PactChannelMessage } from "./PactChannel";
 import { PactDiff } from "./PactDiff";
-import { CryptOrnament } from "./ui/CryptOrnament";
+import { SealBadge } from "./ui/SealBadge";
 import { StatusPill } from "./ui/StatusPill";
 import { StateGlyph, type StateFamily, type StateGlyphVariant } from "./ui/StateGlyph";
 import { Mascot, type MascotRole } from "./ui/Mascot";
@@ -193,6 +193,7 @@ export interface PactEditorProps {
     };
   };
   inviteCode?: string;
+  pollIntervalMs?: number;
   onApprove?: (approvalResult: unknown) => void;
   onNavigateToLegion?: (runId: string) => void;
 }
@@ -201,6 +202,7 @@ export function PactEditor({
   runId,
   initialData,
   inviteCode: inviteCodeProp = "",
+  pollIntervalMs = 2500,
   onApprove,
   onNavigateToLegion,
 }: PactEditorProps) {
@@ -321,11 +323,40 @@ export function PactEditor({
     ruleIds: "M1",
   });
 
+  const inFlightRef = useRef<boolean>(false);
+  const hasLoadedInitialTasksRef = useRef<boolean>(tasks.length > 0);
+  const hasLocalDraftEditsRef = useRef<boolean>(false);
+  const editorStateRef = useRef({
+    tasksCount: tasks.length,
+    status,
+    isRevising,
+    pactVersion,
+    editingTaskId,
+    showMarkdownEditor,
+    newTaskOpen,
+  });
+  editorStateRef.current = {
+    tasksCount: tasks.length,
+    status,
+    isRevising,
+    pactVersion,
+    editingTaskId,
+    showMarkdownEditor,
+    newTaskOpen,
+  };
+
   // Fetch Pact and Run state from existing routes
-  const fetchPactData = useCallback(async () => {
+  const fetchPactData = useCallback(async (opts?: { background?: boolean }) => {
+    const isBackground = opts?.background === true;
+    if (isBackground && inFlightRef.current) {
+      return;
+    }
+    inFlightRef.current = true;
     try {
-      setLoading(true);
-      setErrorMessage(null);
+      if (!isBackground) {
+        setLoading(true);
+        setErrorMessage(null);
+      }
 
       const pactRes = await fetch(
         `/api/runs/${encodeURIComponent(runId)}/pact`,
@@ -343,7 +374,15 @@ export function PactEditor({
               ? "This invite code does not open the Pact of this run. Enter the code the run was started with."
               : "This Pact is only shown to the holder of the invite code the run was started with. Enter that code."
           );
-        } else if (pactRes.status === 404) {
+          if (!isBackground) {
+            setLoading(false);
+          }
+          return;
+        }
+        if (isBackground) {
+          return;
+        }
+        if (pactRes.status === 404) {
           setErrorMessage(
             `No run with the ID ${runId} is recorded here. Check the link, or pick a run from History.`
           );
@@ -358,22 +397,51 @@ export function PactEditor({
       setAuthRequired(false);
 
       const pactData = await pactRes.json();
-      if (pactData.phase) setPhase(pactData.phase);
+      const hasTasks = Array.isArray(pactData.tasks) && pactData.tasks.length > 0;
+      const resolvedPhase =
+        hasTasks && pactData.phase === "plan"
+          ? pactData.isApproved
+            ? "legion"
+            : "pact_review"
+          : pactData.phase;
+      if (resolvedPhase) setPhase(resolvedPhase);
       // GET /api/runs/[runId]/pact omits `status` once a Pact has been drafted;
       // derive it from tasks/approval so refreshing from drafting opens the editor.
       if (pactData.status) {
         setStatus(pactData.status);
-      } else if (Array.isArray(pactData.tasks) && pactData.tasks.length > 0) {
+      } else if (hasTasks) {
         setStatus(pactData.isApproved ? "approved" : "ready");
       }
-      if (typeof pactData.pactVersion === "number") {
-        setPactVersion(pactData.pactVersion);
-      }
-      if (Array.isArray(pactData.tasks)) {
-        setTasks(pactData.tasks);
-      }
-      if (typeof pactData.markdown === "string") {
-        setMarkdown(pactData.markdown);
+
+      const snap = editorStateRef.current;
+      const shouldUpdateDraftBody =
+        !isBackground ||
+        (!hasLoadedInitialTasksRef.current && !hasLocalDraftEditsRef.current) ||
+        snap.status === "drafting" ||
+        snap.isRevising ||
+        (typeof pactData.pactVersion === "number" &&
+          pactData.pactVersion > snap.pactVersion &&
+          !snap.editingTaskId &&
+          !snap.showMarkdownEditor &&
+          !snap.newTaskOpen &&
+          !hasLocalDraftEditsRef.current);
+
+      if (shouldUpdateDraftBody) {
+        if (typeof pactData.pactVersion === "number") {
+          setPactVersion(pactData.pactVersion);
+        }
+        if (Array.isArray(pactData.tasks)) {
+          setTasks(pactData.tasks);
+          if (pactData.tasks.length > 0) {
+            hasLoadedInitialTasksRef.current = true;
+          }
+        }
+        if (typeof pactData.markdown === "string") {
+          setMarkdown(pactData.markdown);
+        }
+        if (!isBackground) {
+          hasLocalDraftEditsRef.current = false;
+        }
       }
       // The Kiro spec trio travels with the Pact when the run has it. A file
       // that is missing or an empty string stays empty and is shown as such.
@@ -463,25 +531,104 @@ export function PactEditor({
                 : {}),
           }));
         }
-        if (!pactData.phase && summaryResult.summary.phase) {
+        if (!resolvedPhase && summaryResult.summary.phase) {
           setPhase(summaryResult.summary.phase);
         }
       }
 
-      setLoading(false);
+      if (!isBackground) {
+        setLoading(false);
+      }
     } catch (err: unknown) {
-      setErrorMessage(
-        err instanceof Error ? err.message : "Failed to connect to the server."
-      );
-      setLoading(false);
+      if (!isBackground) {
+        setErrorMessage(
+          err instanceof Error ? err.message : "Failed to connect to the server."
+        );
+        setLoading(false);
+      }
+    } finally {
+      inFlightRef.current = false;
     }
   }, [runId, inviteCode]);
 
   useEffect(() => {
     if (!initialData && codeReady) {
-      fetchPactData();
+      void fetchPactData();
     }
   }, [initialData, codeReady, fetchPactData]);
+
+  // Automatically follow the run while drafting, revising, or waiting on Pact
+  // review so the page transitions to the editor (or Legion link) without a
+  // manual refresh click.
+  const isPastPactReviewPhase =
+    phase === "legion" ||
+    phase === "final_check" ||
+    phase === "report" ||
+    phase === "done";
+  const isCurrentlyDrafting =
+    !isPastPactReviewPhase &&
+    tasks.length === 0 &&
+    (status === "drafting" || phase === "plan" || !status.includes("nothing"));
+  const shouldAutoFollow =
+    !initialData &&
+    codeReady &&
+    !authRequired &&
+    (isCurrentlyDrafting || isRevising || (!isPastPactReviewPhase && !isApproved));
+
+  useEffect(() => {
+    if (!shouldAutoFollow || !runId) {
+      return;
+    }
+
+    let cancelled = false;
+    let source: EventSource | null = null;
+    const triggerRefresh = () => {
+      if (!cancelled) {
+        void fetchPactData({ background: true });
+      }
+    };
+
+    if (typeof EventSource !== "undefined") {
+      try {
+        source = new EventSource(eventStreamUrl(runId, 0));
+        source.onmessage = (message) => {
+          if (cancelled) return;
+          try {
+            const ev = JSON.parse(message.data) as { kind?: unknown };
+            if (
+              ev.kind === "pact.drafted" ||
+              ev.kind === "pact.revised" ||
+              ev.kind === "pact.edited" ||
+              ev.kind === "pact.approved" ||
+              ev.kind === "run.phase" ||
+              ev.kind === "run.done"
+            ) {
+              triggerRefresh();
+            }
+          } catch {
+            // Ignore keepalive or malformed event payload.
+          }
+        };
+      } catch {
+        source = null;
+      }
+    }
+
+    const intervalMs =
+      typeof pollIntervalMs === "number" && Number.isFinite(pollIntervalMs) && pollIntervalMs > 0
+        ? pollIntervalMs
+        : 2500;
+    const timer = setInterval(triggerRefresh, intervalMs);
+    (timer as unknown as { unref?: () => void }).unref?.();
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      if (source) {
+        source.close();
+      }
+    };
+  }, [shouldAutoFollow, runId, pollIntervalMs, fetchPactData]);
 
   // Let the nav stepper follow the run.
   useEffect(() => {
@@ -647,6 +794,7 @@ export function PactEditor({
     if (targetTask && isTaskLocked(targetTask).locked) {
       return;
     }
+    hasLocalDraftEditsRef.current = true;
     const updated = tasks.filter((t) => t.id !== taskId);
     setTasks(updated);
     setDisabledTaskIds((prev) => prev.filter((id) => id !== taskId));
@@ -917,14 +1065,38 @@ export function PactEditor({
     }
   };
 
-  // Resume Parked Run (Requirement 36.6)
+  // Resume Parked Run (Requirements 13.7, 36.6)
   const handleResumeParkedRun = async () => {
+    setValidationError(null);
     try {
       setLoading(true);
+      const res = await fetch(`/api/runs/${encodeURIComponent(runId)}/pact`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(inviteCode ? { "x-invite-code": inviteCode } : {}),
+        },
+        body: JSON.stringify({
+          action: "resume",
+          inviteCode: inviteCode || undefined,
+        }),
+      });
+      if (!res.ok) {
+        setAuthRequired(res.status === 401 || res.status === 403);
+        const data = await res.json().catch(() => ({}));
+        setValidationError(
+          data.error ||
+            `Could not resume parked run (status ${res.status}).`
+        );
+        setLoading(false);
+        return;
+      }
+      setStatus("");
+      setPhase("queued");
       await fetchPactData();
-      setPhase("pact_review");
     } catch {
       setLoading(false);
+      setValidationError("The resume request did not reach the server. Try again.");
     }
   };
 
@@ -1021,10 +1193,7 @@ export function PactEditor({
         className="crypt-panel p-8 font-mono text-xs text-ash space-y-4 text-center"
       >
         <div className="crypt-well bg-neutral-950/70 px-4 py-3 inline-flex items-center gap-2.5 text-ash mx-auto">
-          <span
-            aria-hidden="true"
-            className="w-2 h-2 rounded-full bg-emerald-400 crypt-pulse-emerald"
-          />
+          <Mascot role="planner" size={24} state="working" />
           <p>Checking the crypt...</p>
         </div>
       </div>
@@ -1067,7 +1236,7 @@ export function PactEditor({
               <input
                 id="pact-unlock-code"
                 data-testid="pact-unlock-code-input"
-                type="text"
+                type="password"
                 autoComplete="off"
                 value={codeDraft}
                 onChange={(e) => setCodeDraft(e.target.value)}
@@ -1089,7 +1258,9 @@ export function PactEditor({
           <button
             type="button"
             data-testid="pact-btn-retry"
-            onClick={fetchPactData}
+            onClick={() => {
+              void fetchPactData();
+            }}
             className="crypt-btn-ghost px-4 py-2 rounded font-semibold"
           >
             Try again
@@ -1108,8 +1279,7 @@ export function PactEditor({
   }
 
   // Requirement 36.1: WHILE Planner is writing the Pact, show drafting sentence and channel
-  const isDrafting =
-    status === "drafting" || phase === "plan" || (tasks.length === 0 && !status.includes("nothing"));
+  const isDrafting = isCurrentlyDrafting;
 
   if (isDrafting) {
     return (
@@ -1138,7 +1308,9 @@ export function PactEditor({
           <button
             type="button"
             data-testid="pact-btn-refresh"
-            onClick={fetchPactData}
+            onClick={() => {
+              void fetchPactData();
+            }}
             className="crypt-btn-ghost px-3 py-1.5 rounded text-xs self-start sm:self-auto"
           >
             Check status
@@ -1152,7 +1324,14 @@ export function PactEditor({
   }
 
   // Requirement 36.2: Planner finds nothing to change -> show reason and Stop button
-  if (status === "nothing_to_change" || (tasks.length === 0 && phase !== "pact_review")) {
+  if (
+    status === "nothing_to_change" ||
+    (tasks.length === 0 &&
+      phase !== "pact_review" &&
+      phase !== "legion" &&
+      phase !== "final_check" &&
+      phase !== "report")
+  ) {
     return (
       <div
         data-testid="pact-nothing-screen"
@@ -1259,17 +1438,17 @@ export function PactEditor({
       {(phase === "legion" || phase === "final_check" || phase === "report") && (
         <div
           data-testid="pact-moved-on-notice"
-          className="crypt-panel p-4 border-l-2 border-l-emerald-400 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-parchment"
+          className="crypt-panel p-4 border-l-2 border-l-[var(--state-risen)] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-parchment"
         >
           <p>
-            This Pact is approved and the Legion is carrying it out. It is shown
-            here as approved; changes are no longer accepted.
+            The Legion is carrying out this Pact; changes are no longer accepted.
           </p>
           <a
             href={routes.legion(runId)}
+            data-testid="pact-continue-to-legion"
             className="crypt-btn-primary px-4 py-2 rounded font-semibold shrink-0"
           >
-            Open the Legion
+            The Pact was approved. Continue to Legion
           </a>
         </div>
       )}
@@ -1380,7 +1559,7 @@ export function PactEditor({
           data-testid="pact-cycle-error"
           className="crypt-panel border-l-2 border-l-rose-500 bg-rose-950/30 border-rose-500/40 p-4 text-[var(--state-fail-fg)] flex items-start gap-3"
         >
-          <CryptOrnament kind="wax-seal" className="w-5 h-5 text-rose-400 mt-0.5" />
+          <StateGlyph family="fail" variant="seal-broken" className="w-5 h-5 mt-0.5" />
           <div className="space-y-1">
             <h4 className="font-bold uppercase tracking-wide text-xs text-[var(--state-fail-fg)]">
               Cycle Error
@@ -1413,7 +1592,7 @@ export function PactEditor({
               <input
                 id="pact-unlock-code-inline"
                 data-testid="pact-unlock-code-input"
-                type="text"
+                type="password"
                 autoComplete="off"
                 value={codeDraft}
                 onChange={(e) => setCodeDraft(e.target.value)}
@@ -1505,7 +1684,9 @@ export function PactEditor({
           <span>The Planner is revising the Pact. Edits are currently locked.</span>
           <button
             type="button"
-            onClick={fetchPactData}
+            onClick={() => {
+              void fetchPactData();
+            }}
             className="crypt-btn-ghost px-2.5 py-1 rounded text-xs"
           >
             Check for update
@@ -1581,7 +1762,7 @@ export function PactEditor({
             value={markdown}
             onChange={(e) => setMarkdown(e.target.value)}
             disabled={mutationsLocked || isSavingEdit}
-            className="crypt-well w-full p-3 font-mono text-xs text-bone focus:outline-none focus:border-emerald-400/60 disabled:opacity-50"
+            className="crypt-well w-full p-3 font-mono text-xs text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] disabled:opacity-50"
           />
           <div className="flex gap-2">
             <button
@@ -1677,7 +1858,7 @@ export function PactEditor({
             {newTaskOpen && (
               <div
                 data-testid="pact-new-task-form"
-                className="crypt-panel p-4 border-emerald-500/30 space-y-3"
+                className="crypt-panel p-4 border-[var(--spectral-violet-border)] space-y-3"
               >
                 <h4 className="font-bold text-bone text-xs uppercase tracking-wide">
                   Add New Task
@@ -1692,7 +1873,7 @@ export function PactEditor({
                       onChange={(e) =>
                         setNewTaskForm({ ...newTaskForm, id: e.target.value })
                       }
-                      className="crypt-well w-full px-2.5 py-1.5 text-bone focus:outline-none focus:border-emerald-400/60"
+                      className="crypt-well w-full px-2.5 py-1.5 text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                     />
                   </div>
                   <div>
@@ -1704,7 +1885,7 @@ export function PactEditor({
                       onChange={(e) =>
                         setNewTaskForm({ ...newTaskForm, title: e.target.value })
                       }
-                      className="crypt-well w-full px-2.5 py-1.5 text-bone focus:outline-none focus:border-emerald-400/60"
+                      className="crypt-well w-full px-2.5 py-1.5 text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                     />
                   </div>
                   <div>
@@ -1718,7 +1899,7 @@ export function PactEditor({
                           role: e.target.value as PactRole,
                         })
                       }
-                      className="crypt-well w-full px-2.5 py-1.5 text-bone focus:outline-none focus:border-emerald-400/60"
+                      className="crypt-well w-full px-2.5 py-1.5 text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                     >
                       <option value="bonesetter">bonesetter</option>
                       <option value="soul-stitcher">soul-stitcher</option>
@@ -1739,7 +1920,7 @@ export function PactEditor({
                         })
                       }
                       placeholder="T1, T2"
-                      className="crypt-well w-full px-2.5 py-1.5 text-bone focus:outline-none focus:border-emerald-400/60"
+                      className="crypt-well w-full px-2.5 py-1.5 text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                     />
                   </div>
                   <div>
@@ -1754,7 +1935,7 @@ export function PactEditor({
                         setNewTaskForm({ ...newTaskForm, files: e.target.value })
                       }
                       placeholder="package.json, src/index.js"
-                      className="crypt-well w-full px-2.5 py-1.5 text-bone focus:outline-none focus:border-emerald-400/60"
+                      className="crypt-well w-full px-2.5 py-1.5 text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                     />
                   </div>
                   <div>
@@ -1771,7 +1952,7 @@ export function PactEditor({
                           acceptanceCommand: e.target.value,
                         })
                       }
-                      className="crypt-well w-full px-2.5 py-1.5 text-bone focus:outline-none focus:border-emerald-400/60"
+                      className="crypt-well w-full px-2.5 py-1.5 text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                     />
                   </div>
                 </div>
@@ -1824,7 +2005,7 @@ export function PactEditor({
                           ? "border-l-2 border-l-amber-400/70"
                           : isDisabled
                           ? "border-l-2 border-l-neutral-700 opacity-55"
-                          : "border-l-2 border-l-emerald-500/50"
+                          : "border-l-2 border-l-[var(--kiro-purple)]/70"
                       }`}
                     >
                       <div className="flex items-start justify-between gap-3">
@@ -1838,7 +2019,7 @@ export function PactEditor({
                               disabled={lockInfo.locked || mutationsLocked}
                               onChange={() => handleToggleTask(task.id)}
                               aria-label={`Include task ${task.id}: ${task.title}`}
-                              className="rounded border-white/20 bg-recessed text-emerald-400"
+                              className="rounded border-white/20 bg-recessed accent-[var(--kiro-purple)]"
                             />
                             <span className="font-bold text-bone text-sm">
                               {task.id}: {task.title}
@@ -1955,7 +2136,7 @@ export function PactEditor({
                                 type="text"
                                 defaultValue={task.title}
                                 id={`edit-title-${task.id}`}
-                                className="crypt-well w-full px-2.5 py-1.5 text-bone focus:outline-none focus:border-emerald-400/60"
+                                className="crypt-well w-full px-2.5 py-1.5 text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                               />
                             </div>
                             <div>
@@ -1965,7 +2146,7 @@ export function PactEditor({
                               <select
                                 defaultValue={task.role}
                                 id={`edit-role-${task.id}`}
-                                className="crypt-well w-full px-2.5 py-1.5 text-bone focus:outline-none focus:border-emerald-400/60"
+                                className="crypt-well w-full px-2.5 py-1.5 text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                               >
                                 <option value="bonesetter">bonesetter</option>
                                 <option value="soul-stitcher">soul-stitcher</option>
@@ -1979,7 +2160,7 @@ export function PactEditor({
                                 type="text"
                                 defaultValue={deps.join(", ")}
                                 id={`edit-deps-${task.id}`}
-                                className="crypt-well w-full px-2.5 py-1.5 text-bone focus:outline-none focus:border-emerald-400/60"
+                                className="crypt-well w-full px-2.5 py-1.5 text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                               />
                             </div>
                             <div>
@@ -1990,7 +2171,7 @@ export function PactEditor({
                                 type="text"
                                 defaultValue={files.join(", ")}
                                 id={`edit-files-${task.id}`}
-                                className="crypt-well w-full px-2.5 py-1.5 text-bone focus:outline-none focus:border-emerald-400/60"
+                                className="crypt-well w-full px-2.5 py-1.5 text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                               />
                             </div>
                             <div className="sm:col-span-2">
@@ -2001,7 +2182,7 @@ export function PactEditor({
                                 type="text"
                                 defaultValue={task.acceptanceCommand}
                                 id={`edit-accept-${task.id}`}
-                                className="crypt-well w-full px-2.5 py-1.5 text-bone focus:outline-none focus:border-emerald-400/60"
+                                className="crypt-well w-full px-2.5 py-1.5 text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                               />
                             </div>
                           </div>
@@ -2174,7 +2355,7 @@ export function PactEditor({
               disabled={isApproving || isRevising || isSavingEdit || isReadOnlyPhase}
               className="crypt-btn-primary approve-btn w-full rounded uppercase tracking-wider"
             >
-              <CryptOrnament kind="wax-seal" className="w-5 h-5" />
+              <SealBadge variant="check" size={18} />
               <span>
                 {isApproving
                   ? "Approving..."
@@ -2188,6 +2369,9 @@ export function PactEditor({
             <p className="text-ash text-xs">
               Approving starts the Legion phase and raises Skeletons according to
               the approved plan.
+            </p>
+            <p data-testid="pact-replan-auto-note" className="text-ash text-xs">
+              Re-plan tasks are approved automatically within the run&apos;s caps.
             </p>
           </div>
 
@@ -2223,7 +2407,7 @@ export function PactEditor({
           onChange={(e) => setRevisionFeedback(e.target.value)}
           placeholder="e.g. Please add an acceptance check for python 3 syntax in tests."
           disabled={mutationsLocked}
-          className="crypt-well w-full p-2.5 font-mono text-xs text-bone focus:outline-none focus:border-emerald-400/60 disabled:opacity-50"
+          className="crypt-well w-full p-2.5 font-mono text-xs text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] disabled:opacity-50"
         />
         <button
           type="button"

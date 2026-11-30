@@ -1,0 +1,9 @@
+{
+  "schemaVersion": "v1",
+  "runId": "live-pyfin-replan5-haiku55",
+  "files": {
+    "requirements.md": "",
+    "design.md": "",
+    "tasks.md": "- [ ] T1. Install repair: pin requirements.txt to numpy and scipy versions with Python 3.12 wheels so pip install -r requirements.txt resolves\n  - role: bonesetter\n  - depends:\n  - files: requirements.txt\n  - accept: python -m pip install -r requirements.txt\n  - hard: yes\n  - rules: M1\n\n- [ ] T2. Retry install repair: fix setup.py to read README.md instead of the missing README.rst so pip install -e . succeeds, and fix any pyfin code broken by the new numpy and scipy versions\n  - role: soul-stitcher\n  - depends: T1\n  - files: setup.py, pyfin/pyfin.py, tests/test_pyfin.py\n  - accept: python -m pip install -e .\n  - hard: yes\n  - rules: M2\n"
+  }
+}

@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { CryptOrnament } from "@/components/ui/CryptOrnament";
+import { Mascot } from "@/components/ui/Mascot";
 import { StatusPill, type StatusPillProps } from "@/components/ui/StatusPill";
 import {
   fetchBackendDiagnostics,
@@ -140,7 +140,7 @@ export function UiDebugLiveHud() {
           {/* Drawer Header */}
           <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2">
             <div className="flex items-center gap-2 min-w-0">
-              <CryptOrnament kind="arch-sigil" className="w-4 h-4 text-emerald-400" />
+              <Mascot role="necromancer" size={20} />
               <span className="font-semibold text-bone truncate">Live State HUD</span>
             </div>
             <div className="flex items-center gap-1.5">
@@ -149,7 +149,7 @@ export function UiDebugLiveHud() {
                 data-testid="ui-debug-hud-refresh"
                 onClick={() => void refreshTelemetry()}
                 disabled={refreshing}
-                className="crypt-btn-ghost px-2 py-0.5 rounded text-[11px]"
+                className="crypt-btn-ghost px-2 py-0.5 rounded text-xs"
               >
                 {refreshing ? "..." : "Refresh"}
               </button>
@@ -157,7 +157,7 @@ export function UiDebugLiveHud() {
                 type="button"
                 onClick={() => setExpanded(false)}
                 aria-label="Collapse debug HUD"
-                className="crypt-btn-ghost px-2 py-0.5 rounded text-[11px]"
+                className="crypt-btn-ghost px-2 py-0.5 rounded text-xs"
               >
                 ×
               </button>
@@ -166,11 +166,11 @@ export function UiDebugLiveHud() {
 
           {/* Client Route & DOM Count */}
           <div className="crypt-well p-2.5 space-y-1.5">
-            <div className="flex items-center justify-between gap-2 text-[10px] uppercase tracking-wider text-dust">
+            <div className="flex items-center justify-between gap-2 text-xs uppercase tracking-wider text-dust">
               <span>Client Route</span>
               <span>DOM Elements: {domCount}</span>
             </div>
-            <div className="text-[11px] text-emerald-300 break-all">
+            <div className="text-xs text-parchment break-all">
               {clientState.pathname}
               {clientState.search}
             </div>
@@ -180,8 +180,8 @@ export function UiDebugLiveHud() {
                 onClick={handleToggleOutline}
                 className={
                   clientState.outlineOverlay
-                    ? "crypt-btn-primary px-2 py-0.5 rounded text-[10px]"
-                    : "crypt-btn-ghost px-2 py-0.5 rounded text-[10px]"
+                    ? "crypt-btn-primary px-2 py-0.5 rounded text-xs"
+                    : "crypt-btn-ghost px-2 py-0.5 rounded text-xs"
                 }
               >
                 Outline: {clientState.outlineOverlay ? "ON" : "OFF"}
@@ -191,8 +191,8 @@ export function UiDebugLiveHud() {
                 onClick={handleToggleReducedMotion}
                 className={
                   clientState.reducedMotionPreview
-                    ? "crypt-btn-primary px-2 py-0.5 rounded text-[10px]"
-                    : "crypt-btn-ghost px-2 py-0.5 rounded text-[10px]"
+                    ? "crypt-btn-primary px-2 py-0.5 rounded text-xs"
+                    : "crypt-btn-ghost px-2 py-0.5 rounded text-xs"
                 }
               >
                 Reduced Motion: {clientState.reducedMotionPreview ? "ON" : "OFF"}
@@ -202,11 +202,11 @@ export function UiDebugLiveHud() {
 
           {/* Active useRunStream Snapshots */}
           <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-dust">
+            <div className="flex items-center justify-between text-xs uppercase tracking-wider text-dust">
               <span>Active Streams ({clientState.activeRuns.length})</span>
             </div>
             {clientState.activeRuns.length === 0 ? (
-              <div className="crypt-well p-2 text-[11px] text-ash">
+              <div className="crypt-well p-2 text-xs text-ash">
                 No active useRunStream hooks on this view.
               </div>
             ) : (
@@ -219,12 +219,12 @@ export function UiDebugLiveHud() {
                       className="crypt-well p-2 space-y-1 border border-white/10"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-semibold text-bone truncate">
+                        <span className="text-xs font-semibold text-bone truncate">
                           {run.runId}
                         </span>
                         <StatusPill tone={st.tone} label={st.label} pulse={st.pulse} />
                       </div>
-                      <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] text-ash">
+                      <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-ash">
                         <span>phase: {run.phase}</span>
                         <span>seq: {run.lastSeq}</span>
                         <span>sk: {run.skeletonCount}</span>
@@ -232,7 +232,7 @@ export function UiDebugLiveHud() {
                         <span>asks: {run.openAsksCount}</span>
                       </div>
                       {run.loadError && (
-                        <div className="text-[10px] text-rose-300 break-words">
+                        <div className="text-xs text-rose-300 break-words">
                           {run.loadError}
                         </div>
                       )}
@@ -245,18 +245,18 @@ export function UiDebugLiveHud() {
 
           {/* Real Backend Snapshot */}
           <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-dust">
+            <div className="flex items-center justify-between text-xs uppercase tracking-wider text-dust">
               <span>Backend Diagnostics</span>
               <StatusPill
                 tone={healthTone(health, diagLocked, backendResult?.error ?? healthError)}
                 label={statusPillLabel}
               />
             </div>
-            <div className="crypt-well p-2.5 space-y-1 text-[11px]">
+            <div className="crypt-well p-2.5 space-y-1 text-xs">
               {health ? (
                 <div className="flex items-center justify-between gap-2 text-parchment">
                   <span className="truncate">{health.badgeText ?? health.status}</span>
-                  <span className="text-[10px] text-dust shrink-0">
+                  <span className="text-xs text-dust shrink-0">
                     q:{health.queueLength ?? 0}
                   </span>
                 </div>
@@ -267,7 +267,7 @@ export function UiDebugLiveHud() {
               )}
 
               {diag ? (
-                <div className="pt-1 border-t border-white/10 grid grid-cols-2 gap-x-2 gap-y-1 text-[10px] text-ash">
+                <div className="pt-1 border-t border-white/10 grid grid-cols-2 gap-x-2 gap-y-1 text-xs text-ash">
                   <span>
                     RunStore: {diag.stores.runStore.storageMode} ({diag.stores.runStore.totalRuns})
                   </span>
@@ -282,7 +282,7 @@ export function UiDebugLiveHud() {
                   </span>
                 </div>
               ) : backendResult?.error ? (
-                <div className="pt-1 border-t border-white/10 text-[10px] text-amber-300 break-words">
+                <div className="pt-1 border-t border-white/10 text-xs text-amber-300 break-words">
                   {backendResult.locked
                     ? "Debug status locked (403). Use ?uiDebug=1 or admin auth."
                     : backendResult.error}
@@ -307,7 +307,7 @@ export function UiDebugLiveHud() {
         type="button"
         data-testid="ui-debug-hud-toggle"
         onClick={() => setExpanded((prev) => !prev)}
-        className="crypt-panel-engraved px-3 py-1.5 flex items-center gap-2 hover:border-emerald-400/45 transition-colors cursor-pointer shadow-xl"
+        className="crypt-panel-engraved px-3 py-1.5 flex items-center gap-2 hover:border-[var(--kiro-purple)] transition-colors cursor-pointer shadow-xl"
       >
         <span
           aria-hidden="true"
@@ -315,17 +315,17 @@ export function UiDebugLiveHud() {
             diagLocked
               ? "bg-amber-400"
               : health?.ok
-              ? "bg-emerald-400 crypt-pulse-emerald"
+              ? "bg-[var(--state-risen)] crypt-pulse"
               : healthError
               ? "bg-rose-400"
               : "bg-neutral-400"
           }`}
         />
         <span className="font-semibold tracking-wider text-bone">UI-DEBUG HUD</span>
-        <span className="text-[10px] text-ash">
+        <span className="text-xs text-ash">
           streams:{clientState.activeRuns.length} · dom:{domCount}
         </span>
-        <span className="text-[10px] text-emerald-300">
+        <span className="text-xs text-ash">
           {expanded ? "▼" : "▲"}
         </span>
       </button>

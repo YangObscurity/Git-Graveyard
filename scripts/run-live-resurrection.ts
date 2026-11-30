@@ -22,6 +22,8 @@ interface CliArgs {
   maxParallel: number;
   sha: string;
   boxImage?: string;
+  presetApprovals: boolean;
+  maxReplans?: number;
 }
 
 function parseCliArgs(argv: string[]): CliArgs {
@@ -32,6 +34,8 @@ function parseCliArgs(argv: string[]): CliArgs {
   let maxParallel = 1;
   let sha = "HEAD";
   let boxImage: string | undefined;
+  let presetApprovals = false;
+  let maxReplans: number | undefined;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -51,6 +55,11 @@ function parseCliArgs(argv: string[]): CliArgs {
       sha = argv[++i];
     } else if (arg === "--box-image" && i + 1 < argv.length) {
       boxImage = argv[++i];
+    } else if (arg === "--preset-approvals") {
+      presetApprovals = true;
+    } else if (arg === "--max-replans" && i + 1 < argv.length) {
+      const parsed = Number(argv[++i]);
+      if (Number.isInteger(parsed) && parsed >= 0) maxReplans = parsed;
     }
   }
 
@@ -73,8 +82,35 @@ function parseCliArgs(argv: string[]): CliArgs {
     maxParallel,
     sha,
     boxImage,
+    presetApprovals,
+    maxReplans,
   };
 }
+
+/**
+ * Run-scoped approvals (Requirement 20.9) the Owner grants in advance for an
+ * unattended recording, so routine package/build/test commands do not wait for
+ * an answer nobody is there to give. Hard blocks, the egress allowlist and box
+ * isolation are unchanged. Commands that read arbitrary files outside the
+ * `read` tool or execute arbitrary inline code (`cat`, `node -e`, `npx`,
+ * `python -c`, `sed`, `tee`, `echo >`) are deliberately absent.
+ */
+export const UNATTENDED_PRESET_APPROVALS: ReadonlyArray<{ pattern: string; description: string }> = [
+  { pattern: "pip install", description: "install Python packages from PyPI" },
+  { pattern: "pip3 install", description: "install Python packages from PyPI" },
+  { pattern: "python -m pip", description: "install Python packages from PyPI" },
+  { pattern: "python3 -m pip", description: "install Python packages from PyPI" },
+  { pattern: "python setup.py", description: "build or test a Python package" },
+  { pattern: "python3 setup.py", description: "build or test a Python package" },
+  { pattern: "python -m unittest", description: "run Python unittest suite" },
+  { pattern: "python3 -m unittest", description: "run Python unittest suite" },
+  { pattern: "python -m pytest", description: "run Python pytest suite" },
+  { pattern: "python3 -m pytest", description: "run Python pytest suite" },
+  { pattern: "npm install", description: "install npm packages" },
+  { pattern: "npm ci", description: "clean-install npm packages" },
+  { pattern: "npm run", description: "run a package.json script" },
+  { pattern: "npm test", description: "run the repository npm test script" },
+];
 
 function resolvePinnedBoxImage(explicit?: string): string {
   const candidate = explicit ?? process.env.INSTABOX_DOCKER_IMAGE ?? "node:22-bookworm";
@@ -202,6 +238,7 @@ async function main(): Promise<void> {
     autoApprovePact: true,
     wallClockTimeoutMs,
     boxImage,
+    ...(typeof args.maxReplans === "number" ? { maxReplans: args.maxReplans } : {}),
   });
 
   let runCompleted = false;
@@ -233,6 +270,33 @@ async function main(): Promise<void> {
       },
     });
     runStore.useInviteCode(inviteCode);
+
+    if (args.presetApprovals) {
+      const approvals = (host as any).gateway?.approvalManager;
+      if (!approvals || typeof approvals.addPatternApproval !== "function") {
+        throw new Error("--preset-approvals: the gateway exposes no approval manager");
+      }
+      for (const entry of UNATTENDED_PRESET_APPROVALS) {
+        approvals.addPatternApproval(args.runId, entry.pattern, {
+          approvedBy: "owner (preset for unattended recording)",
+          description: entry.description,
+        });
+      }
+      fs.mkdirSync(args.outputDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(args.outputDir, "preset-approvals.json"),
+        JSON.stringify(
+          {
+            note: "Run-scoped approvals the Owner granted before this unattended recording (Requirement 20.9). Every other non-allowlisted command still needed an answer.",
+            approvedBy: "owner (preset for unattended recording)",
+            patterns: UNATTENDED_PRESET_APPROVALS,
+          },
+          null,
+          2
+        ) + "\n",
+        "utf-8"
+      );
+    }
 
     console.log(
       JSON.stringify({
@@ -305,6 +369,44 @@ async function main(): Promise<void> {
       [os.tmpdir(), `/tmp`],
     ];
 
+    // Verify the source events.ndjson artifact matches the frozen digest
+    // recorded in artifact.ready before sanitizing and exporting.
+    const eventsReadyEvents = storedEvents.filter((ev) => {
+      if (ev.kind !== "artifact.ready") return false;
+      const d = (ev.data ?? {}) as Record<string, unknown>;
+      return d.kind === "events" || d.fileName === "events.ndjson" || d.artifact === "events";
+    });
+    const latestEventsReady = eventsReadyEvents[eventsReadyEvents.length - 1];
+    const frozenEventsReadyData = (latestEventsReady?.data ?? {}) as Record<string, unknown>;
+    const frozenEventsReadySha =
+      typeof frozenEventsReadyData.sha256 === "string"
+        ? frozenEventsReadyData.sha256
+        : null;
+    const frozenEventsReadyBytes =
+      typeof frozenEventsReadyData.byteSize === "number"
+        ? frozenEventsReadyData.byteSize
+        : typeof frozenEventsReadyData.bytes === "number"
+        ? frozenEventsReadyData.bytes
+        : null;
+    if (!frozenEventsReadySha) {
+      throw new Error(
+        `Missing frozen artifact.ready sha256 for events.ndjson in run '${args.runId}'`
+      );
+    }
+    const rawEventsSrcPath = path.join(artifactsSrcDir, "events.ndjson");
+    const rawEventsSrcSha = sha256File(rawEventsSrcPath);
+    const rawEventsSrcBytes = fs.statSync(rawEventsSrcPath).size;
+    if (
+      rawEventsSrcSha !== frozenEventsReadySha ||
+      (frozenEventsReadyBytes !== null && rawEventsSrcBytes !== frozenEventsReadyBytes)
+    ) {
+      throw new Error(
+        `Source events.ndjson artifact changed after freeze in '${args.runId}': ` +
+          `expected sha256=${frozenEventsReadySha} (${frozenEventsReadyBytes ?? "unknown"}B), ` +
+          `got sha256=${rawEventsSrcSha} (${rawEventsSrcBytes}B)`
+      );
+    }
+
     const exportedArtifactHashes: Record<string, { sha256: string; bytes: number }> = {};
     for (const file of requiredArtifacts) {
       const rawContent = fs.readFileSync(path.join(artifactsSrcDir, file), "utf-8");
@@ -328,16 +430,6 @@ async function main(): Promise<void> {
       redactedEventsLines.join("\n") + (redactedEventsLines.length ? "\n" : ""),
       "utf-8"
     );
-    // Keep artifacts/events.ndjson synchronized with the redacted event stream
-    fs.writeFileSync(
-      path.join(args.outputDir, "artifacts", "events.ndjson"),
-      fs.readFileSync(eventsOutPath, "utf-8"),
-      "utf-8"
-    );
-    exportedArtifactHashes["events.ndjson"] = {
-      sha256: sha256File(path.join(args.outputDir, "artifacts", "events.ndjson")),
-      bytes: fs.statSync(path.join(args.outputDir, "artifacts", "events.ndjson")).size,
-    };
 
     const cleanRun = sanitizeJsonValue(
       {
@@ -385,7 +477,15 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((err) => {
-  console.error("Live resurrection run failed:", err instanceof Error ? err.stack : String(err));
-  process.exit(1);
-});
+const isDirectInvocation =
+  typeof process !== "undefined" &&
+  Array.isArray(process.argv) &&
+  typeof process.argv[1] === "string" &&
+  /run-live-resurrection\.(?:ts|js|mjs|cjs)$/.test(process.argv[1]);
+
+if (isDirectInvocation) {
+  main().catch((err) => {
+    console.error("Live resurrection run failed:", err instanceof Error ? err.stack : String(err));
+    process.exit(1);
+  });
+}

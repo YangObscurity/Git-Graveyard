@@ -31,11 +31,14 @@ export interface TaskStateSummary {
   readonly noneMerged: boolean;
   readonly hasFailures: boolean;
   readonly hasUnfinished: boolean;
+  /** Tasks skipped because a superseding task merged (resolved re-plan). */
+  readonly superseded: number;
 }
 
 export interface FinalCheckStatus {
   installPassed?: boolean | null;
   buildPassed?: boolean | null;
+  hasBuild?: boolean | null;
   testsPassed?: boolean | null;
   hasTests?: boolean | null;
   install?: unknown;
@@ -54,6 +57,7 @@ export interface ReportOutcomeEvaluationInput {
   failedTasksCount?: number | null;
   totalTasksCount?: number | null;
 
+  hasBuild?: boolean | null;
   hasTests?: boolean | null;
   repoHasTests?: boolean | null;
   installPassed?: boolean | null;
@@ -211,6 +215,7 @@ export function summarizeTaskStates(
     }
   }
 
+  const superseded = tasks.filter((t) => isSupersededResolved(t, tasks)).length;
   const total = tasks.length;
   const terminalCount = merged + failed + abandoned + skipped;
   const allTerminal = total > 0 && terminalCount === total;
@@ -234,7 +239,41 @@ export function summarizeTaskStates(
     noneMerged,
     hasFailures,
     hasUnfinished,
+    superseded,
   };
+}
+
+/**
+ * True when a task was skipped with a "Superseded by <id>" reason and the task
+ * it names has merged. Such a task is a resolved re-plan, not incomplete work.
+ */
+export function isSupersededResolved(
+  task: TaskItemInput,
+  allTasks: readonly TaskItemInput[]
+): boolean {
+  if (!task || typeof task !== "object") {
+    return false;
+  }
+  if (String(task.state ?? "").trim().toLowerCase() !== "skipped") {
+    return false;
+  }
+  const reason =
+    typeof task.reason === "string"
+      ? task.reason
+      : typeof task.rejectionReason === "string"
+      ? task.rejectionReason
+      : "";
+  const match = /superseded by\s+(T\d+)/i.exec(reason);
+  if (!match) {
+    return false;
+  }
+  const supersedingId = match[1];
+  return allTasks.some(
+    (other) =>
+      other !== task &&
+      String(other.id ?? "") === supersedingId &&
+      String(other.state ?? "").trim().toLowerCase() === "merged"
+  );
 }
 
 function parseBool(val: unknown): boolean | null {
@@ -428,6 +467,13 @@ export function evaluateReportOutcome(
     input.finalCheck?.buildPassed ??
     parseBool(input.finalCheck?.build);
 
+  let hasBuild: boolean | null = null;
+  if (typeof input.hasBuild === "boolean") {
+    hasBuild = input.hasBuild;
+  } else if (typeof input.finalCheck?.hasBuild === "boolean") {
+    hasBuild = input.finalCheck.hasBuild;
+  }
+
   const testVal =
     input.finalCheck?.test ??
     input.finalCheck?.tests;
@@ -492,14 +538,19 @@ export function evaluateReportOutcome(
   }
 
   // Case: Some tasks were merged, but not all tasks succeeded
-  // (some tasks failed, abandoned, were skipped, or left open)
+  // (some tasks failed, abandoned, were skipped, or left open). A task skipped
+  // because a superseding task merged is a resolved re-plan, not incomplete work:
+  // it is excluded from both the skipped count and the effective total.
+  const supersededCount = summary.superseded;
+  const effectiveSkipped = Math.max(0, summary.skipped - supersededCount);
+  const effectiveTotal = Math.max(0, totalCount - supersededCount);
   const hasIncompleteTasks =
-    totalCount > 0 &&
+    effectiveTotal > 0 &&
     (failedCount > 0 ||
       summary.abandoned > 0 ||
-      summary.skipped > 0 ||
+      effectiveSkipped > 0 ||
       summary.open > 0 ||
-      mergedCount < totalCount);
+      mergedCount < effectiveTotal);
 
   if (mergedCount > 0 && hasIncompleteTasks) {
     // When some tasks succeeded but others didn't -> partial
@@ -511,7 +562,7 @@ export function evaluateReportOutcome(
   // Requirement 26.14 & 41.3: When the repository has no tests and the final_check build passes,
   // assign resurrected_build_only.
   if (hasTests === false) {
-    if (buildPassed === true) {
+    if (buildPassed === true && hasBuild !== false) {
       return "resurrected_build_only";
     }
     if (installPassed === true && buildPassed === false) {
@@ -520,15 +571,15 @@ export function evaluateReportOutcome(
     if (buildPassed === false) {
       return "not_resurrected";
     }
-    // If buildPassed is null/unspecified but all tasks merged without tests
-    if (mergedCount > 0 && !hasIncompleteTasks) {
-      return "resurrected_build_only";
-    }
+    // A build that did not run is not a passing build: resurrected_build_only
+    // needs buildPassed === true (Requirements 26.14, 41.3).
   }
 
   // Requirement 26.3: When evaluating for resurrected, assign resurrected only
-  // when final_check build and repository tests have passed.
-  if (buildPassed === true && testsPassed === true) {
+  // when final_check build (when applicable) and repository tests have passed.
+  const buildSatisfied =
+    buildPassed === true || (hasBuild === false && installPassed === true);
+  if (buildSatisfied && testsPassed === true) {
     return "resurrected";
   }
 
@@ -542,10 +593,10 @@ export function evaluateReportOutcome(
   // If all tasks merged and build passed, but tests are null/unspecified:
   // if hasTests is not false, require tests to pass for resurrected.
   if (mergedCount > 0 && !hasIncompleteTasks) {
-    if (buildPassed === true && testsPassed === true) {
+    if (buildSatisfied && testsPassed === true) {
       return "resurrected";
     }
-    if (buildPassed === true && hasTests === false) {
+    if (buildPassed === true && hasBuild !== false && hasTests === false) {
       return "resurrected_build_only";
     }
     if (installPassed === true) {
@@ -591,17 +642,17 @@ export function evaluateReportOutcomeWithDetails(
     | null,
   options?: Partial<ReportOutcomeEvaluationInput>
 ): ReportOutcomeResult {
-  const summary = summarizeTaskStates(
-    typeof tasksOrInput === "object" &&
-      tasksOrInput !== null &&
-      "tasks" in tasksOrInput
+  const normalizedTasks =
+    (typeof tasksOrInput === "object" &&
+    tasksOrInput !== null &&
+    "tasks" in tasksOrInput
       ? (tasksOrInput as ReportOutcomeEvaluationInput).tasks
       : (tasksOrInput as
           | readonly TaskItemInput[]
           | readonly TaskState[]
           | TaskStateMap
-          | null)
-  );
+          | null)) ?? options?.tasks ?? null;
+  const summary = summarizeTaskStates(normalizedTasks);
 
   const outcome = evaluateReportOutcome(tasksOrInput, options);
 
@@ -611,11 +662,15 @@ export function evaluateReportOutcomeWithDetails(
   evidence.push(`tasks.failed:${summary.failed}`);
   evidence.push(`tasks.abandoned:${summary.abandoned}`);
   evidence.push(`tasks.skipped:${summary.skipped}`);
+  evidence.push(`tasks.superseded:${summary.superseded}`);
 
   let reasonDesc: string;
   switch (outcome) {
     case "resurrected":
-      reasonDesc = "All tasks merged, and final check build and tests passed";
+      reasonDesc =
+        summary.superseded > 0
+          ? "All active tasks merged (with superseded tasks resolved), and final check passed"
+          : "All tasks merged, and final check build and tests passed";
       break;
     case "resurrected_build_only":
       reasonDesc = "All tasks merged, repository has no tests, and build passed";

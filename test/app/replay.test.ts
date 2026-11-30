@@ -40,9 +40,11 @@ describe("Task 15.6 / Requirement 33 & 39: Replay page (real recorded runs only)
         })
       );
 
-      const pos1 = html.indexOf("#1");
-      const pos2 = html.indexOf("#2");
-      const pos3 = html.indexOf("#3");
+      // The stage above the log shows the current event; check order in the log.
+      const logStart = Math.max(0, html.indexOf("Event log"));
+      const pos1 = html.indexOf("#1", logStart);
+      const pos2 = html.indexOf("#2", logStart);
+      const pos3 = html.indexOf("#3", logStart);
 
       assert.ok(pos1 !== -1 && pos2 !== -1 && pos3 !== -1, "All events must be rendered");
       assert.ok(pos1 < pos2, "Event 1 must precede Event 2");

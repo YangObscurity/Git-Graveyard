@@ -403,9 +403,13 @@ describe("exhume-harness: no tests found rule M13 (Requirement 11.10)", () => {
     assert.equal(result.deathCertificate.test.noTestsFound, true);
   });
 
-  test("records No tests found with M13 when Python pytest returns exit code 5", async () => {
+  test("records No tests found with M13 when Python test runner returns exit code 5", async () => {
     const mockRunner = async (argv: string[]): Promise<CommandExecutionResult> => {
-      if (argv[0] === "pytest") {
+      if (
+        argv[0] === "python" &&
+        argv[1] === "-m" &&
+        (argv[2] === "pytest" || argv[2] === "unittest")
+      ) {
         return { exitCode: 5, stdout: "collected 0 items" };
       }
       return { exitCode: 0 };

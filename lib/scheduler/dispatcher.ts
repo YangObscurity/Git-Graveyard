@@ -12,15 +12,33 @@ import {
   getRunNetworkPolicy,
   registerRunNetworkPolicy,
 } from "../backend/network-policy";
+import { BOX_COMMAND_ENV } from "../backend/box-env";
+import { redactText } from "../security/redactor";
+import {
+  findNodeTestFiles,
+  findPythonTestFiles,
+  inspectRepositoryManifests,
+  isPytestCollectExitCode5,
+  isPythonRequirementsFilename,
+} from "../exhume/script-detector";
+import type { FileEntry } from "../exhume/types";
 import { neutralizeUntrustedContent } from "../security/untrusted-content";
+import { redactEvent } from "../security/redactor";
 import type { EventEnvelope, EventInput, EventStore } from "../events/event-store";
 import { getDefaultEventStore } from "../events/event-store";
 import { GitService, TaskWorktreeResult } from "../git/git-service";
-import type { PactRole } from "../pact/pact-parser";
+import { isCommandBlocked, type PactRole } from "../pact/pact-parser";
 import type { RuntimeHost } from "../runtime/runtime-host";
 import type { HeadlessAskRequest } from "../acp/stream-parser";
 import { buildAskAutoDeniedEventData } from "../acp/headless-fallback";
+import type {
+  ApprovalManager,
+  ApprovalStallSignal,
+} from "../gateway/approval-manager";
+import type { AskManager, AskStallSignal } from "../hitl/ask-manager";
 import {
+  clampStallThreshold,
+  DEFAULT_STALL_THRESHOLD,
   SkeletonSupervisor,
 } from "../supervisor/skeleton-supervisor";
 import type {
@@ -28,9 +46,13 @@ import type {
 } from "../supervisor/types";
 import {
   buildVerdictRecord,
+  countTestDefinitionsInContent,
+  parseTestCountsFromOutput,
   validateWardenVerdict,
 } from "../warden/warden-review";
 import type {
+  ReviewCheckResult,
+  TestCountBaseline,
   WardenVerdictRecord,
 } from "../warden/types";
 import {
@@ -44,6 +66,8 @@ import type {
   SchedulerSummary,
 } from "./types";
 import type { BudgetGovernor } from "../governor/budget-governor";
+
+export { DEFAULT_STALL_THRESHOLD, clampStallThreshold };
 
 /**
  * Result of a single worker execution session.
@@ -141,6 +165,20 @@ export interface ActiveTaskTracking {
    * `reraiseSkeleton` resumes the same work instead of recreating it.
    */
   preserveWorktree?: boolean;
+  /** Consecutive stall events observed for this Skeleton session. */
+  stallCount?: number;
+  /** True once this Skeleton session hit the consecutive stall threshold. */
+  stalled?: boolean;
+  /** Rejection reason recorded when the Skeleton stalled. */
+  stallReason?: string;
+  /** Most recent stalled command argv, if the stall ended on an approval. */
+  stallLastArgv?: string[];
+  /** Most recent stalled question, if the stall ended on an ask. */
+  stallLastQuestion?: string;
+  /** Deduplication keys for stall events already counted in this session. */
+  stallDedupKeys?: Set<string>;
+  /** Pending graceful cancellation promise triggered on stall. */
+  stallStopPromise?: Promise<void>;
 }
 
 /**
@@ -165,6 +203,19 @@ export interface TaskPipelineRunOptions {
  */
 export interface TaskDispatcherOptions {
   runId: string;
+  /**
+   * Whether the repository's own tests passed at the Exhume baseline (true),
+   * failed at baseline (false) or did not run / are unknown (null/undefined).
+   */
+  baselineTestsPassed?: boolean | null;
+  /** True when baseline tests could not run because baseline install failed. */
+  baselineTestsNotRunDueToInstallFailure?: boolean;
+  /** Raw baseline test status from the Death Certificate, if recorded. */
+  baselineTestsStatus?: string | null;
+  /** Raw baseline test output/excerpt used to compare test counts against candidates. */
+  baselineTestOutput?: string | null;
+  /** Test file paths present at the Exhume baseline. */
+  baselineTestFiles?: readonly string[];
   scheduler: Scheduler;
   gitService: GitService;
   host?: RuntimeHost;
@@ -213,6 +264,22 @@ export interface TaskDispatcherOptions {
    * latch the exceeding dimension and stop the run with `budget_stopped`.
    */
   budgetGovernor?: BudgetGovernor;
+  /**
+   * Consecutive unanswered approvals or asks before stopping the Skeleton and
+   * rejecting its task. Defaults to 3 and is clamped to 1..10.
+   */
+  stallThreshold?: number;
+  /** Optional approval manager monitored for stall and reset signals. */
+  approvalManager?: ApprovalManager;
+  /** Optional ask manager monitored for stall and reset signals. */
+  askManager?: AskManager;
+  /**
+   * Invoked when the dispatch loop would otherwise finish because every task is
+   * terminal. Return `true` to keep the loop running (a bounded re-plan appended
+   * new tasks), or `false`/nothing to let the run complete. This is how a failed
+   * task triggers a re-plan instead of draining the run as partial.
+   */
+  onBeforeComplete?: () => Promise<boolean> | boolean;
 }
 
 /**
@@ -229,7 +296,33 @@ export class TaskDispatcher {
   readonly baseSha?: string;
   readonly pollIntervalMs: number;
   readonly maxSteps?: number;
+  readonly stallThreshold: number;
   readonly options: TaskDispatcherOptions;
+  /** True once a merged candidate's repository tests passed in the auditbox. */
+  private testsPassedSinceBaseline = false;
+  /** Candidate SHAs whose raw repository tests passed during Warden audit. */
+  private readonly candidateRawTestsPassed = new Set<string>();
+  /** Parsed test counts from the most recently merged candidate, if available. */
+  private lastMergedTestCounts: {
+    total?: number;
+    passed?: number;
+    failed?: number;
+    skipped?: number;
+  } | null = null;
+  /** Per-candidate parsed test counts observed during Warden audit. */
+  private readonly candidateObservedTestCounts = new Map<
+    string,
+    { total?: number; passed?: number; failed?: number; skipped?: number }
+  >();
+  /**
+   * Why the Warden last rejected each task, with the tail of the failing
+   * command's output, so the next attempt fixes the real failure instead of
+   * starting blind.
+   */
+  private readonly lastAuditFailure = new Map<
+    string,
+    { reasons: string[]; output: string }
+  >();
 
   private isStoppedState = false;
   private isPausedState = false;
@@ -278,6 +371,7 @@ export class TaskDispatcher {
    */
   private readonly reraisingTasks: Set<string> = new Set();
   private readonly eventStore?: EventStore | any;
+  private readonly stallUnsubscribers: Array<() => void> = [];
 
   private mergeLock: Promise<void> = Promise.resolve();
 
@@ -325,6 +419,319 @@ export class TaskDispatcher {
       (options.host as any)?.eventStore ??
       getDefaultEventStore();
     this.budgetGovernor = options.budgetGovernor;
+    this.stallThreshold = clampStallThreshold(options.stallThreshold);
+    this.attachStallMonitors();
+  }
+
+  private attachStallMonitors(): void {
+    const approvalManagers = new Set<ApprovalManager>();
+    if (this.options.approvalManager) {
+      approvalManagers.add(this.options.approvalManager);
+    }
+    const hostApprovalMgr = (this.host?.gateway as any)?.approvalManager as
+      | ApprovalManager
+      | undefined;
+    if (hostApprovalMgr) {
+      approvalManagers.add(hostApprovalMgr);
+    }
+    for (const mgr of approvalManagers) {
+      if (typeof mgr.onStallSignal === "function") {
+        this.stallUnsubscribers.push(
+          mgr.onStallSignal((signal) => {
+            this.handleApprovalStallSignal(signal);
+          })
+        );
+      }
+    }
+
+    const askManagers = new Set<AskManager>();
+    if (this.options.askManager) {
+      askManagers.add(this.options.askManager);
+    }
+    const hostAskMgr = (this.host as any)?.askManager as AskManager | undefined;
+    if (hostAskMgr) {
+      askManagers.add(hostAskMgr);
+    }
+    for (const mgr of askManagers) {
+      if (typeof mgr.onStallSignal === "function") {
+        this.stallUnsubscribers.push(
+          mgr.onStallSignal((signal) => {
+            this.handleAskStallSignal(signal);
+          })
+        );
+      }
+    }
+
+    if (this.host && typeof this.host.onEvent === "function") {
+      const unsub = this.host.onEvent((evt) => {
+        this.observeRuntimeEvent(evt);
+      });
+      if (typeof unsub === "function") {
+        this.stallUnsubscribers.push(unsub);
+      }
+    }
+  }
+
+  private handleApprovalStallSignal(signal: ApprovalStallSignal): void {
+    if (signal.runId && signal.runId !== this.runId) {
+      return;
+    }
+    const active = this.findActiveBySkeleton(signal.skeletonId);
+    if (!active) {
+      return;
+    }
+    if (signal.type === "reset") {
+      this.resetActiveStallCounter(active);
+      return;
+    }
+    this.recordActiveStallEvent(active, {
+      argv: signal.argv,
+      dedupKey: `approval:${signal.approvalId}`,
+    });
+  }
+
+  private handleAskStallSignal(signal: AskStallSignal): void {
+    if (signal.runId && signal.runId !== this.runId) {
+      return;
+    }
+    const active = signal.skeletonId
+      ? this.findActiveBySkeleton(signal.skeletonId)
+      : signal.taskId
+      ? this.activeTasks.get(signal.taskId)
+      : undefined;
+    if (!active) {
+      return;
+    }
+    if (signal.type === "reset") {
+      this.resetActiveStallCounter(active);
+      return;
+    }
+    this.recordActiveStallEvent(active, {
+      argv: signal.argv,
+      question: signal.argv ? undefined : signal.question,
+      dedupKey: `ask:${signal.askId}`,
+    });
+  }
+
+  private observeRuntimeEvent(
+    event: EventInput | EventEnvelope | undefined
+  ): void {
+    if (!event || typeof event.kind !== "string") {
+      return;
+    }
+    if (event.runId && event.runId !== this.runId) {
+      return;
+    }
+    const data = (event.data ?? {}) as Record<string, unknown>;
+    const skeletonId =
+      typeof event.skeletonId === "string"
+        ? event.skeletonId
+        : typeof data.skeletonId === "string"
+        ? data.skeletonId
+        : undefined;
+    const taskId =
+      typeof event.taskId === "string"
+        ? event.taskId
+        : typeof data.taskId === "string"
+        ? data.taskId
+        : undefined;
+
+    const active = skeletonId
+      ? this.findActiveBySkeleton(skeletonId)
+      : taskId
+      ? this.activeTasks.get(taskId)
+      : undefined;
+    if (!active) {
+      return;
+    }
+
+    if (event.kind === "command.started" || event.kind === "command.result") {
+      this.resetActiveStallCounter(active);
+      return;
+    }
+
+    // A question the Owner answered is progress; one raised while nothing else
+    // happens is a stall (the live ask tool only queues it and ends the turn,
+    // so without this an unattended Skeleton can ask again and again).
+    if (event.kind === "ask.answered") {
+      this.resetActiveStallCounter(active);
+      return;
+    }
+    if (event.kind === "ask.raised" && skeletonId) {
+      const askId = typeof data.askId === "string" ? data.askId : undefined;
+      this.recordActiveStallEvent(active, {
+        question: typeof data.question === "string" ? data.question : undefined,
+        dedupKey: askId ? `ask:${askId}` : undefined,
+      });
+      return;
+    }
+
+    if (event.kind === "skeleton.tool_result") {
+      const tool =
+        typeof data.tool === "string" ? data.tool.trim().toLowerCase() : "";
+      const status =
+        typeof data.status === "string" ? data.status.trim().toLowerCase() : "";
+      const writeTools = new Set([
+        "write",
+        "fs_write",
+        "edit",
+        "write_file",
+        "edit_file",
+        "create_file",
+        "str_replace",
+        "patch",
+      ]);
+      if (
+        writeTools.has(tool) &&
+        status !== "failed" &&
+        status !== "error" &&
+        status !== "rejected" &&
+        status !== "denied" &&
+        status !== "refused"
+      ) {
+        this.resetActiveStallCounter(active);
+      }
+      return;
+    }
+
+    if (event.kind === "ask.auto_denied") {
+      if (
+        active.supervisor &&
+        typeof (active.supervisor as any).recordStallEvent === "function"
+      ) {
+        return;
+      }
+      const askId = typeof data.askId === "string" ? data.askId : undefined;
+      const question =
+        typeof data.question === "string"
+          ? data.question
+          : typeof data.text === "string"
+          ? data.text
+          : undefined;
+      this.recordActiveStallEvent(active, {
+        question,
+        dedupKey: askId ? `ask_auto_denied:${askId}` : undefined,
+      });
+    }
+  }
+
+  private resetActiveStallCounter(active: ActiveTaskTracking): void {
+    if (active.stalled) {
+      return;
+    }
+    if (
+      active.supervisor &&
+      typeof (active.supervisor as any).resetStallCounter === "function"
+    ) {
+      (active.supervisor as any).resetStallCounter();
+    }
+    active.stallCount = 0;
+    active.stallLastArgv = undefined;
+    active.stallLastQuestion = undefined;
+  }
+
+  private recordActiveStallEvent(
+    active: ActiveTaskTracking,
+    info: { argv?: string[]; question?: string; dedupKey?: string }
+  ): void {
+    if (active.stalled) {
+      return;
+    }
+    if (
+      active.supervisor &&
+      typeof (active.supervisor as any).recordStallEvent === "function"
+    ) {
+      (active.supervisor as any).recordStallEvent(info);
+      return;
+    }
+    if (info.dedupKey) {
+      if (!active.stallDedupKeys) {
+        active.stallDedupKeys = new Set();
+      }
+      if (active.stallDedupKeys.has(info.dedupKey)) {
+        return;
+      }
+      active.stallDedupKeys.add(info.dedupKey);
+    }
+    active.stallCount = (active.stallCount ?? 0) + 1;
+    if (Array.isArray(info.argv) && info.argv.length > 0) {
+      active.stallLastArgv = [...info.argv];
+      active.stallLastQuestion = undefined;
+    } else if (typeof info.question === "string" && info.question.length > 0) {
+      active.stallLastQuestion = info.question;
+      active.stallLastArgv = undefined;
+    }
+    if (active.stallCount >= this.stallThreshold) {
+      this.handleSkeletonStalled(active, {
+        role: String(active.task?.role ?? "bonesetter"),
+        taskId: active.taskId,
+        count: active.stallCount,
+        lastArgv: active.stallLastArgv,
+        lastQuestion: active.stallLastQuestion,
+      });
+    }
+  }
+
+  private handleSkeletonStalled(
+    active: ActiveTaskTracking,
+    info: {
+      role?: string;
+      taskId?: string | null;
+      count?: number;
+      lastArgv?: string[];
+      lastQuestion?: string;
+      reason?: string;
+    }
+  ): void {
+    if (active.stalled) {
+      return;
+    }
+    const count = info.count ?? active.stallCount ?? this.stallThreshold;
+    const stallReason =
+      info.reason ??
+      `stalled: ${this.stallThreshold} consecutive unanswered approvals or asks`;
+    active.stalled = true;
+    active.stallReason = stallReason;
+
+    const role = String(info.role ?? active.task?.role ?? "bonesetter");
+    const taskId = info.taskId ?? active.taskId;
+    const lastArgv = info.lastArgv ?? active.stallLastArgv;
+    const lastQuestion = info.lastQuestion ?? active.stallLastQuestion;
+
+    const redactedEvent = redactEvent({
+      runId: this.runId,
+      kind: "skeleton.stalled",
+      actor: "dispatcher",
+      skeletonId: active.skeletonId,
+      taskId,
+      data: {
+        role,
+        taskId,
+        count,
+        ...(lastArgv && lastArgv.length > 0
+          ? { lastArgv: [...lastArgv] }
+          : lastQuestion !== undefined
+          ? { lastQuestion }
+          : {}),
+        refs: [],
+      },
+    });
+    try {
+      const res = this.emitEvent(redactedEvent as EventInput);
+      if (res && typeof (res as Promise<void>).catch === "function") {
+        (res as Promise<void>).catch(() => {});
+      }
+    } catch {
+      // Best-effort event emission
+    }
+
+    this.transitionTaskOutOfRunning(active, stallReason);
+    active.abortController.abort();
+    if (active.supervisor && typeof active.supervisor.cancel === "function") {
+      active.stallStopPromise = active.supervisor
+        .cancel(stallReason)
+        .catch(() => {});
+    }
   }
 
   public isPaused(): boolean {
@@ -810,7 +1217,7 @@ export class TaskDispatcher {
     delivery?: string
   ): Promise<boolean> {
     const active = this.resolveTrackedSkeleton(skeletonId);
-    if (!active) {
+    if (!active || active.stalled) {
       return false;
     }
     const trimmed = typeof text === "string" ? text.trim() : "";
@@ -927,6 +1334,9 @@ export class TaskDispatcher {
   }
 
   public emitEvent(event: EventInput): EventEnvelope | void | Promise<void> {
+    if (this.options.emitEvent || !this.host) {
+      this.observeRuntimeEvent(event);
+    }
     if (this.options.emitEvent) {
       return this.options.emitEvent(event);
     }
@@ -938,6 +1348,16 @@ export class TaskDispatcher {
     }
   }
 
+  /** Releases stall monitor subscriptions when the run ends without stop(). */
+  public dispose(): void {
+    while (this.stallUnsubscribers.length > 0) {
+      const unsub = this.stallUnsubscribers.pop();
+      try {
+        unsub?.();
+      } catch {}
+    }
+  }
+
   public async stop(reason = "Dispatcher stopped"): Promise<void> {
     if (this.isStoppedState) {
       return;
@@ -945,6 +1365,7 @@ export class TaskDispatcher {
     this.isStoppedState = true;
     this.stopReason = reason;
     this.scheduler.requestStop(reason);
+    this.dispose();
 
     const activePromises: Promise<void>[] = [];
     for (const [taskId, active] of this.activeTasks.entries()) {
@@ -1107,14 +1528,17 @@ export class TaskDispatcher {
       if (this.isGracefulStopState) {
         return this.buildResult("stopped", this.stopReason);
       }
-      if (this.scheduler.isAllTerminal()) {
-        return this.buildResult("completed");
-      }
       if (this.scheduler.isStopRequested) {
         return this.buildResult("stopped", this.scheduler.stopReason);
       }
       if (this.scheduler.isBudgetExceeded) {
         return this.buildResult("stopped", this.scheduler.budgetReason);
+      }
+      if (this.scheduler.isAllTerminal()) {
+        if (await this.maybeReplanBeforeComplete()) {
+          continue;
+        }
+        return this.buildResult("completed");
       }
       // Refuse to hand out a new task once the run's budget is exhausted.
       if (!this.enforcePromptBudget("dispatcher")) {
@@ -1127,7 +1551,25 @@ export class TaskDispatcher {
       if (!this.scheduler.canDispatch()) {
         if (this.activeTasks.size === 0) {
           if (this.scheduler.isAllTerminal()) {
+            if (await this.maybeReplanBeforeComplete()) {
+              continue;
+            }
             return this.buildResult("completed");
+          }
+          // Nothing is running and nothing can start: tasks are blocked behind a
+          // failed or stalled one. That is the same dead end as an all-terminal run.
+          const hasStalledTask = this.scheduler
+            .getTasks()
+            .some(
+              (t) =>
+                t.state === "rejected" &&
+                /^stalled:/i.test(t.rejectionReason ?? "")
+            );
+          if (
+            (this.scheduler.getFailedTasks().length > 0 || hasStalledTask) &&
+            (await this.maybeReplanBeforeComplete())
+          ) {
+            continue;
           }
           return this.buildResult("idle");
         }
@@ -1145,6 +1587,23 @@ export class TaskDispatcher {
       this.scheduler.isAllTerminal() ? "completed" : "stopped",
       this.stopReason
     );
+  }
+
+  /**
+   * Gives the run a chance to re-plan before the loop drains. Returns `true` when
+   * the hook appended new tasks and the loop must keep dispatching. A hook error
+   * never crashes the loop; the run completes normally instead.
+   */
+  private async maybeReplanBeforeComplete(): Promise<boolean> {
+    const hook = this.options.onBeforeComplete;
+    if (typeof hook !== "function") {
+      return false;
+    }
+    try {
+      return (await hook()) === true;
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -1240,6 +1699,13 @@ export class TaskDispatcher {
     activeTracking.branch = worktreeRes.branch;
     activeTracking.abortController = abortController;
     activeTracking.preserveWorktree = false;
+    activeTracking.stalled = false;
+    activeTracking.stallReason = undefined;
+    activeTracking.stallCount = 0;
+    activeTracking.stallLastArgv = undefined;
+    activeTracking.stallLastQuestion = undefined;
+    activeTracking.stallDedupKeys?.clear();
+    activeTracking.stallStopPromise = undefined;
     this.activeTasks.set(task.id, activeTracking);
     this.rememberSkeletonTask(activeTracking);
 
@@ -1308,8 +1774,7 @@ export class TaskDispatcher {
             user: { uid: 1000 },
             argv: ["sleep", "infinity"],
             env: {
-              HOME: "/tmp",
-              npm_config_cache: "/tmp/.npm",
+              ...BOX_COMMAND_ENV,
             },
             workspace: {
               mode: "bind",
@@ -1364,6 +1829,15 @@ export class TaskDispatcher {
           { gatewayUrl, bearerToken, role }
         );
         activeTracking.supervisor = supervisor;
+        if (typeof (supervisor as any).setSuppressStallEventEmit === "function") {
+          (supervisor as any).setSuppressStallEventEmit(true);
+        }
+        const onStalled = (payload: any): void => {
+          this.handleSkeletonStalled(activeTracking, payload ?? {});
+        };
+        if (typeof supervisor.on === "function") {
+          supervisor.on("stalled", onStalled);
+        }
 
         const taskPromptText = [
           `Task ${task.id}: ${task.title}`,
@@ -1374,6 +1848,16 @@ export class TaskDispatcher {
             ? `Acceptance command: ${task.acceptanceCommand ?? task.accept}`
             : "",
           "Work strictly inside your worktree (/workspace inside sandbox_exec). Make minimal, verified fixes using read/write and sandbox_exec, verify your Acceptance command (and npm test when applicable) exits 0 via sandbox_exec BEFORE calling report_task_result, and NEVER weaken or skip existing tests.",
+          ...(() => {
+            const prev = this.lastAuditFailure.get(task.id);
+            if (!prev) return [] as string[];
+            return [
+              `Your previous attempt was rejected by the Warden: ${prev.reasons.join("; ") || "no reason recorded"}.`,
+              prev.output
+                ? `Output of the failing checks (last lines):\n${"```"}\n${prev.output}\n${"```"}\nFix these exact failures; do not weaken or skip tests.`
+                : "",
+            ];
+          })(),
           'IMPORTANT SANDBOX EXEC RULE: sandbox_exec runs directly in /workspace without a shell. Pass direct argv arrays such as ["npm", "install", "--ignore-scripts"], ["npm", "test"], ["npm", "run", "build"], ["node", "--version"], or ["ls"]. NEVER wrap commands in "sh -c", "bash -c", "cd", or "&&" (shell wrappers trigger approval_pending and do not auto-run). Run one command per sandbox_exec call.',
         ]
           .filter(Boolean)
@@ -1383,12 +1867,17 @@ export class TaskDispatcher {
         this.budgetGovernor?.recordPromptStart(skeletonId);
         try {
           await supervisor.raise();
-          await supervisor.dispatchTask({
-            taskId: task.id,
-            taskText: taskPromptText,
-            role: task.role,
-          });
+          if (!activeTracking.stalled && !abortController.signal.aborted) {
+            await supervisor.dispatchTask({
+              taskId: task.id,
+              taskText: taskPromptText,
+              role: task.role,
+            });
+          }
         } finally {
+          if (typeof supervisor.off === "function") {
+            supervisor.off("stalled", onStalled);
+          }
           this.finishPromptBudgetMetering(skeletonId);
           if (typeof supervisor.finish === "function") {
             try {
@@ -1409,6 +1898,23 @@ export class TaskDispatcher {
     } catch (err: any) {
       workerFailed = true;
       workerError = err;
+    }
+
+    if (activeTracking.stalled) {
+      const stopPromise = activeTracking.stallStopPromise as
+        | Promise<void>
+        | undefined;
+      if (stopPromise) {
+        await stopPromise.catch(() => {});
+      }
+      this.transitionTaskOutOfRunning(
+        activeTracking,
+        activeTracking.stallReason ??
+          `stalled: ${this.stallThreshold} consecutive unanswered approvals or asks`
+      );
+      await this.settleCancelledPipeline(activeTracking, worktreeRes);
+      this.tasksProcessed++;
+      return;
     }
 
     if (abortController.signal.aborted || this.isStoppedState) {
@@ -1582,11 +2088,16 @@ export class TaskDispatcher {
         }
       };
 
+      let lastAuditedCandidateSha: string | undefined;
+
       const wrappedWardenReviewer = async (
         run: any,
         candidate: any,
         acceptanceCommand: string
       ): Promise<WardenVerdictRecord> => {
+        if (typeof candidate?.candidateSha === "string" && candidate.candidateSha) {
+          lastAuditedCandidateSha = candidate.candidateSha;
+        }
         // A cancellation or a graceful stop must fail closed before the reviewer runs.
         assertWardenReviewable("before");
         const wardenSkeletonId = `warden-${cleanTaskId}-${Date.now()}`;
@@ -1733,6 +2244,17 @@ export class TaskDispatcher {
       }
 
       if (submitResult.merged) {
+        if (lastAuditedCandidateSha && this.candidateRawTestsPassed.has(lastAuditedCandidateSha)) {
+          this.testsPassedSinceBaseline = true;
+        }
+        if (lastAuditedCandidateSha) {
+          const observed = this.candidateObservedTestCounts.get(lastAuditedCandidateSha);
+          if (observed) {
+            this.lastMergedTestCounts = observed;
+          }
+          this.candidateObservedTestCounts.delete(lastAuditedCandidateSha);
+          this.candidateRawTestsPassed.delete(lastAuditedCandidateSha);
+        }
         this.tasksMerged++;
         await this.cleanupWorktree(worktreeRes.worktreeDir, task.id);
 
@@ -1874,8 +2396,7 @@ export class TaskDispatcher {
           user: { uid: 1000 },
           argv: ["sleep", "infinity"],
           env: {
-            HOME: "/tmp",
-            npm_config_cache: "/tmp/.npm",
+            ...BOX_COMMAND_ENV,
           },
           workspace: {
             mode: "bind",
@@ -1899,28 +2420,43 @@ export class TaskDispatcher {
           }
         }
 
-        let hasPkgJson = false;
-        let hasBuild = false;
-        let hasTests = false;
-        try {
-          const pkgPath = path.join(wardenAuditDir, "package.json");
-          if (fs.existsSync(pkgPath)) {
-            hasPkgJson = true;
-            const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8"));
-            hasBuild = Boolean(
-              pkg.scripts?.build && String(pkg.scripts.build).trim().length > 0
-            );
-            hasTests = Boolean(
-              pkg.scripts?.test &&
-                !String(pkg.scripts.test).includes("no test specified")
-            );
-          }
-        } catch {}
+        const auditInputs = this.collectAuditManifestInputs(wardenAuditDir);
+        const inspection = inspectRepositoryManifests(auditInputs);
+        const baselineInv = await this.collectBaselineTestInventory(
+          inspection.primaryLanguage
+        );
+        const candidateInv = this.collectCandidateTestInventory(
+          wardenAuditDir,
+          auditInputs.files.map((f) => f.path),
+          inspection.primaryLanguage
+        );
+        const hasManifest = inspection.manifestFiles.length > 0;
+        const isPython = inspection.primaryLanguage === "python";
+        const installCmd: string[] = !hasManifest
+          ? []
+          : isPython
+          ? [...inspection.installCommand]
+          : ["npm", "install", "--ignore-scripts"];
+        const hasBuild =
+          hasManifest && !isPython && Boolean(inspection.build.hasBuildScript);
+        const buildCmd: string[] =
+          hasBuild && inspection.build.command
+            ? [...inspection.build.command]
+            : hasBuild
+            ? ["npm", "run", "build"]
+            : [];
+        const hasTests = hasManifest && Boolean(inspection.test.hasTests);
+        const testCmd: string[] =
+          hasTests && inspection.test.testCommand
+            ? [...inspection.test.testCommand]
+            : hasTests && !isPython
+            ? ["npm", "test"]
+            : [];
 
         const containerEnv = {
-          HOME: "/tmp",
-          npm_config_cache: "/tmp/.npm",
+          ...BOX_COMMAND_ENV,
         };
+        const auditOutputs: string[] = [];
         const runAuditCmd = async (argv: string[], tag: string) => {
           const res = await auditbox.run({
             argv,
@@ -1931,10 +2467,17 @@ export class TaskDispatcher {
           });
           const exitCode = typeof res.exitCode === "number" ? res.exitCode : 1;
           const ref = `cmd:${res.logRef || `${tag}-${Date.now()}`}`;
+          const out = [res.stdoutTail, res.stderrTail]
+            .filter((x: unknown) => typeof x === "string" && x.length > 0)
+            .join("\n");
+          if (exitCode !== 0) {
+            auditOutputs.push(`$ ${argv.join(" ")}  (exit ${exitCode})\n${out}`);
+          }
           return {
             ok: exitCode === 0,
             exitCode,
             ref,
+            output: out,
             reason:
               exitCode === 0
                 ? undefined
@@ -1942,52 +2485,227 @@ export class TaskDispatcher {
           };
         };
 
-        const installCheck = hasPkgJson
-          ? await runAuditCmd(["npm", "install", "--ignore-scripts"], "install")
-          : { ok: true, exitCode: 0, ref: "cmd:no-package-json", reason: undefined };
-
-        const buildCheck =
-          installCheck.ok && hasBuild
-            ? await runAuditCmd(["npm", "run", "build"], "build")
-            : installCheck.ok
-            ? { ok: true, exitCode: 0, ref: "cmd:no-build-script", reason: undefined }
-            : {
+        const runAuditTestCmd = async (tag: string) => {
+          const res = await runAuditCmd(testCmd, tag);
+          if (isPython && isPytestCollectExitCode5(res.exitCode)) {
+            const hadBaselineOrExistingTests =
+              this.options.baselineTestsPassed === true ||
+              this.options.baselineTestsPassed === false ||
+              this.testsPassedSinceBaseline ||
+              this.options.baselineTestsStatus === "passed" ||
+              this.options.baselineTestsStatus === "failed" ||
+              baselineInv.testDefCount > 0 ||
+              candidateInv.testDefCount > 0 ||
+              (baselineInv.testFiles.length > 0 &&
+                candidateInv.testFiles.length < baselineInv.testFiles.length);
+            if (hadBaselineOrExistingTests) {
+              return {
                 ok: false,
-                exitCode: installCheck.exitCode,
-                ref: installCheck.ref,
-                reason: "Skipped build after install failure",
+                collectEmptyFailure: true,
+                exitCode: res.exitCode,
+                ref: res.ref,
+                output: res.output,
+                reason:
+                  "Repository tests collected 0 items (pytest exit 5) despite existing or baseline tests",
               };
+            }
+            return {
+              ok: true,
+              ref: res.ref,
+              output: res.output,
+              status: "no tests found",
+              reason: "no tests found",
+            };
+          }
+          return res;
+        };
 
-        const trimmedAccept = (acceptanceCommand ?? "").trim();
-        const parsedAccept =
-          trimmedAccept && /[;&|<>`]|\|\||&&|\$\(/.test(trimmedAccept)
-            ? ["sh", "-c", trimmedAccept]
-            : this.splitCommandArgv(acceptanceCommand);
-        const acceptCheck = !installCheck.ok
+        const installCheck: ReviewCheckResult = !hasManifest
           ? {
               ok: false,
-              exitCode: installCheck.exitCode,
+              ref: "cmd:no-manifest",
+              reason: "No recognised manifest found; install not run",
+            }
+          : installCmd.length > 0
+          ? await runAuditCmd(installCmd, "install")
+          : {
+              ok: false,
+              ref: "cmd:no-manifest",
+              reason: "No install command resolved; install not run",
+            };
+
+        const buildCheck: ReviewCheckResult = !hasManifest
+          ? {
+              ok: false,
+              ref: "cmd:no-manifest",
+              reason: "No recognised manifest found; build not run",
+            }
+          : installCheck.ok && hasBuild && buildCmd.length > 0
+          ? await runAuditCmd(buildCmd, "build")
+          : installCheck.ok
+          ? { ok: true, exitCode: 0, ref: "cmd:no-build-script", reason: undefined }
+          : {
+              ok: false,
+              ...(typeof installCheck.exitCode === "number"
+                ? { exitCode: installCheck.exitCode }
+                : {}),
+              ref: installCheck.ref,
+              reason: "Skipped build after install failure",
+            };
+
+        const trimmedAccept = (acceptanceCommand ?? "").trim();
+        const blockedAccept =
+          trimmedAccept.length > 0 ? isCommandBlocked(trimmedAccept) : { blocked: false };
+        const parsedAccept =
+          trimmedAccept && !blockedAccept.blocked && /[;&|<>`]|\|\||&&|\$\(/.test(trimmedAccept)
+            ? ["sh", "-c", trimmedAccept]
+            : !blockedAccept.blocked
+            ? this.splitCommandArgv(acceptanceCommand)
+            : [];
+        const acceptCheck: ReviewCheckResult = !installCheck.ok
+          ? {
+              ok: false,
+              ...(typeof installCheck.exitCode === "number"
+                ? { exitCode: installCheck.exitCode }
+                : {}),
               ref: installCheck.ref,
               reason: "Skipped acceptance after install failure",
             }
-          : parsedAccept.length > 0
-          ? await runAuditCmd(parsedAccept, "accept")
-          : hasTests
-          ? await runAuditCmd(["npm", "test"], "accept")
-          : { ok: true, exitCode: 0, ref: "cmd:acceptance-default", reason: undefined };
-
-        const testsCheck = !installCheck.ok
+          : blockedAccept.blocked
           ? {
               ok: false,
-              exitCode: installCheck.exitCode,
+              ref: "cmd:blocked-accept",
+              reason: `Acceptance command blocked by CommandPolicy: ${
+                blockedAccept.reason ?? trimmedAccept
+              }`,
+            }
+          : parsedAccept.length > 0
+          ? await runAuditCmd(parsedAccept, "accept")
+          : hasTests && testCmd.length > 0
+          ? await runAuditTestCmd("accept")
+          : { ok: true, exitCode: 0, ref: "cmd:acceptance-default", reason: undefined };
+
+        const rawTestsCheck: ReviewCheckResult = !hasManifest
+          ? {
+              ok: false,
+              ref: "cmd:no-manifest",
+              reason: "No recognised manifest found; tests not run",
+            }
+          : !installCheck.ok
+          ? {
+              ok: false,
+              ...(typeof installCheck.exitCode === "number"
+                ? { exitCode: installCheck.exitCode }
+                : {}),
               ref: installCheck.ref,
               reason: "Skipped tests after install failure",
             }
-          : hasTests
-          ? await runAuditCmd(["npm", "test"], "tests")
+          : hasTests && testCmd.length > 0
+          ? await runAuditTestCmd("tests")
           : { ok: true, exitCode: 0, ref: "cmd:no-test-script", reason: undefined };
 
-        return buildVerdictRecord(candidate.candidateSha, {
+        // Not worse than before: a repository whose own tests never passed (at
+        // the baseline, nor for any merged candidate since) cannot be asked to
+        // pass them in one intermediate task. Install failures, empty test
+        // collection regressions, and test weakening still reject.
+        // Record per-candidate test success here; only latch testsPassedSinceBaseline
+        // once this candidate is actually merged into integrationHead.
+        const ranTests = installCheck.ok && hasManifest && hasTests && testCmd.length > 0;
+        const rawTestsOutput =
+          typeof (rawTestsCheck as { output?: unknown }).output === "string"
+            ? ((rawTestsCheck as { output?: string }).output ?? "")
+            : "";
+        const observedCounts = ranTests
+          ? parseTestCountsFromOutput(rawTestsOutput)
+          : null;
+        if (observedCounts) {
+          this.candidateObservedTestCounts.set(candidate.candidateSha, observedCounts);
+        }
+        if (ranTests && rawTestsCheck.ok && rawTestsCheck.reason !== "no tests found") {
+          this.candidateRawTestsPassed.add(candidate.candidateSha);
+        }
+
+        const baselineCounts =
+          this.lastMergedTestCounts ??
+          (this.options.baselineTestOutput
+            ? parseTestCountsFromOutput(this.options.baselineTestOutput)
+            : null);
+
+        const testBaselineBefore: TestCountBaseline =
+          baselineCounts && observedCounts
+            ? {
+                total: baselineCounts.total ?? baselineInv.testDefCount,
+                passed: baselineCounts.passed ?? 0,
+                ...(typeof baselineCounts.failed === "number"
+                  ? { failed: baselineCounts.failed }
+                  : {}),
+                ...(typeof baselineCounts.skipped === "number"
+                  ? { skipped: baselineCounts.skipped }
+                  : {}),
+                testFiles: baselineInv.testFiles,
+              }
+            : {
+                total: baselineInv.testDefCount,
+                passed: 0,
+                testFiles: baselineInv.testFiles,
+              };
+
+        const testBaselineAfter: TestCountBaseline =
+          baselineCounts && observedCounts
+            ? {
+                total: observedCounts.total ?? candidateInv.testDefCount,
+                passed: observedCounts.passed ?? 0,
+                ...(typeof observedCounts.failed === "number"
+                  ? { failed: observedCounts.failed }
+                  : {}),
+                ...(typeof observedCounts.skipped === "number"
+                  ? { skipped: observedCounts.skipped }
+                  : {}),
+                testFiles: candidateInv.testFiles,
+              }
+            : {
+                total: candidateInv.testDefCount,
+                passed: 0,
+                testFiles: candidateInv.testFiles,
+              };
+
+        const isCollectEmptyFailure = Boolean(
+          (rawTestsCheck as { collectEmptyFailure?: boolean }).collectEmptyFailure
+        );
+        const allowNotWorse =
+          ranTests &&
+          !rawTestsCheck.ok &&
+          !isCollectEmptyFailure &&
+          !this.testsPassedSinceBaseline &&
+          (this.options.baselineTestsPassed === false ||
+            this.options.baselineTestsNotRunDueToInstallFailure === true);
+
+        const testsCheck: ReviewCheckResult = allowNotWorse
+          ? this.options.baselineTestsPassed === false
+            ? {
+                // Keep exitCode out of the check object so isCheckPassing accepts
+                // the intermediate "not worse" status while observedExitCode and
+                // status preserve the truthful failure details.
+                ok: true,
+                status: "baseline_failing_not_worse",
+                observedExitCode: rawTestsCheck.exitCode,
+                ref: rawTestsCheck.ref,
+                reason: `Repository tests still fail (exit ${
+                  typeof rawTestsCheck.exitCode === "number" ? rawTestsCheck.exitCode : "unknown"
+                }), as they did at the baseline; not worse. The final check still requires them to pass.`,
+              }
+            : {
+                ok: true,
+                status: "baseline_not_run_failing",
+                observedExitCode: rawTestsCheck.exitCode,
+                ref: rawTestsCheck.ref,
+                reason: `Repository tests failed (exit ${
+                  typeof rawTestsCheck.exitCode === "number" ? rawTestsCheck.exitCode : "unknown"
+                }); baseline tests did not run because baseline install failed. The final check still requires them to pass.`,
+              }
+          : rawTestsCheck;
+
+        const verdictRecord = buildVerdictRecord(candidate.candidateSha, {
           diff: candidate.diff,
           candidateSha256: candidate.candidateSha256,
           tree: candidate.tree,
@@ -1995,8 +2713,19 @@ export class TaskDispatcher {
           build: buildCheck,
           accept: acceptCheck,
           tests: testsCheck,
-          noTestWeakening: true,
+          testBaselineBefore,
+          testBaselineAfter,
         });
+        if (!verdictRecord.approved) {
+          const reasons = (verdictRecord.reasons ?? [])
+            .map((r: any) => (typeof r === "string" ? r : r?.text))
+            .filter((r: unknown): r is string => typeof r === "string" && r.length > 0);
+          const output = redactText(auditOutputs.join("\n\n").split("\n").slice(-80).join("\n"));
+          this.lastAuditFailure.set(task.id, { reasons, output });
+        } else {
+          this.lastAuditFailure.delete(task.id);
+        }
+        return verdictRecord;
       } finally {
         if (auditbox && typeof auditbox.destroy === "function") {
           try {
@@ -2173,7 +2902,15 @@ export class TaskDispatcher {
         ? { onApproval: this.options.onApproval }
         : {}),
       ...(askAutoDeny ? { onAskAutoDeny: askAutoDeny } : {}),
-    };
+      stallThreshold: this.stallThreshold,
+      suppressStallEventEmit: true,
+      ...(this.options.approvalManager
+        ? { approvalManager: this.options.approvalManager }
+        : {}),
+      ...(this.options.askManager
+        ? { askManager: this.options.askManager }
+        : {}),
+    } as SkeletonSupervisorOptions;
 
     if (this.host && typeof this.host.createSupervisor === "function") {
       return this.host.createSupervisor(supervisorOpts);
@@ -2283,6 +3020,190 @@ export class TaskDispatcher {
       "-m",
       `feat(${task.id}): ${task.title}`,
     ]);
+  }
+
+  private async collectBaselineTestInventory(
+    primaryLanguage: string
+  ): Promise<{ testFiles: string[]; testDefCount: number }> {
+    const pickTestFiles = (paths: readonly string[]): string[] =>
+      primaryLanguage === "python"
+        ? findPythonTestFiles(paths)
+        : findNodeTestFiles(paths);
+
+    const candidateRefs = [
+      `refs/heads/graveyard/${this.runId}`,
+      this.baseSha,
+      "HEAD",
+    ].filter((r): r is string => typeof r === "string" && r.trim().length > 0);
+
+    let resolvedRef: string | undefined;
+    let listedFiles: string[] = [];
+
+    if (fs.existsSync(this.gitDir)) {
+      for (const ref of candidateRefs) {
+        try {
+          const res = await this.gitService.execGit([
+            "-C",
+            this.gitDir,
+            "ls-tree",
+            "-r",
+            "--name-only",
+            ref,
+          ]);
+          if (res.exitCode === 0) {
+            resolvedRef = ref;
+            listedFiles = (res.stdout ?? "")
+              .split(/\r?\n/)
+              .map((line) => line.trim())
+              .filter(Boolean);
+            break;
+          }
+        } catch {
+          // try next ref
+        }
+      }
+    }
+
+    const combinedFiles = new Set<string>(pickTestFiles(listedFiles));
+    if (Array.isArray(this.options.baselineTestFiles)) {
+      for (const f of this.options.baselineTestFiles) {
+        if (typeof f === "string" && f.trim().length > 0) {
+          combinedFiles.add(f.trim().replace(/\\/g, "/"));
+        }
+      }
+    }
+
+    const testFiles = Array.from(combinedFiles).sort();
+    let testDefCount = 0;
+
+    for (const relPath of testFiles) {
+      let content: string | undefined;
+      if (resolvedRef) {
+        try {
+          const showRes = await this.gitService.execGit([
+            "-C",
+            this.gitDir,
+            "show",
+            `${resolvedRef}:${relPath}`,
+          ]);
+          if (showRes.exitCode === 0) {
+            content = showRes.stdout ?? "";
+          }
+        } catch {
+          // fallback to disk below
+        }
+      }
+      if (content === undefined && fs.existsSync(path.join(this.gitDir, relPath))) {
+        try {
+          content = fs.readFileSync(path.join(this.gitDir, relPath), "utf-8");
+        } catch {
+          content = undefined;
+        }
+      }
+      if (content) {
+        testDefCount += countTestDefinitionsInContent(relPath, content);
+      }
+    }
+
+    return { testFiles, testDefCount };
+  }
+
+  private collectCandidateTestInventory(
+    treeDir: string,
+    filePaths: readonly string[],
+    primaryLanguage: string
+  ): { testFiles: string[]; testDefCount: number } {
+    const testFiles = (
+      primaryLanguage === "python"
+        ? findPythonTestFiles(filePaths)
+        : findNodeTestFiles(filePaths)
+    ).sort();
+
+    let testDefCount = 0;
+    for (const relPath of testFiles) {
+      const fullPath = path.join(treeDir, relPath);
+      try {
+        const content = fs.readFileSync(fullPath, "utf-8");
+        testDefCount += countTestDefinitionsInContent(relPath, content);
+      } catch {
+        // ignore unreadable file
+      }
+    }
+
+    return { testFiles, testDefCount };
+  }
+
+  private collectAuditManifestInputs(treeDir: string): {
+    files: FileEntry[];
+    packageJson?: string;
+    pyprojectToml?: string;
+    setupPy?: string;
+    pipfile?: string;
+    requirementsTxt?: string;
+  } {
+    const files: FileEntry[] = [];
+    const walk = (dir: string, prefix: string): void => {
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        if (
+          entry.name === ".git" ||
+          entry.name === ".kiro" ||
+          entry.name === "node_modules" ||
+          entry.isSymbolicLink()
+        ) {
+          continue;
+        }
+        const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walk(full, rel);
+        } else if (entry.isFile()) {
+          const base = entry.name;
+          const shouldRead =
+            base === "package.json" ||
+            base === "pyproject.toml" ||
+            base === "setup.py" ||
+            base === "setup.cfg" ||
+            base === "tox.ini" ||
+            base === "Pipfile" ||
+            isPythonRequirementsFilename(base);
+          let content: string | undefined;
+          if (shouldRead) {
+            try {
+              content = fs.readFileSync(full, "utf-8");
+            } catch {
+              content = undefined;
+            }
+          }
+          files.push(content !== undefined ? { path: rel, content } : { path: rel });
+        }
+      }
+    };
+    walk(treeDir, "");
+
+    const readOpt = (name: string): string | undefined => {
+      const p = path.join(treeDir, name);
+      if (!fs.existsSync(p)) return undefined;
+      try {
+        return fs.readFileSync(p, "utf-8");
+      } catch {
+        return undefined;
+      }
+    };
+
+    return {
+      files,
+      packageJson: readOpt("package.json"),
+      pyprojectToml: readOpt("pyproject.toml"),
+      setupPy: readOpt("setup.py"),
+      pipfile: readOpt("Pipfile"),
+      requirementsTxt: readOpt("requirements.txt"),
+    };
   }
 
   private copyTreeExcluding(srcDir: string, destDir: string): void {

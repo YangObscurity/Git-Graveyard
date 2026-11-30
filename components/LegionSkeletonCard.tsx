@@ -43,6 +43,8 @@ export interface SkeletonData {
     args?: unknown;
   } | null;
   toolCallsCount: number;
+  /** True once a tool call was recorded; a missing count is not a fake zero. */
+  toolCallsRecorded?: boolean;
   logs: string[];
   elapsedSeconds: number;
   credits: number | null;
@@ -243,7 +245,7 @@ export function LegionSkeletonCard({
     stateIcon = isAuditing ? "[AUDIT]" : "[RUN]";
     stateTone = "emerald";
     cardAuraClass =
-      "border-[var(--necromancy-emerald-border)] border-t-[var(--necromancy-emerald)] shadow-[var(--shadow-slab),var(--glow-emerald)]";
+      "border-[var(--spectral-violet-border)] border-t-[var(--kiro-purple)] shadow-[var(--shadow-slab),0_0_24px_-8px_rgba(144,70,255,0.45)]";
   } else if (isAwaitingApproval || state === "queued") {
     stateIcon = isAwaitingApproval ? "[WAIT]" : "[QUEUE]";
     stateTone = "amber";
@@ -258,7 +260,7 @@ export function LegionSkeletonCard({
     stateIcon = "[DONE]";
     stateTone = "emerald";
     cardAuraClass =
-      "border-[var(--necromancy-emerald-border)] border-t-[var(--necromancy-emerald-bright)]";
+      "border-[var(--state-risen-border)] border-t-[var(--state-risen)]";
   } else if (isLaidToRest) {
     stateIcon = "[REST]";
     stateTone = "crimson";
@@ -361,6 +363,14 @@ export function LegionSkeletonCard({
 
   const roleLower = role.toLowerCase();
   const isBuilder = roleLower === "bonesetter" || roleLower === "soul-stitcher";
+  // The Planner never produces a candidate and is never reviewed by the Warden,
+  // so both fields are omitted for it rather than shown as "pending".
+  const isPlanner = roleLower === "planner";
+  const showWardenVerdict = !isPlanner && !isWarden;
+  const showCandidateSha = !isPlanner;
+  const creditsRecorded = skeleton.credits !== null && skeleton.credits !== undefined;
+  const toolCallsRecorded =
+    skeleton.toolCallsRecorded === true || skeleton.toolCallsCount > 0;
 
   const verdictLabel =
     skeleton.verdict ||
@@ -569,23 +579,27 @@ export function LegionSkeletonCard({
           </span>
         </div>
 
-        <div>
-          <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider block">
-            Tool Calls
-          </span>
-          <span className="font-mono text-[var(--fg-bone)] mt-1 block tabular-nums">
-            {skeleton.toolCallsCount || 0}
-          </span>
-        </div>
+        {toolCallsRecorded ? (
+          <div>
+            <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider block">
+              Tool Calls
+            </span>
+            <span className="font-mono text-[var(--fg-bone)] mt-1 block tabular-nums">
+              {skeleton.toolCallsCount}
+            </span>
+          </div>
+        ) : null}
 
-        <div>
-          <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider block">
-            Credits
-          </span>
-          <span className="font-mono text-[var(--fg-bone)] mt-1 block">
-            {creditsText}
-          </span>
-        </div>
+        {creditsRecorded ? (
+          <div>
+            <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider block">
+              Credits
+            </span>
+            <span className="font-mono text-[var(--fg-bone)] mt-1 block">
+              {creditsText}
+            </span>
+          </div>
+        ) : null}
 
         <div className="col-span-2">
           <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider block">
@@ -605,7 +619,7 @@ export function LegionSkeletonCard({
           Current Tool Call
         </span>
         {skeleton.currentToolCall ? (
-          <div className="crypt-well rounded-xl border-[var(--necromancy-emerald-border)] p-3 text-xs text-[var(--state-wait-fg)] flex items-center justify-between gap-2">
+          <div className="crypt-well rounded-xl border-[var(--spectral-violet-border)] p-3 text-xs text-[var(--state-wait-fg)] flex items-center justify-between gap-2">
             <span className="font-mono font-semibold truncate">
               Tool: {skeleton.currentToolCall.tool}
             </span>
@@ -675,54 +689,62 @@ export function LegionSkeletonCard({
               );
             })
           ) : (
-            <div className="text-[var(--fg-dust)]">No logs yet</div>
+            <div className="text-[var(--fg-dust)]">
+              {runDone ? "No log lines recorded" : "No logs yet"}
+            </div>
           )}
         </div>
       </div>
 
-      {/* Bottom Candidate SHA & Warden Verdict Strip */}
+      {/* Bottom Candidate SHA & Warden Verdict Strip. The Planner produces no
+          candidate and is not reviewed, so neither field is shown for it. */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-1">
-        <div className="flex items-center gap-2 flex-wrap">
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--bg-recessed)] border border-[var(--border-hairline)] text-[var(--fg-ash)]">
-            <span className="text-[var(--fg-dust)]">candidateSha256:</span>
-            <code
-              className={`font-mono ${
-                shortSha ? "text-[var(--state-risen-fg)]" : "text-[var(--fg-dust)]"
-              }`}
-            >
-              {shortSha ? shortSha : "pending"}
-            </code>
-          </span>
-        </div>
-        <div className="flex items-center gap-2">
-          <span className="text-[var(--fg-ash)] uppercase tracking-wider">Warden:</span>
-          <StatusPill
-            tone={verdictTone}
-            icon={
-              <StateGlyph
-                family={
-                  verdictTone === "emerald"
-                    ? "risen"
-                    : verdictTone === "crimson"
-                    ? "fail"
-                    : verdictTone === "amber"
-                    ? "wait"
-                    : "idle"
-                }
-                variant={
-                  verdictTone === "emerald"
-                    ? "seal"
-                    : verdictTone === "crimson"
-                    ? "seal-broken"
-                    : verdictTone === "amber"
-                    ? "hourglass"
-                    : "dash"
-                }
-              />
-            }
-            label={verdictLabel}
-          />
-        </div>
+        {showCandidateSha ? (
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--bg-recessed)] border border-[var(--border-hairline)] text-[var(--fg-ash)]">
+              <span className="text-[var(--fg-dust)]">candidateSha256:</span>
+              <code
+                className={`font-mono ${
+                  shortSha ? "text-[var(--state-risen-fg)]" : "text-[var(--fg-dust)]"
+                }`}
+                title={skeleton.candidateSha256 ?? undefined}
+              >
+                {shortSha ? shortSha : "pending"}
+              </code>
+            </span>
+          </div>
+        ) : null}
+        {showWardenVerdict ? (
+          <div className="flex items-center gap-2">
+            <span className="text-[var(--fg-ash)] uppercase tracking-wider">Warden:</span>
+            <StatusPill
+              tone={verdictTone}
+              icon={
+                <StateGlyph
+                  family={
+                    verdictTone === "emerald"
+                      ? "risen"
+                      : verdictTone === "crimson"
+                      ? "fail"
+                      : verdictTone === "amber"
+                      ? "wait"
+                      : "idle"
+                  }
+                  variant={
+                    verdictTone === "emerald"
+                      ? "seal"
+                      : verdictTone === "crimson"
+                      ? "seal-broken"
+                      : verdictTone === "amber"
+                      ? "hourglass"
+                      : "dash"
+                  }
+                />
+              }
+              label={verdictLabel}
+            />
+          </div>
+        ) : null}
       </div>
 
       {/* Focus Reason for Disabled Buttons */}

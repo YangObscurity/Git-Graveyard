@@ -38,7 +38,7 @@ function getGaugeBarClass(value: number, ceiling: number): string {
   const ratio = ceiling > 0 ? value / ceiling : 0;
   if (ratio > 0.9) return "bg-rose-400";
   if (ratio >= 0.75) return "bg-amber-400";
-  return "bg-emerald-400";
+  return "bg-[var(--state-risen)]";
 }
 
 export function PactBudgetSettings({
@@ -237,7 +237,7 @@ export function PactBudgetSettings({
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {/* Max Minutes Field */}
-        <div className="crypt-well p-3.5 space-y-2 focus-within:border-emerald-400/50 transition-colors">
+        <div className="crypt-well p-3.5 space-y-2 focus-within:border-[var(--kiro-purple)] transition-colors">
           <div className="flex justify-between items-center text-parchment">
             <label htmlFor="budget-minutes" className="font-medium">
               Max Run Duration (minutes)
@@ -246,7 +246,7 @@ export function PactBudgetSettings({
               Ceiling: {effectiveCeiling.maxMinutes} min
             </span>
           </div>
-          <div className="flex items-center gap-2 bg-crypt border border-white/10 rounded px-3 py-1.5 focus-within:border-emerald-400/60">
+          <div className="flex items-center gap-2 bg-crypt border border-white/10 rounded px-3 py-1.5 focus-within:border-[var(--kiro-purple)]">
             <input
               id="budget-minutes"
               data-testid="budget-input-minutes"
@@ -277,7 +277,7 @@ export function PactBudgetSettings({
         </div>
 
         {/* Max Parallel Field */}
-        <div className="crypt-well p-3.5 space-y-2 focus-within:border-emerald-400/50 transition-colors">
+        <div className="crypt-well p-3.5 space-y-2 focus-within:border-[var(--kiro-purple)] transition-colors">
           <div className="flex justify-between items-center text-parchment">
             <label htmlFor="budget-parallel" className="font-medium">
               Max Parallel Skeletons
@@ -286,7 +286,7 @@ export function PactBudgetSettings({
               Ceiling: {effectiveCeiling.maxParallel}
             </span>
           </div>
-          <div className="flex items-center gap-2 bg-crypt border border-white/10 rounded px-3 py-1.5 focus-within:border-emerald-400/60">
+          <div className="flex items-center gap-2 bg-crypt border border-white/10 rounded px-3 py-1.5 focus-within:border-[var(--kiro-purple)]">
             <input
               id="budget-parallel"
               data-testid="budget-input-parallel"
@@ -317,7 +317,7 @@ export function PactBudgetSettings({
         </div>
 
         {/* Max Tool Calls Field */}
-        <div className="crypt-well p-3.5 space-y-2 focus-within:border-emerald-400/50 transition-colors">
+        <div className="crypt-well p-3.5 space-y-2 focus-within:border-[var(--kiro-purple)] transition-colors">
           <div className="flex justify-between items-center text-parchment">
             <label htmlFor="budget-tool-calls" className="font-medium">
               Max Tool Calls Cap
@@ -326,7 +326,7 @@ export function PactBudgetSettings({
               Ceiling: {effectiveCeiling.maxToolCalls}
             </span>
           </div>
-          <div className="flex items-center gap-2 bg-crypt border border-white/10 rounded px-3 py-1.5 focus-within:border-emerald-400/60">
+          <div className="flex items-center gap-2 bg-crypt border border-white/10 rounded px-3 py-1.5 focus-within:border-[var(--kiro-purple)]">
             <input
               id="budget-tool-calls"
               data-testid="budget-input-tool-calls"
@@ -368,7 +368,7 @@ export function PactBudgetSettings({
                   Ceiling: {effectiveCeiling.maxCredits}
                 </span>
               </div>
-              <div className="flex items-center gap-2 bg-crypt border border-white/10 rounded px-3 py-1.5 focus-within:border-emerald-400/60">
+              <div className="flex items-center gap-2 bg-crypt border border-white/10 rounded px-3 py-1.5 focus-within:border-[var(--kiro-purple)]">
                 <input
                   id="budget-credits"
                   data-testid="budget-input-credits"

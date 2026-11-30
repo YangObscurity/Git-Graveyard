@@ -168,6 +168,20 @@ export interface RunNetworkPolicy {
   readonly immutable: true;
 }
 
+/**
+ * The per-run egress proxy is a small Node script, so its container needs a
+ * Node image no matter which image the task boxes use (a Python box image has
+ * no `node`, and the proxy would exit at once). GG_PROXY_IMAGE overrides it.
+ */
+export const DEFAULT_PROXY_IMAGE = "node:22-bookworm";
+
+export function resolveProxyImage(
+  env: Readonly<Record<string, string | undefined>> = process.env
+): string {
+  const override = env.GG_PROXY_IMAGE?.trim();
+  return override && override.length > 0 ? override : DEFAULT_PROXY_IMAGE;
+}
+
 export interface BuildRunNetworkPolicyOptions {
   proxyHost?: string;
   proxyPort?: number;

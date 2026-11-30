@@ -11,7 +11,12 @@ import {
   type DebugViewportMode,
   type ShowcaseSectionId,
 } from "@/lib/debug/ui-fixtures";
-import { CryptOrnament } from "@/components/ui/CryptOrnament";
+import {
+  Mascot,
+  MASCOT_ROLES,
+  type MascotState,
+} from "@/components/ui/Mascot";
+import { SealBadge } from "@/components/ui/SealBadge";
 import { StatusPill } from "@/components/ui/StatusPill";
 import { HealthBadge } from "@/components/HealthBadge";
 import { SignalChip, type SignalChipData } from "@/components/SignalChip";
@@ -30,6 +35,7 @@ import { ReliquaryView } from "@/components/ReliquaryView";
 import { ReliquaryBeforeAfterTable } from "@/components/ReliquaryBeforeAfterTable";
 import { ReliquaryArtifactDownloads } from "@/components/ReliquaryArtifactDownloads";
 import { LiveStateInspector } from "@/components/debug/LiveStateInspector";
+import { ReplayStage } from "@/components/replay/ReplayStage";
 
 export type UiDebugGalleryMode = "fixtures" | "live";
 
@@ -43,8 +49,8 @@ export interface UiDebugGalleryProps {
 
 const VIEWPORT_CONTAINER_CLASS: Record<DebugViewportMode, string> = {
   full: "w-full max-w-none",
-  tablet: "w-full max-w-[768px] mx-auto border border-emerald-500/25 rounded-lg p-3 bg-abyss/60",
-  mobile: "w-full max-w-[375px] mx-auto border border-amber-500/30 rounded-lg p-2.5 bg-abyss/60",
+  tablet: "w-full max-w-[768px] mx-auto border border-[var(--kiro-purple)]/40 rounded-xl p-3 bg-abyss/60",
+  mobile: "w-full max-w-[375px] mx-auto border border-amber-500/30 rounded-xl p-2.5 bg-abyss/60",
 };
 
 const VIEWPORT_LABEL: Record<DebugViewportMode, string> = {
@@ -65,7 +71,7 @@ function mapElementSlugToSection(slug?: string): ShowcaseSectionId | "all" {
   if (!slug) return "all";
   const s = slug.toLowerCase();
   if (s === "all") return "all";
-  if (s.includes("token") || s.includes("ornament")) return "tokens";
+  if (s.includes("token") || s.includes("mascot") || s.includes("seal")) return "tokens";
   if (s.includes("health") || s.includes("status") || s.includes("signal") || s.includes("command") || s === "badges") {
     return "badges";
   }
@@ -73,6 +79,9 @@ function mapElementSlugToSection(slug?: string): ShowcaseSectionId | "all" {
   if (s.includes("pact")) return "pact";
   if (s.includes("legion")) return "legion";
   if (s.includes("reliquary") || s.includes("relic") || s.includes("artifact")) return "reliquary";
+  if (s.includes("replay") || s.includes("crypt") || s.includes("channel") || s.includes("roster")) {
+    return "replay-stage";
+  }
   return "all";
 }
 
@@ -100,6 +109,8 @@ export function UiDebugGallery({
   const [reducedMotion, setReducedMotion] = useState<boolean>(false);
   const [pactCycleMode, setPactCycleMode] = useState<boolean>(false);
   const [activeReceipt, setActiveReceipt] = useState<SignalChipData | null>(null);
+  const [replayFixtureKind, setReplayFixtureKind] = useState<"t40" | "multi">("multi");
+  const [replayIntroTrigger, setReplayIntroTrigger] = useState<number>(0);
   const [actionLog, setActionLog] = useState<string[]>([
     "[lab] Initialized zero-network UI showcase fixtures",
   ]);
@@ -174,26 +185,26 @@ export function UiDebugGallery({
       data-ui-element="ui-debug-gallery"
       data-ui-state={preset}
       data-ui-variant={viewport}
-      className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6 font-mono text-bone"
+      className="w-full max-w-[1840px] mx-auto px-4 sm:px-6 py-6 space-y-6 font-mono text-bone"
     >
       {/* Header Banner */}
       <header className="crypt-panel-engraved p-5 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-start gap-3">
-            <div className="p-2 rounded border border-[var(--necromancy-emerald-border)] bg-emerald-950/40 text-emerald-400">
-              <CryptOrnament kind="arch-sigil" className="w-6 h-6" />
+            <div className="p-1.5 rounded-2xl border border-[var(--spectral-violet-border)] bg-[var(--kiro-purple-soft)]">
+              <Mascot role="necromancer" size={36} />
             </div>
             <div>
-              <div className="text-[10px] uppercase tracking-[0.2em] text-emerald-400 font-semibold">
+              <div className="text-xs uppercase tracking-[0.2em] text-ash font-semibold">
                 SYNTHETIC ZERO-NETWORK SHOWCASE LAB
               </div>
               <h1 className="font-serif-ritual text-2xl md:text-3xl font-bold text-bone">
-                Cryptic Gothic Terminal · UI &amp; State Matrix
+                UI Lab · tokens and component states
               </h1>
               <p className="text-xs text-ash mt-1">
-                Inspect design tokens, ornaments, and component states offline with deterministic fixtures.
+                Kiroween purple brand surfaces, semantic state tokens, rounded skeleton mascots, and SealBadge inspected offline with deterministic fixtures.
                 {focusedElementSlug ? (
-                  <span className="ml-2 text-emerald-300">
+                  <span className="ml-2 text-bone">
                     Deep-link target: <code>{focusedElementSlug}</code>
                   </span>
                 ) : null}
@@ -276,7 +287,7 @@ export function UiDebugGallery({
         <div className="pt-4 border-t border-white/10 grid grid-cols-1 xl:grid-cols-3 gap-4">
           {/* 1. Global State Matrix Switcher */}
           <div className="space-y-1.5">
-            <div className="text-[10px] uppercase tracking-wider text-dust">
+            <div className="text-xs uppercase tracking-wider text-dust">
               Global State Matrix
             </div>
             <div className="flex flex-wrap gap-1.5" role="group" aria-label="State matrix presets">
@@ -290,7 +301,7 @@ export function UiDebugGallery({
                     onClick={() => handleSelectPreset(mode)}
                     className={`px-2.5 py-1 rounded text-xs border transition-colors cursor-pointer ${
                       isActive
-                        ? "bg-emerald-950/60 border-[var(--necromancy-emerald-border)] text-emerald-300 font-semibold"
+                        ? "bg-[var(--kiro-purple-soft)] border-[var(--kiro-purple)] text-bone font-semibold"
                         : "bg-neutral-900/80 border-white/10 text-ash hover:text-bone hover:border-white/25"
                     }`}
                   >
@@ -303,7 +314,7 @@ export function UiDebugGallery({
 
           {/* 2. Viewport Width Previewer */}
           <div className="space-y-1.5">
-            <div className="text-[10px] uppercase tracking-wider text-dust">
+            <div className="text-xs uppercase tracking-wider text-dust">
               Viewport Width Previewer
             </div>
             <div className="flex flex-wrap gap-1.5" role="group" aria-label="Viewport width preview">
@@ -333,7 +344,7 @@ export function UiDebugGallery({
 
           {/* 3. Section Filter */}
           <div className="space-y-1.5">
-            <div className="text-[10px] uppercase tracking-wider text-dust">
+            <div className="text-xs uppercase tracking-wider text-dust">
               Showcase Section
             </div>
             <div className="flex flex-wrap gap-1.5">
@@ -343,13 +354,13 @@ export function UiDebugGallery({
                   setActiveSection("all");
                   setFocusedElementSlug("");
                 }}
-                className={`px-2 py-1 rounded text-[11px] border cursor-pointer ${
+                className={`px-2 py-1 rounded text-xs border cursor-pointer ${
                   activeSection === "all"
-                    ? "bg-emerald-950/60 border-[var(--necromancy-emerald-border)] text-emerald-300 font-semibold"
+                    ? "bg-[var(--kiro-purple-soft)] border-[var(--kiro-purple)] text-bone font-semibold"
                     : "bg-neutral-900/80 border-white/10 text-ash hover:text-bone"
                 }`}
               >
-                All (6)
+                All ({SHOWCASE_SECTIONS.length})
               </button>
               {SHOWCASE_SECTIONS.map((sec) => (
                 <button
@@ -359,9 +370,9 @@ export function UiDebugGallery({
                     setActiveSection(sec.id);
                     setFocusedElementSlug(sec.id);
                   }}
-                  className={`px-2 py-1 rounded text-[11px] border cursor-pointer ${
+                  className={`px-2 py-1 rounded text-xs border cursor-pointer ${
                     activeSection === sec.id
-                      ? "bg-emerald-950/60 border-[var(--necromancy-emerald-border)] text-emerald-300 font-semibold"
+                      ? "bg-[var(--kiro-purple-soft)] border-[var(--kiro-purple)] text-bone font-semibold"
                       : "bg-neutral-900/80 border-white/10 text-ash hover:text-bone"
                   }`}
                 >
@@ -387,14 +398,14 @@ export function UiDebugGallery({
           <button
             type="button"
             onClick={() => setActionLog([])}
-            className="text-[11px] text-dust hover:text-bone cursor-pointer"
+            className="text-xs text-dust hover:text-bone cursor-pointer"
           >
             Clear Log
           </button>
         </div>
         <div
           data-testid="ui-debug-action-log"
-          className="crypt-well p-2.5 max-h-28 overflow-y-auto text-[11px] text-parchment space-y-1"
+          className="crypt-well p-2.5 max-h-28 overflow-y-auto text-xs text-parchment space-y-1"
         >
           {actionLog.length === 0 ? (
             <div className="text-dust italic">No interactions recorded yet.</div>
@@ -411,7 +422,7 @@ export function UiDebugGallery({
       {/* Responsive Preview Frame */}
       <div className={VIEWPORT_CONTAINER_CLASS[viewport]}>
         <div className="space-y-8">
-          {/* SECTION 1: Tokens & Ornaments */}
+          {/* SECTION 1: Tokens, Mascots & Seals */}
           {showSection("tokens") && (
             <section
               data-testid="ui-debug-section-tokens"
@@ -419,10 +430,10 @@ export function UiDebugGallery({
             >
               <div className="border-b border-white/10 pb-3">
                 <h2 className="text-sm font-bold text-bone uppercase tracking-wider">
-                  1. Tokens, Surfaces &amp; Ornaments
+                  1. Tokens, Surfaces, Mascots &amp; Seals
                 </h2>
                 <p className="text-xs text-ash mt-0.5">
-                  Obsidian basalt swatches, inline SVG gothic sigils, and ritual button classes.
+                  Kiroween purple brand surfaces, semantic state colours, rounded skeleton mascots across four states, SealBadge, and button styles.
                 </p>
               </div>
 
@@ -433,36 +444,64 @@ export function UiDebugGallery({
                       className="h-7 rounded border border-white/15"
                       style={{ backgroundColor: swatch.hex }}
                     />
-                    <div className="text-[11px] font-semibold text-bone truncate">
+                    <div className="text-xs font-semibold text-bone truncate">
                       {swatch.name}
                     </div>
-                    <div className="text-[10px] text-dust flex justify-between">
+                    <div className="text-xs text-dust flex justify-between gap-2">
                       <span>{swatch.hex}</span>
-                      <span>{swatch.role}</span>
+                      <span className="truncate">{swatch.role}</span>
                     </div>
                   </div>
                 ))}
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-                {(
-                  [
-                    "arch-sigil",
-                    "tomb-arch",
-                    "wax-seal",
-                    "skeleton-skull",
-                    "divider",
-                    "corner-ticks",
-                  ] as const
-                ).map((kind) => (
-                  <div
-                    key={kind}
-                    className="crypt-well relative p-4 flex flex-col items-center justify-center gap-2 min-h-24 text-emerald-400"
-                  >
-                    <CryptOrnament kind={kind} />
-                    <span className="text-[10px] text-ash uppercase">{kind}</span>
-                  </div>
-                ))}
+              <div className="space-y-2.5">
+                <div className="text-xs uppercase tracking-wider text-dust">
+                  Mascot States &amp; SealBadge
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                  {(["idle", "working", "done", "failed"] as const satisfies readonly MascotState[]).map(
+                    (state) => (
+                      <div
+                        key={state}
+                        className="crypt-well p-4 flex flex-col items-center justify-center gap-2 min-h-24"
+                      >
+                        <Mascot role="necromancer" size={44} state={state} />
+                        <span className="text-xs text-ash uppercase">{state}</span>
+                      </div>
+                    )
+                  )}
+                  {(["check", "shield"] as const).map((variant) => (
+                    <div
+                      key={variant}
+                      className="crypt-well p-4 flex flex-col items-center justify-center gap-2 min-h-24"
+                    >
+                      <SealBadge variant={variant} size={40} />
+                      <span className="text-xs text-ash uppercase">
+                        SealBadge ({variant})
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                <div className="text-xs uppercase tracking-wider text-dust">
+                  Skeleton Mascot Roles
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
+                  {MASCOT_ROLES.map((role) => (
+                    <div
+                      key={role}
+                      className="crypt-well p-3 flex flex-col items-center justify-center gap-2"
+                    >
+                      <Mascot role={role} size={40} state="idle" />
+                      <span className="text-xs text-ash uppercase truncate max-w-full">
+                        {role}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -471,21 +510,21 @@ export function UiDebugGallery({
                   onClick={() => pushLog("Clicked .crypt-btn-primary")}
                   className="crypt-btn-primary px-3.5 py-1.5 rounded text-xs"
                 >
-                  Primary Ritual CTA
+                  Primary action
                 </button>
                 <button
                   type="button"
                   onClick={() => pushLog("Clicked .crypt-btn-ghost")}
                   className="crypt-btn-ghost px-3.5 py-1.5 rounded text-xs"
                 >
-                  Ghost Action
+                  Secondary action
                 </button>
                 <button
                   type="button"
                   onClick={() => pushLog("Clicked .crypt-btn-danger")}
                   className="crypt-btn-danger px-3.5 py-1.5 rounded text-xs"
                 >
-                  Crimson Seal
+                  Danger action
                 </button>
                 <span className="crypt-kbd">Space</span>
                 <span className="crypt-kbd">←/→</span>
@@ -509,7 +548,7 @@ export function UiDebugGallery({
               </div>
 
               <div className="space-y-3">
-                <div className="text-[11px] uppercase tracking-wider text-dust">
+                <div className="text-xs uppercase tracking-wider text-dust">
                   HealthBadge Verdicts
                 </div>
                 <div className="flex flex-wrap gap-2.5">
@@ -520,7 +559,7 @@ export function UiDebugGallery({
               </div>
 
               <div className="space-y-3">
-                <div className="text-[11px] uppercase tracking-wider text-dust">
+                <div className="text-xs uppercase tracking-wider text-dust">
                   StatusPill Semantic Tones
                 </div>
                 <div className="flex flex-wrap gap-2.5">
@@ -531,7 +570,7 @@ export function UiDebugGallery({
               </div>
 
               <div className="space-y-3">
-                <div className="text-[11px] uppercase tracking-wider text-dust">
+                <div className="text-xs uppercase tracking-wider text-dust">
                   Grimoire SignalChips (click target to inspect ReceiptViewer)
                 </div>
                 <div className="flex flex-wrap gap-2.5">
@@ -550,7 +589,7 @@ export function UiDebugGallery({
               </div>
 
               <div className="space-y-2.5">
-                <div className="text-[11px] uppercase tracking-wider text-dust">
+                <div className="text-xs uppercase tracking-wider text-dust">
                   CommandRow Terminal Strips
                 </div>
                 {fixtures.commandRows.map((row, i) => (
@@ -737,18 +776,97 @@ export function UiDebugGallery({
               />
 
               <div className="space-y-2">
-                <div className="text-[11px] uppercase tracking-wider text-dust">
+                <div className="text-xs uppercase tracking-wider text-dust">
                   Standalone ReliquaryBeforeAfterTable Matrix
                 </div>
                 <ReliquaryBeforeAfterTable {...fixtures.beforeAfterTable} />
               </div>
 
               <div className="space-y-2">
-                <div className="text-[11px] uppercase tracking-wider text-dust">
+                <div className="text-xs uppercase tracking-wider text-dust">
                   Standalone ReliquaryArtifactDownloads
                 </div>
                 <ReliquaryArtifactDownloads {...fixtures.artifactDownloads} />
               </div>
+            </section>
+          )}
+
+          {/* SECTION 7: Replay stage */}
+          {showSection("replay-stage") && (
+            <section
+              data-testid="ui-debug-section-replay-stage"
+              className="crypt-panel p-5 space-y-5 w-full"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
+                <div>
+                  <h2 className="text-sm font-bold text-bone uppercase tracking-wider">
+                    7. Replay stage
+                  </h2>
+                  <p className="text-xs text-ash mt-0.5">
+                    Crypt map, channel graph, timeline, event panel, and roster rendered at full width.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="ui-debug-replay-fixture-t40"
+                    aria-pressed={replayFixtureKind === "t40"}
+                    onClick={() => {
+                      setReplayFixtureKind("t40");
+                      setReplayIntroTrigger(0);
+                      pushLog("Replay stage fixture -> T40-like single-task run");
+                    }}
+                    className={
+                      replayFixtureKind === "t40"
+                        ? "crypt-btn-primary crypt-btn-sm"
+                        : "crypt-btn-ghost crypt-btn-sm"
+                    }
+                  >
+                    T40-like single-task run
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="ui-debug-replay-fixture-multi"
+                    aria-pressed={replayFixtureKind === "multi"}
+                    onClick={() => {
+                      setReplayFixtureKind("multi");
+                      setReplayIntroTrigger(0);
+                      pushLog("Replay stage fixture -> Synthetic 3-task run");
+                    }}
+                    className={
+                      replayFixtureKind === "multi"
+                        ? "crypt-btn-primary crypt-btn-sm"
+                        : "crypt-btn-ghost crypt-btn-sm"
+                    }
+                  >
+                    Synthetic 3-task run
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="ui-debug-replay-start-intro"
+                    onClick={() => {
+                      setReplayIntroTrigger((n) => n + 1);
+                      pushLog("Started Replay stage 10s intro at 2x");
+                    }}
+                    className="crypt-btn-ghost crypt-btn-sm"
+                  >
+                    Start 10s intro (2x)
+                  </button>
+                </div>
+              </div>
+
+              <ReplayStage
+                key={`replay-stage-${replayFixtureKind}`}
+                events={
+                  replayFixtureKind === "t40"
+                    ? fixtures.replayStageT40Like
+                    : fixtures.replayStageMultiTask
+                }
+                autoplayIntro={false}
+                introTrigger={replayIntroTrigger}
+                reducedMotion={reducedMotion ? true : undefined}
+              />
             </section>
           )}
         </div>

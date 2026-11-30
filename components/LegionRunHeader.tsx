@@ -77,7 +77,7 @@ function getBurnBarColor(ratio: number): string {
   if (ratio >= 0.75) {
     return "bg-[var(--arcane-amber)] shadow-[var(--glow-amber)]";
   }
-  return "bg-[var(--necromancy-emerald)] shadow-[var(--glow-emerald)]";
+  return "bg-[var(--state-risen)]";
 }
 
 function getPhaseTone(
@@ -173,9 +173,8 @@ function LegionRunHeaderView({
     nowSentence = `Now: ${skelPrefix}running ${latestToolCall.tool}`;
   }
 
-  // Explain "not reported" once, below the meters, when any value is missing.
+  // Explain the quiet usage line once, below the meters, when any value is missing.
   const creditsNotReported = creditsUsed === null || creditsUsed === undefined;
-  const hasUnreportedValue = !toolCallsCap || !wallClockCapMinutes || creditsNotReported;
 
   // Credits display: "credits or not reported" (Requirement 37.10)
   const creditsText =
@@ -199,10 +198,43 @@ function LegionRunHeaderView({
     "creditsPerRun",
     "credits",
   ]);
+
+  // The quiet usage line shows whenever any dimension has no recorded value, so
+  // the meters never render as a grid of "Not reported" (item 4).
   const overallBudgetPercent =
     typeof budgetPercent === "number" && Number.isFinite(budgetPercent)
       ? Math.max(0, Math.min(100, budgetPercent))
       : null;
+
+  const hasToolCallsUsage =
+    typeof toolCallsUsed === "number" && toolCallsUsed > 0;
+  const showToolCallsMeter =
+    Boolean(toolCallsCap) || toolCallsPercent !== null || hasToolCallsUsage;
+
+  const hasWallClockUsage =
+    typeof wallClockMinutes === "number" && wallClockMinutes > 0;
+  const showWallClockMeter =
+    Boolean(wallClockCapMinutes) ||
+    wallClockPercent !== null ||
+    hasWallClockUsage;
+
+  const hasCreditsUsage = creditsUsed !== null && creditsUsed !== undefined;
+  const showCreditsMeter = hasCreditsUsage || creditsPercent !== null;
+
+  const hasAnyTrackedMeter =
+    overallBudgetPercent !== null ||
+    showToolCallsMeter ||
+    showWallClockMeter ||
+    showCreditsMeter;
+
+  const hasUnreportedValue =
+    overallBudgetPercent === null ||
+    toolCallsPercent === null ||
+    wallClockPercent === null ||
+    creditsPercent === null ||
+    !toolCallsCap ||
+    !wallClockCapMinutes ||
+    creditsNotReported;
 
   const hasTaskProgress = typeof tasksTotal === "number" && tasksTotal > 0;
   const totalSegments = hasTaskProgress ? Math.min(tasksTotal!, 12) : PHASES.length;
@@ -325,7 +357,9 @@ function LegionRunHeaderView({
                     key={idx}
                     className={`h-2 w-2.5 rounded-sm border ${
                       filled
-                        ? "bg-[var(--necromancy-emerald)] border-[var(--necromancy-emerald-border)]"
+                        ? phaseLower === "done"
+                          ? "bg-[var(--state-risen)] border-[var(--state-risen-border)]"
+                          : "bg-[var(--kiro-purple)] border-[var(--spectral-violet-border)]"
                         : "bg-[var(--bg-recessed)] border-[var(--border-hairline)]"
                     }`}
                   />
@@ -353,7 +387,7 @@ function LegionRunHeaderView({
               "border-[var(--border-hairline)] bg-[var(--bg-recessed)] text-[var(--fg-dust)]";
             if (isActive) {
               stageClass =
-                "border-[var(--necromancy-emerald-border)] bg-[var(--necromancy-emerald-dim)] text-[var(--state-risen-fg)] font-bold";
+                "border-[var(--kiro-purple)] bg-[var(--kiro-purple-soft)] text-[var(--fg-bone)] font-bold";
             } else if (isPast) {
               stageClass =
                 "border-[var(--border-engraved)] bg-[var(--bg-slab)] text-[var(--fg-parchment)]";
@@ -422,7 +456,9 @@ function LegionRunHeaderView({
         </div>
       </div>
 
-      {/* Clocks & Budget Burn Meters */}
+      {/* Clocks & Budget Burn Meters — a meter renders only when the run
+          recorded a value for it; otherwise it is omitted (never an empty box)
+          and the one quiet usage line below explains what was not tracked. */}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3 text-xs">
         <div className="crypt-well rounded-xl p-3">
           <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider block">
@@ -433,21 +469,19 @@ function LegionRunHeaderView({
           </span>
         </div>
 
-        <div
-          className="crypt-well rounded-xl p-3 space-y-2"
-          data-testid="legion-budget-meter"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider">
-              Budget Meter
-            </span>
-            <span className="font-mono text-[var(--fg-bone)] tabular-nums font-medium">
-              {overallBudgetPercent !== null
-                ? `${Math.round(overallBudgetPercent)}%`
-                : "Not reported"}
-            </span>
-          </div>
-          {overallBudgetPercent !== null ? (
+        {overallBudgetPercent !== null ? (
+          <div
+            className="crypt-well rounded-xl p-3 space-y-2"
+            data-testid="legion-budget-meter"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider">
+                Budget Meter
+              </span>
+              <span className="font-mono text-[var(--fg-bone)] tabular-nums font-medium">
+                {Math.round(overallBudgetPercent)}%
+              </span>
+            </div>
             <div className="h-1.5 w-full rounded-full bg-[var(--bg-abyss)] overflow-hidden border border-[var(--border-hairline)]">
               <div
                 className={`h-full rounded-full transition-all duration-300 ${getBurnBarColor(
@@ -456,90 +490,91 @@ function LegionRunHeaderView({
                 style={{ width: `${Math.round(overallBudgetPercent)}%` }}
               />
             </div>
-          ) : (
-            <div className="h-1.5 w-full rounded-full bg-[var(--bg-abyss)] border border-[var(--border-hairline)]" />
-          )}
-        </div>
-
-        <div className="crypt-well rounded-xl p-3 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider">
-              Tool Calls Meter
-            </span>
-            <span className="font-mono text-[var(--fg-bone)] tabular-nums font-medium">
-              {toolCallsUsed}
-              {toolCallsCap ? ` / ${toolCallsCap}` : " (cap not reported)"}
-            </span>
           </div>
-          {toolCallsPercent !== null ? (
-            <div className="h-1.5 w-full rounded-full bg-[var(--bg-abyss)] overflow-hidden border border-[var(--border-hairline)]">
-              <div
-                className={`h-full rounded-full transition-all duration-300 ${getBurnBarColor(
-                  toolCallsPercent / 100
-                )}`}
-                style={{ width: `${Math.round(toolCallsPercent)}%` }}
-              />
-            </div>
-          ) : (
-            <div className="flex items-center justify-between gap-2">
-              <div className="h-1.5 flex-1 rounded-full bg-[var(--bg-abyss)] border border-[var(--border-hairline)]" />
-              <span className="text-xs text-[var(--fg-dust)] shrink-0">Not reported</span>
-            </div>
-          )}
-        </div>
+        ) : null}
 
-        <div className="crypt-well rounded-xl p-3 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider">
-              Wall Clock Meter
-            </span>
-            <span className="font-mono text-[var(--fg-bone)] tabular-nums font-medium">
-              {wallClockMinutes}m
-              {wallClockCapMinutes ? ` / ${wallClockCapMinutes}m` : " (cap not reported)"}
-            </span>
-          </div>
-          {wallClockPercent !== null ? (
-            <div className="h-1.5 w-full rounded-full bg-[var(--bg-abyss)] overflow-hidden border border-[var(--border-hairline)]">
-              <div
-                className={`h-full rounded-full transition-all duration-300 ${getBurnBarColor(
-                  wallClockPercent / 100
-                )}`}
-                style={{ width: `${Math.round(wallClockPercent)}%` }}
-              />
-            </div>
-          ) : (
+        {showToolCallsMeter ? (
+          <div className="crypt-well rounded-xl p-3 space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <div className="h-1.5 flex-1 rounded-full bg-[var(--bg-abyss)] border border-[var(--border-hairline)]" />
-              <span className="text-xs text-[var(--fg-dust)] shrink-0">Not reported</span>
+              <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider">
+                Tool Calls Meter
+              </span>
+              {toolCallsCap ? (
+                <span className="font-mono text-[var(--fg-bone)] tabular-nums font-medium">
+                  {toolCallsUsed} / {toolCallsCap}
+                </span>
+              ) : hasToolCallsUsage ? (
+                <span className="font-mono text-[var(--fg-bone)] tabular-nums font-medium">
+                  {toolCallsUsed}
+                </span>
+              ) : null}
             </div>
-          )}
-        </div>
+            {toolCallsPercent !== null ? (
+              <div className="h-1.5 w-full rounded-full bg-[var(--bg-abyss)] overflow-hidden border border-[var(--border-hairline)]">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${getBurnBarColor(
+                    toolCallsPercent / 100
+                  )}`}
+                  style={{ width: `${Math.round(toolCallsPercent)}%` }}
+                />
+              </div>
+            ) : null}
+          </div>
+        ) : null}
 
-        <div className="crypt-well rounded-xl p-3 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider">
-              Credits Meter
-            </span>
-            <span className="font-mono text-[var(--fg-bone)] tabular-nums font-medium">
-              {creditsText}
-            </span>
-          </div>
-          {creditsPercent !== null ? (
-            <div className="h-1.5 w-full rounded-full bg-[var(--bg-abyss)] overflow-hidden border border-[var(--border-hairline)]">
-              <div
-                className={`h-full rounded-full transition-all duration-300 ${getBurnBarColor(
-                  creditsPercent / 100
-                )}`}
-                style={{ width: `${Math.round(creditsPercent)}%` }}
-              />
-            </div>
-          ) : (
+        {showWallClockMeter ? (
+          <div className="crypt-well rounded-xl p-3 space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <div className="h-1.5 flex-1 rounded-full bg-[var(--bg-abyss)] border border-[var(--border-hairline)]" />
-              <span className="text-xs text-[var(--fg-dust)] shrink-0">Not reported</span>
+              <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider">
+                Wall Clock Meter
+              </span>
+              {wallClockCapMinutes ? (
+                <span className="font-mono text-[var(--fg-bone)] tabular-nums font-medium">
+                  {wallClockMinutes}m / {wallClockCapMinutes}m
+                </span>
+              ) : hasWallClockUsage ? (
+                <span className="font-mono text-[var(--fg-bone)] tabular-nums font-medium">
+                  {wallClockMinutes}m
+                </span>
+              ) : null}
             </div>
-          )}
-        </div>
+            {wallClockPercent !== null ? (
+              <div className="h-1.5 w-full rounded-full bg-[var(--bg-abyss)] overflow-hidden border border-[var(--border-hairline)]">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${getBurnBarColor(
+                    wallClockPercent / 100
+                  )}`}
+                  style={{ width: `${Math.round(wallClockPercent)}%` }}
+                />
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
+        {showCreditsMeter ? (
+          <div className="crypt-well rounded-xl p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider">
+                Credits Meter
+              </span>
+              {hasCreditsUsage ? (
+                <span className="font-mono text-[var(--fg-bone)] tabular-nums font-medium">
+                  {creditsText}
+                </span>
+              ) : null}
+            </div>
+            {creditsPercent !== null ? (
+              <div className="h-1.5 w-full rounded-full bg-[var(--bg-abyss)] overflow-hidden border border-[var(--border-hairline)]">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${getBurnBarColor(
+                    creditsPercent / 100
+                  )}`}
+                  style={{ width: `${Math.round(creditsPercent)}%` }}
+                />
+              </div>
+            ) : null}
+          </div>
+        ) : null}
       </div>
 
       {hasUnreportedValue && (
@@ -547,7 +582,9 @@ function LegionRunHeaderView({
           className="text-xs text-[var(--fg-ash)]"
           data-testid="legion-not-reported-note"
         >
-          A value shows as not reported when the run did not record it.
+          {hasAnyTrackedMeter
+            ? "Some budget caps or percentages were not reported for this run."
+            : "Usage and cost were not tracked for this run."}
           {creditsNotReported ? " Credits are not reported by the CLI." : ""}
         </p>
       )}

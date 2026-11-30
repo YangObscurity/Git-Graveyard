@@ -202,10 +202,13 @@ describe("LegionSkeletonCard settled states and Warden verdict", () => {
     assert.ok(!html.includes("[DONE]"));
   });
 
-  it("renders a completed planner card with not reported Warden verdict instead of approved", () => {
+  it("renders a completed planner card without a Warden verdict (the planner is never reviewed)", () => {
     const html = renderSkeletonCard({ skeletonId: "sk-planner", role: "planner", state: "completed" });
     assert.ok(html.includes("[DONE] completed"));
-    assert.ok(html.includes(">not reported<"));
+    // The planner produces no candidate and is never reviewed: both fields are
+    // omitted rather than shown as "not reported" / "pending".
+    assert.ok(!html.includes("Warden:"));
+    assert.ok(!html.includes("candidateSha256:"));
     assert.ok(!html.includes(">approved<"));
   });
 

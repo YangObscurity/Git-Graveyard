@@ -7,7 +7,7 @@ import type { TaskState, EventEnvelope } from "@/lib/events/types";
 import { GATE_FOOTER } from "@/lib/copy/glossary";
 import { announceRunPhase } from "@/lib/ui/run-phase-bus";
 import { describeOutcome, repoFromUrl, routes } from "@/lib/ui/run-routes";
-import { CryptOrnament } from "@/components/ui/CryptOrnament";
+import { SealBadge } from "@/components/ui/SealBadge";
 import { StateGlyph } from "@/components/ui/StateGlyph";
 import { StatusPill } from "@/components/ui/StatusPill";
 import {
@@ -70,14 +70,24 @@ export interface ReliquaryViewProps {
 export function formatOutcomeBannerText(
   outcome?: RunOutcome | string | null,
   buildPassed?: boolean,
-  testsPassed?: boolean
+  testsPassed?: boolean,
+  hasBuild?: boolean
 ): string {
   const o = (outcome || "").toLowerCase();
 
-  // Requirement 38.2: show "Resurrected" only when both final-check build and repo tests passed
+  // Requirement 38.2: show "Resurrected" only when both final-check build and repo tests passed.
+  // A repository with no build script has nothing to build: that is "not
+  // applicable", not a failure, so `hasBuild === false` never downgrades the
+  // recorded outcome.
   if (o === "resurrected") {
-    if (buildPassed === false || testsPassed === false) {
-      if (buildPassed === true && testsPassed === false) {
+    const buildFailed = hasBuild === false ? false : buildPassed === false;
+    if (buildFailed || testsPassed === false) {
+      if (
+        !buildFailed &&
+        hasBuild !== false &&
+        buildPassed === true &&
+        testsPassed === false
+      ) {
         return describeOutcome("resurrected_build_only").label;
       }
       return describeOutcome("partial").label;
@@ -212,6 +222,8 @@ export function parseEventsData(events: EventEnvelope[]): {
   repo?: string;
   buildPassed?: boolean;
   testsPassed?: boolean;
+  /** Recorded final_check.result.hasBuild; false means no build script exists. */
+  hasBuild?: boolean;
   tasks?: Record<string, TaskLedgerItem>;
   artifacts?: ReliquaryArtifactItem[];
   reportCheck?: ReliquaryReportCheckInfo;
@@ -225,6 +237,7 @@ export function parseEventsData(events: EventEnvelope[]): {
   let certRepo: string | undefined = undefined;
   let finalBuildPassed: boolean | undefined = undefined;
   let finalTestsPassed: boolean | undefined = undefined;
+  let finalHasBuild: boolean | undefined = undefined;
   let repCheck: ReliquaryReportCheckInfo | undefined = undefined;
   let certPrimaryLanguage: string | undefined = undefined;
   let certPackageManager: string | undefined = undefined;
@@ -320,6 +333,7 @@ export function parseEventsData(events: EventEnvelope[]): {
       const d = ev.data as Record<string, unknown>;
       if (typeof d?.buildPassed === "boolean") finalBuildPassed = d.buildPassed;
       if (typeof d?.testsPassed === "boolean") finalTestsPassed = d.testsPassed;
+      if (typeof d?.hasBuild === "boolean") finalHasBuild = d.hasBuild;
     }
 
     if (ev.kind === "run.phase") {
@@ -470,6 +484,7 @@ export function parseEventsData(events: EventEnvelope[]): {
     repo: certRepo,
     buildPassed: finalBuildPassed,
     testsPassed: finalTestsPassed,
+    hasBuild: finalHasBuild,
     tasks: Object.keys(discoveredTasks).length > 0 ? discoveredTasks : undefined,
     artifacts: discoveredArtifacts.length > 0 ? discoveredArtifacts : undefined,
     reportCheck: repCheck,
@@ -542,6 +557,9 @@ export function ReliquaryView({
   );
   const [eventTestsPassed, setEventTestsPassed] = useState<boolean | undefined>(
     initialParsed?.testsPassed
+  );
+  const [eventHasBuild, setEventHasBuild] = useState<boolean | undefined>(
+    initialParsed?.hasBuild
   );
 
   const [pushInfo, setPushInfo] = useState<ReliquaryPushInfo | undefined>(propPush);
@@ -654,6 +672,7 @@ export function ReliquaryView({
         if (parsed.repo) setRepo(parsed.repo);
         if (parsed.buildPassed !== undefined) setEventBuildPassed(parsed.buildPassed);
         if (parsed.testsPassed !== undefined) setEventTestsPassed(parsed.testsPassed);
+        if (parsed.hasBuild !== undefined) setEventHasBuild(parsed.hasBuild);
         if (parsed.tasks) setTasks(Object.values(parsed.tasks));
         if (parsed.artifacts) setArtifacts(parsed.artifacts);
         if (parsed.reportCheck) setReportCheckInfo(parsed.reportCheck);
@@ -818,6 +837,9 @@ export function ReliquaryView({
           if (parsed.testsPassed !== undefined) {
             setEventTestsPassed(parsed.testsPassed);
           }
+          if (parsed.hasBuild !== undefined) {
+            setEventHasBuild(parsed.hasBuild);
+          }
           if ((!runData?.tasks || runData.tasks.length === 0) && parsed.tasks) {
             setTasks(Object.values(parsed.tasks));
           }
@@ -863,7 +885,7 @@ export function ReliquaryView({
         data-ui-element="reliquary-view"
         data-ui-state="loading"
       >
-        <div className="inline-block w-6 h-6 border-2 border-emerald-500/30 border-t-emerald-400 rounded-full animate-spin" />
+        <div className="inline-block w-6 h-6 border-2 border-[var(--kiro-purple)]/30 border-t-[var(--kiro-purple)] rounded-full animate-spin" />
         <p className="text-sm text-parchment">
           Loading relics for run {runId}...
         </p>
@@ -880,7 +902,7 @@ export function ReliquaryView({
         data-ui-element="reliquary-view"
         data-ui-state="error"
       >
-        <CryptOrnament kind="wax-seal" sealed={false} className="w-10 h-10 text-ash mx-auto" />
+        <StateGlyph family="idle" variant="lock" className="w-8 h-8 mx-auto" />
         <h2 className="text-lg font-semibold text-bone">
           Removed by the owner
         </h2>
@@ -900,7 +922,7 @@ export function ReliquaryView({
         data-ui-element="reliquary-view"
         data-ui-state="error"
       >
-        <CryptOrnament kind="wax-seal" sealed={false} className="w-10 h-10 text-[var(--crimson-seal-bright)] mx-auto" />
+        <StateGlyph family="fail" variant="seal-broken" className="w-8 h-8 mx-auto" />
         <h2 className="text-lg font-semibold text-[var(--state-fail-fg)]">
           {errorMessage}
         </h2>
@@ -929,17 +951,31 @@ export function ReliquaryView({
   const testsRow = beforeAfterRows?.find((r) => r.key === "tests_repo");
 
   const buildStatus = buildRow?.after?.status?.toLowerCase();
-  const buildPassed: boolean | undefined =
-    buildStatus && buildStatus !== "not run"
-      ? buildStatus.includes("pass")
-      : eventBuildPassed;
+  // A build step that does not exist ("not run (no build script)") is not a
+  // failure: it is not applicable. Only a status that actually ran counts.
+  const buildRecorded =
+    buildStatus !== undefined &&
+    buildStatus !== "not run" &&
+    !buildStatus.includes("no build script");
+  const buildPassed: boolean | undefined = buildRecorded
+    ? buildStatus!.includes("pass")
+    : eventBuildPassed;
   const testsStatus = testsRow?.after?.status?.toLowerCase();
   const testsPassed: boolean | undefined =
     testsStatus && testsStatus !== "not run"
       ? testsStatus.includes("pass")
       : eventTestsPassed;
+  // `hasBuild: false` from the final check means the repository has no build
+  // script, so there was nothing to build.
+  const hasBuild: boolean | undefined =
+    eventHasBuild ?? (buildRecorded ? true : undefined);
 
-  const outcomeBannerText = formatOutcomeBannerText(outcome, buildPassed, testsPassed);
+  const outcomeBannerText = formatOutcomeBannerText(
+    outcome,
+    buildPassed,
+    testsPassed,
+    hasBuild
+  );
 
   // Requirement 38.3: When outcome is partial, list what works and what does not from before/after table
   const normalizedOutcome = (outcome || "").toLowerCase();
@@ -984,7 +1020,10 @@ export function ReliquaryView({
     for (const r of beforeAfterRows) {
       const aft = r.after;
       const s = aft.status.toLowerCase();
-      if (s.includes("pass") || s === "clean" || s === "present" || s === "modern") {
+      if (s.includes("no build script")) {
+        // A build step that does not exist is not applicable, never a failure.
+        worksList.push(`${r.label}: not applicable (no build script)`);
+      } else if (s.includes("pass") || s === "clean" || s === "present" || s === "modern") {
         worksList.push(`${r.label} passed`);
       } else if (s.includes("fail") || s === "error" || s === "missing") {
         doesNotWorkList.push(`${r.label} failed`);
@@ -1039,7 +1078,7 @@ export function ReliquaryView({
           <div
             className={`crypt-panel-engraved rounded-2xl p-6 sm:p-8 ${
               isResurrectedTone
-                ? "border-[var(--necromancy-emerald-border)] shadow-[var(--glow-emerald)] bg-[radial-gradient(80%_120%_at_0%_50%,rgba(16,185,129,0.14),transparent_65%)]"
+                ? "border-[var(--state-risen-border)] shadow-[var(--shadow-slab)] bg-[radial-gradient(80%_120%_at_0%_50%,rgba(16,185,129,0.14),transparent_65%)]"
                 : isAmberTone
                 ? "border-[var(--arcane-amber-border)] shadow-[var(--glow-amber)] bg-[radial-gradient(80%_120%_at_0%_50%,rgba(245,158,11,0.12),transparent_65%)]"
                 : "border-[var(--crimson-seal-border)] shadow-[var(--glow-crimson)] bg-[radial-gradient(80%_120%_at_0%_50%,rgba(244,63,94,0.14),transparent_65%)]"
@@ -1051,22 +1090,15 @@ export function ReliquaryView({
                 <div
                   className={`crypt-well rounded-2xl p-3.5 shrink-0 border ${
                     isResurrectedTone
-                      ? "border-[var(--necromancy-emerald-border)] bg-emerald-950/35"
+                      ? "border-[var(--state-risen-border)] bg-[var(--state-risen-bg)]"
                       : isAmberTone
                       ? "border-[var(--arcane-amber-border)] bg-amber-950/30"
                       : "border-[var(--crimson-seal-border)] bg-rose-950/35"
                   }`}
                 >
-                  <CryptOrnament
-                    kind="wax-seal"
-                    sealed={isResurrectedTone || isAmberTone}
-                    className={`w-14 h-14 sm:w-16 sm:h-16 ${
-                      isResurrectedTone
-                        ? "text-[var(--necromancy-emerald-bright)]"
-                        : isAmberTone
-                        ? "text-[var(--arcane-amber-bright)]"
-                        : "text-[var(--crimson-seal-bright)]"
-                    }`}
+                  <SealBadge
+                    variant={isResurrectedTone && !isAmberTone ? "check" : "shield"}
+                    size={48}
                   />
                 </div>
                 <div className="space-y-2">
@@ -1247,7 +1279,7 @@ export function ReliquaryView({
         <ReliquaryBeforeAfterTable rows={beforeAfterRows} />
       </section>
 
-      <CryptOrnament kind="divider" />
+      <hr aria-hidden="true" className="border-0 border-t border-[var(--border-hairline)] my-0" />
 
       {/* 3. Diff Browser (Requirement 38.6 & 38.11) */}
       <section className="space-y-3 crypt-reveal" data-testid="section-diff">
@@ -1278,7 +1310,7 @@ export function ReliquaryView({
         />
       </section>
 
-      <CryptOrnament kind="divider" />
+      <hr aria-hidden="true" className="border-0 border-t border-[var(--border-hairline)] my-0" />
 
       {/* 4. Task Ledger (Requirement 38.7) */}
       <section className="space-y-3 crypt-reveal" data-testid="section-task-ledger">
@@ -1288,7 +1320,7 @@ export function ReliquaryView({
         <ReliquaryTaskLedger tasks={tasks} />
       </section>
 
-      <CryptOrnament kind="divider" />
+      <hr aria-hidden="true" className="border-0 border-t border-[var(--border-hairline)] my-0" />
 
       {/* 5. Artifact Downloads (Requirements 38.8, 38.10, 38.11, 38.12) */}
       <section className="space-y-3 crypt-reveal" data-testid="section-downloads">
@@ -1327,7 +1359,7 @@ export function ReliquaryView({
         </p>
       )}
 
-      <CryptOrnament kind="divider" />
+      <hr aria-hidden="true" className="border-0 border-t border-[var(--border-hairline)] my-0" />
 
       {/* Footer */}
       <footer className="pt-2 pb-4 text-center text-xs text-dust font-mono">

@@ -1184,6 +1184,69 @@ function assertHeadNotGraveyard(
   }
 }
 
+/**
+ * Untracked build outputs that installs and test runs create inside a worktree
+ * (pip install -e ., pytest, npm install). They are not part of any task's
+ * change, so they go into the repository's info/exclude. Tracked files under
+ * these names are unaffected: exclude only hides untracked paths.
+ */
+export const BUILD_ARTIFACT_EXCLUDES: readonly string[] = [
+  "*.egg-info/",
+  ".eggs/",
+  "__pycache__/",
+  "*.pyc",
+  ".pytest_cache/",
+  ".tox/",
+  ".venv/",
+  "node_modules/",
+  ".npm/",
+  ".cache/",
+];
+
+export function ensureBuildArtifactExcludes(hostGitDir: string): void {
+  try {
+    const infoDir = path.join(hostGitDir, "info");
+    fs.mkdirSync(infoDir, { recursive: true });
+    const excludePath = path.join(infoDir, "exclude");
+    const existing = fs.existsSync(excludePath)
+      ? fs.readFileSync(excludePath, "utf-8")
+      : "";
+    const lines = new Set(existing.split(/\r?\n/).map((l) => l.trim()));
+    const missing = BUILD_ARTIFACT_EXCLUDES.filter((p) => !lines.has(p));
+    if (missing.length === 0) {
+      return;
+    }
+    const prefix = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
+    fs.appendFileSync(
+      excludePath,
+      `${prefix}# build outputs (git-graveyard)\n${missing.join("\n")}\n`,
+      "utf-8"
+    );
+  } catch {
+    // A missing exclude only means build outputs may show up as changes.
+  }
+}
+
+const repoWorktreeLocks = new Map<string, Promise<unknown>>();
+
+/** Runs `fn` after every earlier call holding the same repository key has settled. */
+async function withRepoWorktreeLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const previous = repoWorktreeLocks.get(key) ?? Promise.resolve();
+  const run = previous.then(fn, fn);
+  const settled = run.then(
+    () => undefined,
+    () => undefined
+  );
+  repoWorktreeLocks.set(key, settled);
+  try {
+    return await run;
+  } finally {
+    if (repoWorktreeLocks.get(key) === settled) {
+      repoWorktreeLocks.delete(key);
+    }
+  }
+}
+
 export class GitService {
   public static readonly GIT_HOOKS_FLAG = GIT_HOOKS_FLAG;
   public static readonly GIT_FSMONITOR_FLAG = GIT_FSMONITOR_FLAG;
@@ -1921,7 +1984,22 @@ export class GitService {
     return res.stdout.trim();
   }
 
+  /**
+   * Creates a task worktree. Worktree creation writes shared repository state
+   * (branch refs, the worktree registry and the shared `.git/config` through
+   * `git config` run inside the new worktree), so concurrent calls on one
+   * repository can fail with "could not lock config file". Calls on the same
+   * repository are therefore serialized.
+   */
   public async createTaskWorktree(
+    options: CreateTaskWorktreeOptions
+  ): Promise<TaskWorktreeResult> {
+    const runRoot = options.runDir ?? path.join(this.runsDir, options.runId);
+    const key = path.resolve(options.gitDir ?? path.join(runRoot, "git"));
+    return withRepoWorktreeLock(key, () => this.#createTaskWorktreeUnlocked(options));
+  }
+
+  async #createTaskWorktreeUnlocked(
     options: CreateTaskWorktreeOptions
   ): Promise<TaskWorktreeResult> {
     const { runId, taskId } = options;
@@ -2001,6 +2079,8 @@ export class GitService {
       taskBranch,
     ]);
 
+    ensureBuildArtifactExcludes(hostGitDir);
+
     const effectiveTaskGitDir = getHostGitDirForWorktree(gitDir, worktreeDir);
     await this.#execGitInternal([
       "--git-dir",
@@ -2050,6 +2130,15 @@ export class GitService {
       typeof optionsOrRunId === "string"
         ? { runId: optionsOrRunId, taskId, gitDir, worktreeDir }
         : optionsOrRunId;
+    const runRoot =
+      options.runDir ?? path.join(this.runsDir, String(options.runId ?? ""));
+    const lockKey = path.resolve(
+      options.gitDir ?? path.join(runRoot, "git")
+    );
+    return withRepoWorktreeLock(lockKey, () => this.#removeTaskWorktreeUnlocked(options));
+  }
+
+  async #removeTaskWorktreeUnlocked(options: RemoveTaskWorktreeOptions): Promise<void> {
 
     const runId = assertValidSegmentId(options.runId, "runId");
     const resolvedTaskId = assertValidSegmentId(options.taskId, "taskId");

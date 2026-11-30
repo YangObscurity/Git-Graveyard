@@ -1,6 +1,6 @@
 import React from "react";
 import { HistoryList } from "@/components/HistoryList";
-import { CryptOrnament } from "@/components/ui/CryptOrnament";
+import { Mascot } from "@/components/ui/Mascot";
 
 export default function HistoryPage() {
   return (
@@ -9,8 +9,8 @@ export default function HistoryPage() {
         <header className="crypt-panel-engraved rounded-2xl p-6 md:p-7">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex items-start gap-4">
-              <div className="mt-0.5 p-2.5 rounded-xl border border-[var(--necromancy-emerald-border)] bg-emerald-950/40 text-[var(--necromancy-emerald-bright)]">
-                <CryptOrnament kind="arch-sigil" className="w-6 h-6" />
+              <div className="mt-0.5 p-1.5 rounded-2xl border border-[var(--spectral-violet-border)] bg-[var(--kiro-purple-soft)]">
+                <Mascot role="necromancer" size={36} />
               </div>
               <div className="space-y-1">
                 <h1 className="font-serif-ritual text-3xl md:text-4xl font-bold tracking-tight text-bone">
@@ -29,7 +29,7 @@ export default function HistoryPage() {
         </section>
 
         <footer className="space-y-4 pt-4">
-          <CryptOrnament kind="divider" />
+          <hr aria-hidden="true" className="border-0 border-t border-[var(--border-hairline)] my-0" />
           <p className="text-xs text-dust text-center">
             Skeleton sessions run on Kiro CLI. Git-Graveyard is an independent project.
           </p>

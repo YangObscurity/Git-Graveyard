@@ -17,7 +17,7 @@ import {
   verifySessionNegotiation,
 } from "./acp-session";
 import { AcpTransport } from "./acp-transport";
-import { EventTap } from "./event-tap";
+import { EventTap, isToolCall, isToolResult, unwrapUpdate } from "./event-tap";
 import {
   AllowedModelId,
   getAssignedModelForRole,
@@ -33,6 +33,9 @@ import {
 } from "./skeleton-env";
 import { BudgetCapTracker, type BudgetCapSnapshot } from "./budget-caps";
 import { HeadlessFallbackChannel } from "../acp/headless-fallback";
+import type { ApprovalManager } from "../gateway/approval-manager";
+import type { AskManager } from "../hitl/ask-manager";
+import { redactEvent, redactText, type RedactionOptions } from "../security/redactor";
 import type {
   ChildProcessLike,
   ExecutionChannel,
@@ -79,6 +82,46 @@ export class SkeletonSupervisorError extends Error {
 export { RequiredSettingError };
 export const ConfigurationError = RequiredSettingError;
 export type ConfigurationError = RequiredSettingError;
+
+export const DEFAULT_STALL_THRESHOLD = 3;
+export const MIN_STALL_THRESHOLD = 1;
+export const MAX_STALL_THRESHOLD = 10;
+
+export function clampStallThreshold(value: unknown): number {
+  if (typeof value !== "number" || Number.isNaN(value)) {
+    return DEFAULT_STALL_THRESHOLD;
+  }
+  if (value === Infinity) {
+    return MAX_STALL_THRESHOLD;
+  }
+  if (value === -Infinity) {
+    return MIN_STALL_THRESHOLD;
+  }
+  return Math.min(
+    MAX_STALL_THRESHOLD,
+    Math.max(MIN_STALL_THRESHOLD, Math.floor(value))
+  );
+}
+
+export interface SkeletonStalledEvent {
+  kind: "skeleton.stalled";
+  runId: string;
+  skeletonId: string;
+  role: string;
+  taskId: string | null;
+  count: number;
+  lastArgv?: string[];
+  lastQuestion?: string;
+  actor: "SkeletonSupervisor";
+  refs: string[];
+}
+
+export type SkeletonSupervisorConstructorOptions = SkeletonSupervisorOptions & {
+  stallThreshold?: number;
+  approvalManager?: ApprovalManager;
+  askManager?: AskManager;
+  suppressStallEventEmit?: boolean;
+};
 
 /**
  * Audit N-B16: Safe identifier regex for skeletonId and runId.
@@ -197,7 +240,7 @@ export class SkeletonSupervisor extends EventEmitter {
   readonly cwd: string;
   readonly executionChannel: ExecutionChannel;
 
-  private options: SkeletonSupervisorOptions;
+  private options: SkeletonSupervisorConstructorOptions;
   private spawnFn: SpawnFunction;
   private permissionBroker: PermissionBroker;
   private paths: SkeletonPaths;
@@ -205,6 +248,18 @@ export class SkeletonSupervisor extends EventEmitter {
   private cancelGracePeriodMs: number;
   private resolvedSettings: Record<string, unknown>;
   private quarantineDir: string;
+  private readonly stallThreshold: number;
+  private consecutiveStallCount: number = 0;
+  private stalled: boolean = false;
+  private stallReason: string | null = null;
+  private lastStallArgv: string[] | undefined;
+  private lastStallQuestion: string | undefined;
+  private readonly stallDedupKeys: Set<string> = new Set();
+  private suppressStallEventEmit: boolean = false;
+  private readonly pendingToolCallsById: Map<string, string> = new Map();
+  private unsubscribeApprovalStall: (() => void) | null = null;
+  private unsubscribeAskStall: (() => void) | null = null;
+  private cancelPromise: Promise<void> | null = null;
 
   private process: ChildProcessLike | null = null;
   private transport: AcpTransport | null = null;
@@ -254,7 +309,7 @@ export class SkeletonSupervisor extends EventEmitter {
    */
   private headlessCliSessionId: string | null = null;
 
-  constructor(options: SkeletonSupervisorOptions) {
+  constructor(options: SkeletonSupervisorConstructorOptions) {
     super();
 
     // Audit M-3: Validate watchdog limit before starting any Skeleton (no silent 5000 default)
@@ -384,6 +439,13 @@ export class SkeletonSupervisor extends EventEmitter {
       cancelGracePeriodMs: this.cancelGracePeriodMs,
     };
 
+    const rawStallThreshold =
+      options.stallThreshold ??
+      (options.settings as any)?.stallThreshold ??
+      (this.resolvedSettings as any)?.stallThreshold;
+    this.stallThreshold = clampStallThreshold(rawStallThreshold);
+    this.suppressStallEventEmit = Boolean(options.suppressStallEventEmit);
+
     this.options = { ...options };
     this.runId = options.runId;
     this.skeletonId = options.skeletonId;
@@ -486,6 +548,56 @@ export class SkeletonSupervisor extends EventEmitter {
       this.gatewayFatalHandler = gwFatalHandler;
       this.gatewayListenerAttached = true;
     }
+
+    const approvalMgr =
+      options.approvalManager ??
+      ((gateway as any)?.approvalManager as ApprovalManager | undefined);
+    if (approvalMgr && typeof approvalMgr.onStallSignal === "function") {
+      this.unsubscribeApprovalStall = approvalMgr.onStallSignal((signal) => {
+        if (signal.skeletonId !== this.skeletonId) {
+          return;
+        }
+        if (this.runId && signal.runId && signal.runId !== this.runId) {
+          return;
+        }
+        if (signal.type === "reset") {
+          this.resetStallCounter();
+        } else {
+          this.recordStallEvent({
+            argv: signal.argv,
+            dedupKey: `approval:${signal.approvalId}`,
+          });
+        }
+      });
+    }
+
+    const askMgr = options.askManager;
+    if (askMgr && typeof askMgr.onStallSignal === "function") {
+      this.unsubscribeAskStall = askMgr.onStallSignal((signal) => {
+        const matchesSkeleton =
+          typeof signal.skeletonId === "string" &&
+          signal.skeletonId === this.skeletonId;
+        const matchesTask =
+          !signal.skeletonId &&
+          this.currentTaskId !== null &&
+          signal.taskId === this.currentTaskId;
+        if (!matchesSkeleton && !matchesTask) {
+          return;
+        }
+        if (this.runId && signal.runId && signal.runId !== this.runId) {
+          return;
+        }
+        if (signal.type === "reset") {
+          this.resetStallCounter();
+        } else {
+          this.recordStallEvent({
+            argv: signal.argv,
+            question: signal.argv ? undefined : signal.question,
+            dedupKey: `ask:${signal.askId}`,
+          });
+        }
+      });
+    }
   }
 
   public getEventTap(): EventTap | null {
@@ -497,10 +609,169 @@ export class SkeletonSupervisor extends EventEmitter {
   }
 
   public setTaskId(taskId: string): void {
+    if (this.currentTaskId !== taskId) {
+      this.consecutiveStallCount = 0;
+      this.stalled = false;
+      this.stallReason = null;
+      this.lastStallArgv = undefined;
+      this.lastStallQuestion = undefined;
+      this.stallDedupKeys.clear();
+    }
     this.currentTaskId = taskId;
     if (this.eventTap) {
       this.eventTap.setTaskId(taskId);
     }
+  }
+
+  public getStallThreshold(): number {
+    return this.stallThreshold;
+  }
+
+  public getConsecutiveStallCount(): number {
+    return this.consecutiveStallCount;
+  }
+
+  public isStalled(): boolean {
+    return this.stalled;
+  }
+
+  public getStallReason(): string | null {
+    return this.stallReason;
+  }
+
+  public setSuppressStallEventEmit(suppress: boolean): void {
+    this.suppressStallEventEmit = suppress;
+  }
+
+  public resetStallCounter(): void {
+    if (this.stalled) {
+      return;
+    }
+    this.consecutiveStallCount = 0;
+    this.lastStallArgv = undefined;
+    this.lastStallQuestion = undefined;
+  }
+
+  public recordStallEvent(info?: {
+    argv?: string[];
+    question?: string;
+    dedupKey?: string;
+  }): boolean {
+    if (this.stalled || this.isTerminalOrCancelling()) {
+      return false;
+    }
+    if (info?.dedupKey) {
+      if (this.stallDedupKeys.has(info.dedupKey)) {
+        return false;
+      }
+      this.stallDedupKeys.add(info.dedupKey);
+    }
+    this.consecutiveStallCount += 1;
+    if (Array.isArray(info?.argv) && info.argv.length > 0) {
+      this.lastStallArgv = [...info.argv];
+      this.lastStallQuestion = undefined;
+    } else if (typeof info?.question === "string" && info.question.length > 0) {
+      this.lastStallQuestion = info.question;
+      this.lastStallArgv = undefined;
+    }
+    if (this.consecutiveStallCount >= this.stallThreshold) {
+      this.triggerStallStop();
+      return true;
+    }
+    return false;
+  }
+
+  private getRedactionOptions(): RedactionOptions {
+    const key = this.options.kiroApiKey;
+    if (typeof key === "string" && key.trim().length > 0) {
+      const trimmed = key.trim();
+      return { secrets: key === trimmed ? [key] : [key, trimmed] };
+    }
+    return {};
+  }
+
+  private unsubscribeStallSources(): void {
+    if (this.unsubscribeApprovalStall) {
+      try {
+        this.unsubscribeApprovalStall();
+      } catch {
+        // Ignore unsubscribe error
+      }
+      this.unsubscribeApprovalStall = null;
+    }
+    if (this.unsubscribeAskStall) {
+      try {
+        this.unsubscribeAskStall();
+      } catch {
+        // Ignore unsubscribe error
+      }
+      this.unsubscribeAskStall = null;
+    }
+  }
+
+  private triggerStallStop(): void {
+    if (this.stalled) {
+      return;
+    }
+    this.stalled = true;
+    const reason = `stalled: ${this.stallThreshold} consecutive unanswered approvals or asks`;
+    this.stallReason = reason;
+    const count = this.consecutiveStallCount;
+    const redactionOpts = this.getRedactionOptions();
+    const redactedArgv = this.lastStallArgv
+      ? this.lastStallArgv.map((arg) => redactText(arg, redactionOpts))
+      : undefined;
+    const redactedQuestion =
+      this.lastStallQuestion !== undefined
+        ? redactText(this.lastStallQuestion, redactionOpts)
+        : undefined;
+
+    const payload: {
+      role: string;
+      taskId: string | null;
+      count: number;
+      lastArgv?: string[];
+      lastQuestion?: string;
+      reason: string;
+    } = {
+      role: String(this.role),
+      taskId: this.currentTaskId,
+      count,
+      ...(redactedArgv && redactedArgv.length > 0
+        ? { lastArgv: redactedArgv }
+        : redactedQuestion !== undefined
+        ? { lastQuestion: redactedQuestion }
+        : {}),
+      reason,
+    };
+
+    if (!this.suppressStallEventEmit) {
+      const stalledEvent: SkeletonStalledEvent = {
+        kind: "skeleton.stalled",
+        runId: this.runId,
+        skeletonId: this.skeletonId,
+        role: payload.role,
+        taskId: payload.taskId,
+        count: payload.count,
+        ...(payload.lastArgv ? { lastArgv: payload.lastArgv } : {}),
+        ...(payload.lastQuestion !== undefined
+          ? { lastQuestion: payload.lastQuestion }
+          : {}),
+        actor: "SkeletonSupervisor",
+        refs: [],
+      };
+      const redactedEvt = redactEvent(
+        stalledEvent as unknown as Record<string, unknown>,
+        redactionOpts
+      ) as unknown as SkeletonStalledEvent;
+      this.emitEvent(redactedEvt as any).catch(() => {});
+    }
+
+    this.emit("stalled", payload);
+
+    void this.cancel(reason).catch((err) => {
+      this.emit("error", err);
+    });
   }
 
   public getTaskId(): string | null {
@@ -552,6 +823,31 @@ export class SkeletonSupervisor extends EventEmitter {
   }
 
   /**
+   * Throws if this Skeleton was stalled, cancelled, terminated, or failed while
+   * awaiting ACP startup steps in `raise()`.
+   */
+  private assertRaiseActive(): void {
+    if (this.stalled) {
+      throw new SkeletonSupervisorError(
+        "stalled",
+        `Skeleton raise aborted: ${this.stallReason ?? "Skeleton stalled"}`,
+        String(this.role),
+        this.skeletonId
+      );
+    }
+    if (this.isTerminalOrCancelling()) {
+      throw new SkeletonSupervisorError(
+        this.failureReason ?? "cancelled",
+        `Skeleton raise aborted in state '${this.state}'${
+          this.failureError ? `: ${this.failureError}` : ""
+        }`,
+        String(this.role),
+        this.skeletonId
+      );
+    }
+  }
+
+  /**
    * Spawns the Skeleton process and establishes verified ACP session.
    * Requirements: 14.1, 14.2, 15.5-15.8, 16.1-16.9, 41.20, 41.21.
    */
@@ -567,6 +863,7 @@ export class SkeletonSupervisor extends EventEmitter {
       });
     }
 
+    this.assertRaiseActive();
     this.state = "spawning";
 
     try {
@@ -580,6 +877,7 @@ export class SkeletonSupervisor extends EventEmitter {
 
       // Requirement 17.1: Headless Fallback execution channel
       if (this.executionChannel === "Headless_Fallback") {
+        this.assertRaiseActive();
         this.sessionId = `headless-${this.skeletonId}`;
         this.verifiedModelId = getAssignedModelForRole(this.role, { hard: this.options.hard });
         this.verifiedAgent = normalizeRole(this.role) ?? String(this.role);
@@ -638,10 +936,12 @@ export class SkeletonSupervisor extends EventEmitter {
         }
       });
 
+      this.assertRaiseActive();
       this.state = "initializing";
 
       // 3. Send initialize and verify capabilities / login (Requirements 16.5, 16.6, 16.18)
       await this.client.initialize();
+      this.assertRaiseActive();
 
       // 4. Send session/new (Requirements 16.7, 16.8)
       const sessionNewParams = buildSessionNewParams({
@@ -659,6 +959,7 @@ export class SkeletonSupervisor extends EventEmitter {
       });
 
       const sessionResponse = await this.client.sessionNew(sessionNewParams);
+      this.assertRaiseActive();
       this.budgetCaps?.start();
 
       // 7. Verify model allowlist, mode, and gateway before allowing prompts
@@ -669,6 +970,7 @@ export class SkeletonSupervisor extends EventEmitter {
         checkGateway: this.options.checkMcpGateway ?? Boolean(this.options.isGatewayConnected),
         isGatewayConnected: this.options.isGatewayConnected,
       });
+      this.assertRaiseActive();
 
       if (!verification.ok) {
         this.failSkeleton(verification.reason, verification.error);
@@ -698,8 +1000,10 @@ export class SkeletonSupervisor extends EventEmitter {
       await this.emitEvent(raisedEvent);
       return raisedEvent;
     } catch (err: any) {
-      const reason = err?.reason ?? "spawn_failed";
-      this.failSkeleton(reason, err?.message ?? "Failed to raise skeleton");
+      if (!this.isTerminalOrCancelling()) {
+        const reason = err?.reason ?? "spawn_failed";
+        this.failSkeleton(reason, err?.message ?? "Failed to raise skeleton");
+      }
       throw err;
     }
   }
@@ -711,6 +1015,15 @@ export class SkeletonSupervisor extends EventEmitter {
    * Requirement 16.21: Formats TaskPromptOptions containing tasks.md item, death certificate, guidance.
    */
   public async prompt(promptText: string | TaskPromptOptions | unknown): Promise<unknown> {
+    if (this.stalled) {
+      throw new SkeletonSupervisorError(
+        "stalled",
+        `Cannot prompt Skeleton: ${this.stallReason ?? "Skeleton stalled"}`,
+        String(this.role),
+        this.skeletonId
+      );
+    }
+
     if (this.state === "failed" || this.failureReason) {
       throw new SkeletonSupervisorError(
         this.failureReason ?? "model_mismatch",
@@ -782,19 +1095,21 @@ export class SkeletonSupervisor extends EventEmitter {
         prompt: resolvedPrompt,
       });
       this.promptPending = false;
-      this.state = "raised";
+      this.restoreRaisedIfPermitted();
 
       // Requirement 16.15: If typed result tool call returned and Turn completed, auto-finish if configured
-      if (this.options.autoFinishOnTypedResult && this.hasResultToolCall) {
+      if (
+        this.options.autoFinishOnTypedResult &&
+        this.hasResultToolCall &&
+        !this.isTerminalOrCancelling()
+      ) {
         await this.finish();
       }
 
       return result;
     } catch (err) {
       this.promptPending = false;
-      if (!this.failureReason) {
-        this.state = "raised";
-      }
+      this.restoreRaisedIfPermitted();
       throw err;
     }
   }
@@ -826,6 +1141,7 @@ export class SkeletonSupervisor extends EventEmitter {
    */
   private isTerminalOrCancelling(): boolean {
     return (
+      this.stalled ||
       this.isTerminating ||
       this.state === "terminated" ||
       this.state === "cancelling" ||
@@ -903,6 +1219,14 @@ export class SkeletonSupervisor extends EventEmitter {
             sessionId: turn.sessionId,
           };
         }
+        if (this.stalled) {
+          throw new SkeletonSupervisorError(
+            "stalled",
+            this.stallReason ?? "Skeleton stalled",
+            String(this.role),
+            this.skeletonId
+          );
+        }
         const reason = (turn.reason ?? turn.status) as SupervisorFailureReason;
         const detail =
           turn.spawnError ??
@@ -961,10 +1285,28 @@ export class SkeletonSupervisor extends EventEmitter {
    * Requirement 17.3: When correction started in Headless Fallback, start new process with --resume-id.
    */
   public async steer(correctionText: string): Promise<void> {
+    if (this.stalled) {
+      throw new SkeletonSupervisorError(
+        "stalled",
+        `Cannot steer Skeleton: ${this.stallReason ?? "Skeleton stalled"}`,
+        String(this.role),
+        this.skeletonId
+      );
+    }
+
     if (this.state === "failed" || this.failureReason) {
       throw new SkeletonSupervisorError(
         this.failureReason ?? "model_mismatch",
         `Cannot steer Skeleton: ${this.failureError ?? this.failureReason}`,
+        String(this.role),
+        this.skeletonId
+      );
+    }
+
+    if (this.isTerminalOrCancelling()) {
+      throw new SkeletonSupervisorError(
+        this.failureReason ?? "cancelled",
+        `Cannot steer Skeleton: ${this.failureError ?? this.state}`,
         String(this.role),
         this.skeletonId
       );
@@ -1080,48 +1422,67 @@ export class SkeletonSupervisor extends EventEmitter {
    * send SIGTERM, and send SIGKILL 5s later if still running.
    */
   public async cancel(reason: string = "cancelled"): Promise<void> {
-    this.state = "cancelling";
-
-    // Requirement 17.8: abort the in-flight headless turn, if any, so its child
-    // process is signalled and the turn reports "cancelled".
-    this.activeHeadlessChannel?.cancel();
-
-    if (this.client && this.sessionId) {
-      try {
-        await this.client.sessionCancel({ sessionId: this.sessionId });
-      } catch {
-        // Continue to process termination
-      }
+    if (this.state === "terminated") {
+      return;
+    }
+    if (this.cancelPromise) {
+      return this.cancelPromise;
     }
 
-    // Wait for the prompt response within the required limit (Requirement 16.14)
-    if (this.promptPending) {
-      // Audit M-3: no numeric default; the limit comes from required settings.
-      const promptTimeout = this.requireCancelPromptTimeoutMs();
-      const waitDeadline = Date.now() + promptTimeout;
-      while (this.promptPending && Date.now() < waitDeadline) {
-        await new Promise((resolve) => setTimeout(resolve, 50));
+    const runCancel = (async () => {
+      this.state = "cancelling";
+      this.unsubscribeStallSources();
+
+      // Requirement 17.8: abort the in-flight headless turn, if any, so its child
+      // process is signalled and the turn reports "cancelled".
+      this.activeHeadlessChannel?.cancel();
+
+      if (this.client && this.sessionId) {
+        try {
+          await this.client.sessionCancel({ sessionId: this.sessionId });
+        } catch {
+          // Continue to process termination
+        }
+      }
+
+      // Wait for the prompt response within the required limit (Requirement 16.14)
+      if (this.promptPending) {
+        // Audit M-3: no numeric default; the limit comes from required settings.
+        const promptTimeout = this.requireCancelPromptTimeoutMs();
+        const waitDeadline = Date.now() + promptTimeout;
+        while (this.promptPending && Date.now() < waitDeadline) {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+      }
+
+      // Send SIGTERM to process group (Requirement 16.14)
+      if (this.process && !this.process.killed) {
+        this.signalProcess(this.process, "SIGTERM");
+
+        // Send SIGKILL after grace period if still running (Requirement 16.14)
+        const gracePeriod = this.cancelGracePeriodMs;
+        if (gracePeriod > 0) {
+          await new Promise((resolve) => setTimeout(resolve, gracePeriod));
+        }
+        if (this.process && !this.process.killed && this.process.exitCode === null) {
+          this.signalProcess(this.process, "SIGKILL");
+        }
+      }
+
+      // Audit N-B1: a cancelled Skeleton is terminated; stop listening for
+      // gateway fatal events.
+      this.removeGatewayFatalListener();
+      this.state = "terminated";
+    })();
+
+    this.cancelPromise = runCancel;
+    try {
+      await runCancel;
+    } finally {
+      if (this.cancelPromise === runCancel) {
+        this.cancelPromise = null;
       }
     }
-
-    // Send SIGTERM to process group (Requirement 16.14)
-    if (this.process && !this.process.killed) {
-      this.signalProcess(this.process, "SIGTERM");
-
-      // Send SIGKILL after grace period if still running (Requirement 16.14)
-      const gracePeriod = this.cancelGracePeriodMs;
-      if (gracePeriod > 0) {
-        await new Promise((resolve) => setTimeout(resolve, gracePeriod));
-      }
-      if (this.process && !this.process.killed && this.process.exitCode === null) {
-        this.signalProcess(this.process, "SIGKILL");
-      }
-    }
-
-    // Audit N-B1: a cancelled Skeleton is terminated; stop listening for
-    // gateway fatal events.
-    this.removeGatewayFatalListener();
-    this.state = "terminated";
   }
 
   /**
@@ -1165,6 +1526,7 @@ export class SkeletonSupervisor extends EventEmitter {
    */
   public async finish(): Promise<void> {
     this.isTerminating = true;
+    this.unsubscribeStallSources();
 
     // Abort any in-flight headless turn before tearing the Skeleton down.
     this.activeHeadlessChannel?.cancel();
@@ -1268,29 +1630,51 @@ export class SkeletonSupervisor extends EventEmitter {
         // Never auto-approve (or resume) after cancellation or termination.
         if (
           this.isTerminating ||
+          this.stalled ||
           this.state === "terminated" ||
           this.state === "cancelling"
         ) {
           return "deny";
         }
         const handler = this.options.onApproval;
-        if (typeof handler !== "function") {
-          // Fail closed: an unhandled approval is denied, never auto-approved.
-          return "deny";
+        let decision: "approve" | "deny" = "deny";
+        if (typeof handler === "function") {
+          try {
+            decision = await handler(request);
+          } catch {
+            decision = "deny";
+          }
         }
-        try {
-          return await handler(request);
-        } catch {
-          return "deny";
+        if (decision === "approve") {
+          this.resetStallCounter();
+        } else {
+          this.recordStallEvent({
+            argv: request.command ? [request.command] : undefined,
+            question: request.command ?? undefined,
+            dedupKey: request.approvalId
+              ? `approval:${request.approvalId}`
+              : undefined,
+          });
         }
+        return decision;
       },
-      ...(typeof onAskAutoDeny === "function" ? { onAskAutoDeny } : {}),
+      ...(typeof onAskAutoDeny === "function"
+        ? {
+            onAskAutoDeny: async (ask) => {
+              await onAskAutoDeny(ask);
+              this.recordStallEvent({
+                question: ask.text ?? undefined,
+                dedupKey: ask.askId ? `headless-ask:${ask.askId}` : undefined,
+              });
+            },
+          }
+        : {}),
     });
   }
 
   private attachProcessListeners(proc: ChildProcessLike): void {
     proc.on("error", (err: any) => {
-      if (this.isTerminating || this.state === "terminated") return;
+      if (this.isTerminating || this.stalled || this.state === "terminated" || this.state === "cancelling") return;
       this.failSkeleton(
         "unexpected_exit",
         "Skeleton process error: " + (err?.message ?? String(err))
@@ -1298,7 +1682,7 @@ export class SkeletonSupervisor extends EventEmitter {
     });
 
     proc.on("exit", async (code, signal) => {
-      if (this.isTerminating || this.state === "terminated") {
+      if (this.isTerminating || this.stalled || this.state === "terminated" || this.state === "cancelling") {
         return;
       }
 
@@ -1325,6 +1709,9 @@ export class SkeletonSupervisor extends EventEmitter {
    * Requirements 16.16, 16.17.
    */
   private async handleUnexpectedExitRespawn(): Promise<void> {
+    if (this.isTerminalOrCancelling()) {
+      return;
+    }
     if (!this.sessionId) {
       throw new Error("Cannot reload session: missing sessionId");
     }
@@ -1440,7 +1827,120 @@ export class SkeletonSupervisor extends EventEmitter {
     this.emitEvent(failedEvent).catch(() => {});
   }
 
+  private observeUpdateForStallReset(rawUpdate: unknown): void {
+    const u = unwrapUpdate(rawUpdate);
+    if (!u) {
+      return;
+    }
+    const toolCallIdRaw =
+      u.toolCallId ??
+      (u.toolCall && typeof u.toolCall === "object"
+        ? (u.toolCall as Record<string, unknown>).id ??
+          (u.toolCall as Record<string, unknown>).toolCallId
+        : undefined) ??
+      u.id;
+    const toolCallId =
+      typeof toolCallIdRaw === "string" || typeof toolCallIdRaw === "number"
+        ? String(toolCallIdRaw)
+        : undefined;
+
+    const rawToolName =
+      u.tool ??
+      u.name ??
+      u.toolName ??
+      (u.toolCall && typeof u.toolCall === "object"
+        ? (u.toolCall as Record<string, unknown>).name ??
+          (u.toolCall as Record<string, unknown>).title ??
+          (u.toolCall as Record<string, unknown>).kind
+        : undefined) ??
+      u.title;
+    const toolName =
+      typeof rawToolName === "string" ? rawToolName.trim().toLowerCase() : "";
+
+    if (isToolCall(u) && toolCallId && toolName) {
+      this.pendingToolCallsById.set(toolCallId, toolName);
+    }
+
+    if (isToolResult(u)) {
+      const resolvedTool =
+        toolName ||
+        (toolCallId ? this.pendingToolCallsById.get(toolCallId) ?? "" : "");
+      if (toolCallId) {
+        this.pendingToolCallsById.delete(toolCallId);
+      }
+
+      const resultVal =
+        u.result ??
+        u.toolResult ??
+        u.output ??
+        (u.toolCall && typeof u.toolCall === "object"
+          ? (u.toolCall as Record<string, unknown>).result
+          : undefined) ??
+        u.data;
+      const topStatus = String(
+        u.status ??
+          (u.toolCall && typeof u.toolCall === "object"
+            ? (u.toolCall as Record<string, unknown>).status
+            : undefined) ??
+          ""
+      )
+        .trim()
+        .toLowerCase();
+      const innerStatus =
+        resultVal && typeof resultVal === "object"
+          ? String((resultVal as Record<string, unknown>).status ?? "")
+              .trim()
+              .toLowerCase()
+          : "";
+
+      const isFailureOrPending =
+        topStatus === "failed" ||
+        topStatus === "error" ||
+        topStatus === "rejected" ||
+        topStatus === "denied" ||
+        innerStatus === "approval_pending" ||
+        innerStatus === "blocked" ||
+        innerStatus === "refused" ||
+        innerStatus === "denied" ||
+        innerStatus === "rejected" ||
+        innerStatus === "failed" ||
+        innerStatus === "error" ||
+        Boolean(u.error);
+
+      if (!isFailureOrPending) {
+        const writeTools = new Set([
+          "write",
+          "fs_write",
+          "edit",
+          "write_file",
+          "edit_file",
+          "create_file",
+          "str_replace",
+          "patch",
+        ]);
+        if (writeTools.has(resolvedTool)) {
+          this.resetStallCounter();
+        } else if (
+          resolvedTool === "sandbox_exec" ||
+          resolvedTool === "execute" ||
+          resolvedTool === "shell"
+        ) {
+          const hasExecOutcome =
+            innerStatus === "completed" ||
+            innerStatus === "running" ||
+            (resultVal !== null &&
+              typeof resultVal === "object" &&
+              typeof (resultVal as Record<string, unknown>).exit_code === "number");
+          if (hasExecOutcome) {
+            this.resetStallCounter();
+          }
+        }
+      }
+    }
+  }
+
   private async handleUpdate(update: unknown): Promise<void> {
+    this.observeUpdateForStallReset(update);
     if (this.budgetCaps && !this.budgetCapHit) {
       const snapshot = this.budgetCaps.observe(update);
       if (snapshot.exceeded) {
@@ -1634,6 +2134,7 @@ export class SkeletonSupervisor extends EventEmitter {
    */
   private terminateSkeletonProcess(): void {
     this.removeGatewayFatalListener();
+    this.unsubscribeStallSources();
     this.isTerminating = true;
 
     // Abort any in-flight headless turn before tearing the Skeleton down.
@@ -1720,7 +2221,7 @@ export class SkeletonSupervisor extends EventEmitter {
  * Factory function to create a new SkeletonSupervisor.
  */
 export function createSkeletonSupervisor(
-  options: SkeletonSupervisorOptions
+  options: SkeletonSupervisorConstructorOptions
 ): SkeletonSupervisor {
   return new SkeletonSupervisor(options);
 }

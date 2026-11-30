@@ -82,7 +82,7 @@ export function CommandRow({ row, onViewOutput }: CommandRowProps) {
   const exitCodePillStyle = !hasExitCode
     ? "border-[var(--border-hairline)] bg-[var(--bg-slab)] text-[var(--fg-ash)]"
     : row.exitCode === 0
-    ? "border-[var(--necromancy-emerald-border)] bg-[var(--necromancy-emerald-dim)] text-[var(--state-risen-fg)]"
+    ? "border-[var(--state-risen-border)] bg-[var(--state-risen-bg)] text-[var(--state-risen-fg)]"
     : "border-[var(--crimson-seal-border)] bg-[var(--crimson-seal-dim)] text-[var(--state-fail-fg)]";
 
   // A row that never executed because the run hit its time limit is labelled

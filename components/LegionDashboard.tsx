@@ -22,6 +22,7 @@ import { announceRunPhase } from "@/lib/ui/run-phase-bus";
 import { rememberInviteCode } from "@/lib/ui/invite-session";
 import { describeOutcome, routes } from "@/lib/ui/run-routes";
 import { useRunStream } from "@/lib/ui/use-run-stream";
+import { ReplayStage } from "@/components/replay/ReplayStage";
 import { LegionWaitingRoomCard } from "./LegionWaitingRoomCard";
 import { LegionSkeletonCard, type SkeletonData } from "./LegionSkeletonCard";
 import { LegionApprovalCard } from "./LegionApprovalCard";
@@ -31,7 +32,7 @@ import { LegionNecromancerChannel } from "./LegionNecromancerChannel";
 import { LegionRunControls } from "./LegionRunControls";
 import { TaskGraph, type TaskNode } from "./TaskGraph";
 import { TaskTable } from "./TaskTable";
-import { CryptOrnament } from "./ui/CryptOrnament";
+import { SealBadge } from "./ui/SealBadge";
 import { StateGlyph } from "./ui/StateGlyph";
 import { StatusPill } from "./ui/StatusPill";
 
@@ -79,7 +80,7 @@ export function LegionDashboard({
 }: LegionDashboardProps) {
   // The run's event log is the single source of state for this screen: stored
   // events first, then the live stream, de-duplicated by seq.
-  const { view, loading, reconnecting, loadError, refresh } = useRunStream(runId, {
+  const { view, loading, reconnecting, loadError, refresh, events: streamEvents } = useRunStream(runId, {
     initialEvents,
   });
 
@@ -358,11 +359,6 @@ export function LegionDashboard({
         className="crypt-panel-engraved rounded-2xl p-6 sm:p-8 border-l-4 border-l-[var(--crimson-seal)] space-y-5"
       >
         <div className="flex items-start gap-4">
-          <CryptOrnament
-            kind="wax-seal"
-            sealed={false}
-            className="w-9 h-9 text-[var(--crimson-seal)] shrink-0 mt-0.5"
-          />
           <div className="space-y-2">
             <StatusPill
               tone="crimson"
@@ -394,7 +390,7 @@ export function LegionDashboard({
   const doneAccent =
     outcome.tone === "emerald"
       ? {
-          border: "border-[var(--necromancy-emerald-border)]",
+          border: "border-[var(--state-risen-border)]",
           seal: "text-[var(--state-risen-fg)]",
         }
       : outcome.tone === "amber"
@@ -464,6 +460,12 @@ export function LegionDashboard({
           Object.keys(view.budgetPercents).length > 0 ? view.budgetPercents : null
         }
       />
+
+      {phase !== "queued" && streamEvents.length > 0 && (
+        <section data-testid="legion-stage" aria-label="Live run stage">
+          <ReplayStage events={streamEvents} live />
+        </section>
+      )}
 
       {/* Run Controls */}
       <LegionRunControls
@@ -600,10 +602,10 @@ export function LegionDashboard({
         >
           <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
             <div className="flex items-start gap-3.5">
-              <CryptOrnament
-                kind="wax-seal"
-                sealed={outcome.tone === "emerald"}
-                className={`w-8 h-8 ${doneAccent.seal} mt-0.5 shrink-0`}
+              <SealBadge
+                variant={outcome.tone === "emerald" ? "check" : "shield"}
+                size={32}
+                className="mt-0.5 shrink-0"
               />
               <div>
                 <h2 className="t-h2 text-lg sm:text-xl font-bold text-[var(--fg-bone)]">
@@ -832,7 +834,7 @@ export function LegionDashboard({
             </section>
 
             {/* Necromancer Channel */}
-            <LegionNecromancerChannel entries={view.channel} />
+            <LegionNecromancerChannel entries={view.channel} runDone={isDone} />
           </div>
         </div>
       )}

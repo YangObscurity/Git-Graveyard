@@ -71,8 +71,18 @@ function formatTaskId(id: unknown): string {
  *   - hard: yes|no
  *   - rules: <comma-separated or empty>
  */
+export interface RenderPactOptions {
+  /**
+   * Include optional re-plan `supersedes` metadata bullets. Defaults to `false`
+   * so `parsePact(renderPact(tasks))` round-trips cleanly under the default
+   * strict Pact grammar (Requirements 12.12, 12.13).
+   */
+  includeSupersedes?: boolean;
+}
+
 export function renderTask(
-  task: Partial<PactTask> | Record<string, unknown>
+  task: Partial<PactTask> | Record<string, unknown>,
+  options?: RenderPactOptions
 ): string {
   const t = task as Record<string, unknown>;
   const id = formatTaskId(t.id);
@@ -127,6 +137,13 @@ export function renderTask(
   const rulesLine =
     rulesList.length > 0 ? `  - rules: ${rulesList.join(", ")}` : "  - rules:";
 
+  const supersedesRaw =
+    options?.includeSupersedes === true && typeof t.supersedes === "string"
+      ? t.supersedes.trim()
+      : "";
+  const supersedesLine =
+    supersedesRaw.length > 0 ? `  - supersedes: ${supersedesRaw}` : "";
+
   return [
     header,
     roleLine,
@@ -135,6 +152,7 @@ export function renderTask(
     acceptLine,
     hardLine,
     rulesLine,
+    ...(supersedesLine ? [supersedesLine] : []),
   ].join("\n");
 }
 
@@ -161,12 +179,15 @@ function extractTasks(input: PactInput): PactTask[] {
  * Pure function rendering a parsed Pact data model back into tasks.md text.
  * Requirements: 12.12, 12.13.
  */
-export function renderPact(pact: PactInput): string {
+export function renderPact(
+  pact: PactInput,
+  options?: RenderPactOptions
+): string {
   const tasks = extractTasks(pact);
   if (tasks.length === 0) {
     return "";
   }
-  return tasks.map((t) => renderTask(t)).join("\n\n") + "\n";
+  return tasks.map((t) => renderTask(t, options)).join("\n\n") + "\n";
 }
 
 /**

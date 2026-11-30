@@ -287,7 +287,7 @@ describe("F06c: Argv of create with registered policy (Requirement 21.1 to 21.9,
       // Scratch space tmpfs with disk limit
       assert.ok(createArgv.includes("--tmpfs"), "Must configure tmpfs (Req 21.4)");
       const tmpfsIdx = createArgv.indexOf("--tmpfs");
-      assert.equal(createArgv[tmpfsIdx + 1], "/tmp:size=1024m");
+      assert.equal(createArgv[tmpfsIdx + 1], "/tmp:rw,exec,nosuid,nodev,size=1024m");
 
       // Non-root user
       assert.ok(createArgv.includes("--user"), "Must specify non-root user (Req 21.3)");
@@ -1307,7 +1307,7 @@ describe("F07: Rule 4 - tmpfs size limit from spec disk limit (Requirement 21.4)
       const argv = calls[0].argv;
       const tmpfsIdx = argv.indexOf("--tmpfs");
       assert.notEqual(tmpfsIdx, -1, "--tmpfs must be present");
-      assert.equal(argv[tmpfsIdx + 1], "/tmp:size=2048m", "tmpfs size must match spec diskMiB");
+      assert.equal(argv[tmpfsIdx + 1], "/tmp:rw,exec,nosuid,nodev,size=2048m", "tmpfs size must match spec diskMiB");
     } finally {
       releaseRunNetworkPolicy(runId);
     }

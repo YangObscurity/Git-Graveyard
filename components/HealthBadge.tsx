@@ -30,7 +30,7 @@ const STATUS_STYLE_MAP: Record<string, string> = {
   loading:
     "bg-[var(--bg-slab)] border-[var(--border-engraved)] text-[var(--fg-ash)] shadow-[inset_0_1px_0_rgba(241,236,226,0.05)]",
   open:
-    "bg-[var(--necromancy-emerald-dim)] border-[var(--necromancy-emerald-border)] text-[var(--state-risen-fg)] shadow-[inset_0_1px_0_rgba(241,236,226,0.06),0_0_18px_-6px_rgba(16,185,129,0.4)]",
+    "bg-[var(--state-risen-bg)] border-[var(--state-risen-border)] text-[var(--state-risen-fg)] shadow-[inset_0_1px_0_rgba(241,236,226,0.06),0_0_18px_-6px_rgba(16,185,129,0.4)]",
   queue:
     "bg-[var(--arcane-amber-dim)] border-[var(--arcane-amber-border)] text-[var(--state-wait-fg)] shadow-[inset_0_1px_0_rgba(241,236,226,0.06),0_0_18px_-6px_rgba(245,158,11,0.35)]",
   paused:

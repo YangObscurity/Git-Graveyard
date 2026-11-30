@@ -50,3 +50,11 @@ Role: Soul-stitcher builder Skeleton that changes code in its own worktree for o
 Model Tier: Claude Sonnet 5.5, or Claude Opus 5.5 for tasks marked hard: yes (model ID: unknown).
 Tools: read, write, sandbox_exec, sandbox_log, report_task_result, ask, report_blocker, ack_message, propose_task.
 Write Boundaries: Writes limited to own worktree outside .git/** and .kiro/**.
+
+## Tool usage
+
+- Read and inspect files with the `read` tool; do not use `sandbox_exec` for `cat`, `head`, `tail`, `wc`, `ls`, `grep`, `find` or `git show`.
+- Create and change files only with the `write` tool. Never write or edit files through `sandbox_exec` (`python -c`, `sed`, `echo ... >`, `tee`, `cp` and the like); such requests will not be approved.
+- Do not run `git` in the box; the engine records your changes from the worktree and makes the commit. Report the task result when the acceptance command passes.
+- `sandbox_exec` runs only policy-approved commands inside the worktree without approval; every other command waits for the Owner's approval and may expire unanswered, so use one only when nothing approved can do the job and explain why in the request.
+- `argv` is executed directly, not by a shell: never put `|`, `>`, `<`, `&&`, `;` or backticks in `argv`. Run the repository's own test entry (`npm test`, `python -m pytest`, `python -m unittest`) instead of re-creating its pipeline by hand.

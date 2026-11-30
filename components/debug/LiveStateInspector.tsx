@@ -112,7 +112,7 @@ function KeyValueGrid({
   rows: Array<{ label: string; value: unknown; tone?: StatusPillProps["tone"] }>;
 }) {
   return (
-    <dl className="grid grid-cols-1 gap-1 text-[11px]">
+    <dl className="grid grid-cols-1 gap-1 text-xs">
       {rows.map((row) => (
         <div
           key={row.label}
@@ -180,7 +180,7 @@ function SelectedRunStreamParityCard({
 
   return (
     <div className="crypt-well p-3 space-y-2">
-      <div className="text-[10px] uppercase tracking-wider text-dust">
+      <div className="text-xs uppercase tracking-wider text-dust">
         Backend vs Reducer Parity
       </div>
       <KeyValueGrid
@@ -470,7 +470,7 @@ export function LiveStateInspector() {
       <section className="crypt-panel p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs uppercase tracking-wider font-semibold text-emerald-300">
+            <span className="text-xs uppercase tracking-wider font-semibold text-bone">
               Live Runtime State Inspector
             </span>
             <StatusPill
@@ -493,7 +493,7 @@ export function LiveStateInspector() {
               pulse={autoPoll}
             />
             {lastFetchedAt ? (
-              <span className="text-[11px] text-dust">
+              <span className="text-xs text-dust">
                 Updated {new Date(lastFetchedAt).toLocaleTimeString()}
               </span>
             ) : null}
@@ -721,7 +721,7 @@ export function LiveStateInspector() {
             <h3 className="text-xs font-semibold text-bone uppercase">
               Toolchain Probes (git, docker, kiroCli, wasmTreeSitter, monacoAssets)
             </h3>
-            <span className="text-[11px] text-dust">
+            <span className="text-xs text-dust">
               {toolchainEntries.length} reported
             </span>
           </div>
@@ -740,13 +740,13 @@ export function LiveStateInspector() {
                 return (
                   <div key={name} className="crypt-well p-2.5 space-y-1">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-semibold text-bone">{name}</span>
+                      <span className="text-xs font-semibold text-bone">{name}</span>
                       <StatusPill
                         tone={available ? "emerald" : "crimson"}
                         label={available ? "ok" : "missing"}
                       />
                     </div>
-                    <div className="text-[10px] text-ash break-words">{detail}</div>
+                    <div className="text-xs text-ash break-words">{detail}</div>
                   </div>
                 );
               })}
@@ -762,7 +762,7 @@ export function LiveStateInspector() {
             <h2 className="text-xs uppercase tracking-wider text-bone font-semibold">
               2. Real Runs Selector &amp; Deep Parity Inspector
             </h2>
-            <p className="text-[11px] text-ash mt-0.5">
+            <p className="text-xs text-ash mt-0.5">
               Select a recorded/live run or enter any runId to inspect sequence integrity, reducer parity, artifacts, and live SSE stream.
             </p>
           </div>
@@ -774,7 +774,7 @@ export function LiveStateInspector() {
               value={runInput}
               onChange={(e) => setRunInput(e.target.value)}
               placeholder="Enter runId..."
-              className="crypt-well px-2.5 py-1.5 text-xs text-bone placeholder:text-dust focus:outline-none focus:border-emerald-400/50"
+              className="crypt-well px-2.5 py-1.5 text-xs text-bone placeholder:text-dust focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
             />
             <button
               type="submit"
@@ -788,7 +788,7 @@ export function LiveStateInspector() {
 
         {/* Recent Runs Chips */}
         <div className="space-y-2">
-          <div className="text-[10px] uppercase tracking-wider text-dust">
+          <div className="text-xs uppercase tracking-wider text-dust">
             Recent Runs ({diagnostics?.recentRuns.length ?? 0})
           </div>
           {!diagnostics || diagnostics.recentRuns.length === 0 ? (
@@ -811,7 +811,7 @@ export function LiveStateInspector() {
                     }}
                     className={`text-left p-2.5 rounded border transition-colors cursor-pointer space-y-1 ${
                       isSelected
-                        ? "bg-emerald-950/45 border-[var(--necromancy-emerald-border)]"
+                        ? "bg-[var(--kiro-purple-soft)] border-[var(--kiro-purple)]"
                         : "crypt-well hover:border-white/25"
                     }`}
                   >
@@ -824,10 +824,10 @@ export function LiveStateInspector() {
                         label={run.outcome || run.phase || "unknown"}
                       />
                     </div>
-                    <div className="text-[10px] text-ash truncate">
+                    <div className="text-xs text-ash truncate">
                       {run.repository || "unknown repository"}
                     </div>
-                    <div className="flex flex-wrap gap-x-2.5 text-[10px] text-dust">
+                    <div className="flex flex-wrap gap-x-2.5 text-xs text-dust">
                       <span>phase:{run.phase ?? "-"}</span>
                       <span>ev:{run.eventCount ?? 0}</span>
                       <span>seq:{run.lastSeq ?? 0}</span>
@@ -848,7 +848,7 @@ export function LiveStateInspector() {
           >
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs font-semibold text-emerald-300">
+                <span className="text-xs font-semibold text-bone">
                   Inspecting: {selectedRunId}
                 </span>
                 {runLoading && <StatusPill tone="neutral" label="loading" pulse />}
@@ -866,16 +866,16 @@ export function LiveStateInspector() {
 
               {/* Clickable Stage Routes */}
               <div className="flex flex-wrap items-center gap-2">
-                <Link href={routes.pact(selectedRunId)} className="crypt-btn-ghost px-2.5 py-1 rounded text-[11px]">
+                <Link href={routes.pact(selectedRunId)} className="crypt-btn-ghost px-2.5 py-1 rounded text-xs">
                   Pact
                 </Link>
-                <Link href={routes.legion(selectedRunId)} className="crypt-btn-ghost px-2.5 py-1 rounded text-[11px]">
+                <Link href={routes.legion(selectedRunId)} className="crypt-btn-ghost px-2.5 py-1 rounded text-xs">
                   Legion
                 </Link>
-                <Link href={routes.relic(selectedRunId)} className="crypt-btn-ghost px-2.5 py-1 rounded text-[11px]">
+                <Link href={routes.relic(selectedRunId)} className="crypt-btn-ghost px-2.5 py-1 rounded text-xs">
                   Reliquary
                 </Link>
-                <Link href={routes.replay(selectedRunId)} className="crypt-btn-primary px-2.5 py-1 rounded text-[11px]">
+                <Link href={routes.replay(selectedRunId)} className="crypt-btn-primary px-2.5 py-1 rounded text-xs">
                   Replay
                 </Link>
               </div>
@@ -897,7 +897,7 @@ export function LiveStateInspector() {
 
               {/* Sequence Integrity */}
               <div className="crypt-well p-3 space-y-2">
-                <div className="text-[10px] uppercase tracking-wider text-dust">
+                <div className="text-xs uppercase tracking-wider text-dust">
                   Sequence Integrity &amp; Counts
                 </div>
                 <KeyValueGrid
@@ -927,11 +927,11 @@ export function LiveStateInspector() {
 
               {/* Artifact SHA-256 Status */}
               <div className="crypt-well p-3 space-y-2">
-                <div className="text-[10px] uppercase tracking-wider text-dust">
+                <div className="text-xs uppercase tracking-wider text-dust">
                   Artifact SHA-256 Status ({artifacts.length})
                 </div>
                 {artifacts.length === 0 ? (
-                  <div className="text-[11px] text-ash">
+                  <div className="text-xs text-ash">
                     No artifact entries reported for this run.
                   </div>
                 ) : (
@@ -951,7 +951,7 @@ export function LiveStateInspector() {
                           : undefined;
                       const byteSize = typeof (art.byteSize ?? art.size) === "number" ? Number(art.byteSize ?? art.size) : null;
                       return (
-                        <div key={`${label}-${idx}`} className="p-2 rounded bg-black/30 border border-white/10 space-y-0.5 text-[10px]">
+                        <div key={`${label}-${idx}`} className="p-2 rounded bg-black/30 border border-white/10 space-y-0.5 text-xs">
                           <div className="flex items-center justify-between gap-2">
                             <span className="font-semibold text-bone truncate">{label}</span>
                             <StatusPill
@@ -995,17 +995,17 @@ export function LiveStateInspector() {
             {/* Latest Events */}
             {runDiag?.latestEvents && runDiag.latestEvents.length > 0 && (
               <div className="crypt-well p-3 space-y-2">
-                <div className="text-[10px] uppercase tracking-wider text-dust">
+                <div className="text-xs uppercase tracking-wider text-dust">
                   Latest Events ({runDiag.latestEvents.length})
                 </div>
-                <div className="max-h-52 overflow-y-auto space-y-1 text-[11px]">
+                <div className="max-h-52 overflow-y-auto space-y-1 text-xs">
                   {runDiag.latestEvents.map((ev, i) => (
                     <div
                       key={`${String(ev.seq ?? i)}-${i}`}
                       className="flex items-start justify-between gap-3 py-1 border-b border-white/[0.05] last:border-b-0"
                     >
                       <div className="flex items-center gap-2 shrink-0">
-                        <span className="text-emerald-300">#{String(ev.seq ?? "?")}</span>
+                        <span className="text-parchment font-semibold">#{String(ev.seq ?? "?")}</span>
                         <span className="text-bone font-semibold">{String(ev.kind ?? "")}</span>
                         {ev.actor ? <span className="text-dust">[{String(ev.actor)}]</span> : null}
                       </div>
@@ -1028,7 +1028,7 @@ export function LiveStateInspector() {
             <h2 className="text-xs uppercase tracking-wider text-bone font-semibold">
               3. API Endpoint Probe Matrix
             </h2>
-            <p className="text-[11px] text-ash">
+            <p className="text-xs text-ash">
               One-click live HTTP probes reporting status code, latency (ms), and raw JSON output.
             </p>
           </div>
@@ -1062,7 +1062,7 @@ export function LiveStateInspector() {
                 data-testid={`live-probe-btn-${ep.key}`}
                 disabled={disabled}
                 onClick={() => void handleProbe(ep.key, ep.url)}
-                className="crypt-btn-ghost px-3 py-1.5 rounded text-[11px] flex items-center gap-2"
+                className="crypt-btn-ghost px-3 py-1.5 rounded text-xs flex items-center gap-2"
               >
                 <span>{ep.label}</span>
                 {rec && (
@@ -1078,8 +1078,8 @@ export function LiveStateInspector() {
 
         {activeProbeKey && probeResults[activeProbeKey] && (
           <div className="crypt-well p-3 space-y-1.5">
-            <div className="flex items-center justify-between text-[11px]">
-              <span className="text-emerald-300 font-semibold">
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-bone font-semibold">
                 {probeResults[activeProbeKey].url}
               </span>
               <span className="text-ash">
@@ -1087,7 +1087,7 @@ export function LiveStateInspector() {
                 {probeResults[activeProbeKey].latencyMs}ms
               </span>
             </div>
-            <pre className="text-[11px] text-parchment max-h-60 overflow-auto whitespace-pre-wrap break-words">
+            <pre className="text-xs text-parchment max-h-60 overflow-auto whitespace-pre-wrap break-words">
               {formatJson(probeResults[activeProbeKey].payload ?? probeResults[activeProbeKey].error)}
             </pre>
           </div>
@@ -1105,7 +1105,7 @@ export function LiveStateInspector() {
               <h2 className="text-xs uppercase tracking-wider text-bone font-semibold">
                 4. Dev Sandbox Driver Panel (POST /api/debug/sim)
               </h2>
-              <p className="text-[11px] text-ash">
+              <p className="text-xs text-ash">
                 Mint dev invite codes, step simulated runs, or seed recorded runs into the local store.
               </p>
             </div>
@@ -1122,7 +1122,7 @@ export function LiveStateInspector() {
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
             {/* Mint Invite Code */}
             <div className="crypt-well p-3 space-y-2">
-              <div className="text-[11px] font-semibold text-parchment">
+              <div className="text-xs font-semibold text-parchment">
                 Mint Dev Invite Code
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -1161,7 +1161,7 @@ export function LiveStateInspector() {
 
             {/* Step Simulated Run */}
             <div className="crypt-well p-3 space-y-2">
-              <div className="text-[11px] font-semibold text-parchment">
+              <div className="text-xs font-semibold text-parchment">
                 Step Simulated Run
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -1206,8 +1206,8 @@ export function LiveStateInspector() {
 
           {simResult && (
             <div className="crypt-well p-3 space-y-1">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="text-emerald-300 font-semibold">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-bone font-semibold">
                   Last Sim Result
                 </span>
                 <StatusPill
@@ -1215,7 +1215,7 @@ export function LiveStateInspector() {
                   label={`${simResult.status ?? "err"} · ${simResult.latencyMs}ms`}
                 />
               </div>
-              <pre className="text-[11px] text-parchment max-h-40 overflow-auto whitespace-pre-wrap break-words">
+              <pre className="text-xs text-parchment max-h-40 overflow-auto whitespace-pre-wrap break-words">
                 {formatJson(simResult.payload ?? simResult.error)}
               </pre>
             </div>
@@ -1230,7 +1230,7 @@ export function LiveStateInspector() {
             <h2 className="text-xs uppercase tracking-wider text-bone font-semibold">
               5. Live DOM [data-ui-element] Registry &amp; Client State
             </h2>
-            <p className="text-[11px] text-ash">
+            <p className="text-xs text-ash">
               Route: {clientState.pathname}
               {clientState.search} · Active Streams: {clientState.activeRuns.length} · Theme Tokens: {themeTokenCount}
             </p>
@@ -1245,8 +1245,8 @@ export function LiveStateInspector() {
         </div>
 
         <div className="crypt-well overflow-x-auto max-h-64 overflow-y-auto">
-          <table className="w-full text-left text-[11px]">
-            <thead className="border-b border-white/10 text-dust uppercase text-[10px]">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-white/10 text-dust uppercase text-xs">
               <tr>
                 <th className="p-2">data-ui-element</th>
                 <th className="p-2">state</th>
@@ -1269,7 +1269,7 @@ export function LiveStateInspector() {
                     key={`${el.element}-${el.testId ?? idx}-${idx}`}
                     className="border-b border-white/[0.05] last:border-b-0"
                   >
-                    <td className="p-2 text-emerald-300 font-semibold">{el.element}</td>
+                    <td className="p-2 text-bone font-semibold">{el.element}</td>
                     <td className="p-2 text-parchment">{el.state ?? "-"}</td>
                     <td className="p-2 text-ash">{el.variant ?? "-"}</td>
                     <td className="p-2 text-ash">{el.testId ?? "-"}</td>

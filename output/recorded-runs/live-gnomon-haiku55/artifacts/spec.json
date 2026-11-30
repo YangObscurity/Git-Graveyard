@@ -1,0 +1,9 @@
+{
+  "schemaVersion": "v1",
+  "runId": "live-gnomon-haiku55",
+  "files": {
+    "requirements.md": "",
+    "design.md": "",
+    "tasks.md": "- [ ] T1. Repair the test pipeline: replace `process.stdout.on('error', process.exit)` with a handler that exits with a numeric code in cli.js and test/timer.js, and fix the timer/validator comparison so `npm test` exits 0\n  - role: soul-stitcher\n  - depends:\n  - files: cli.js, test/timer.js, test/validator.js\n  - accept: npm test\n  - hard: yes\n  - rules:\n"
+  }
+}

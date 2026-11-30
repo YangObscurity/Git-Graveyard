@@ -178,6 +178,7 @@ export interface ReportStepInput {
 
   readonly installPassed?: boolean | null;
   readonly buildPassed?: boolean | null;
+  readonly hasBuild?: boolean | null;
   readonly testsPassed?: boolean | null;
   readonly hasTests?: boolean | null;
   readonly repoHasTests?: boolean | null;
@@ -503,10 +504,11 @@ export function buildVerifyResultArtifact(
     } else if (typeof verifyInput.passed === "boolean") {
       ok = verifyInput.passed;
     } else {
-      const installOk = verifyInput.installPassed !== false;
-      const buildOk = verifyInput.buildPassed !== false;
+      const installOk = verifyInput.installPassed === true;
+      const buildOk =
+        verifyInput.hasBuild === false || verifyInput.buildPassed === true;
       const testsOk =
-        verifyInput.hasTests === false || verifyInput.testsPassed !== false;
+        verifyInput.hasTests === false || verifyInput.testsPassed === true;
       ok = installOk && buildOk && testsOk;
     }
     passed = typeof verifyInput.passed === "boolean" ? verifyInput.passed : ok;
@@ -636,6 +638,61 @@ export function stripScribeNarrative(text: string): string {
   return text;
 }
 
+function nonEmptyOrNotRecorded(value: unknown): string {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed.length > 0) {
+      return trimmed;
+    }
+  }
+  return "not recorded";
+}
+
+function firstNonEmptyOrNotRecorded(...values: unknown[]): string {
+  for (const value of values) {
+    const resolved = nonEmptyOrNotRecorded(value);
+    if (resolved !== "not recorded") {
+      return resolved;
+    }
+  }
+  return "not recorded";
+}
+
+function isNoBuildScriptRow(row: unknown): boolean {
+  if (!row || typeof row !== "object") {
+    return false;
+  }
+  const rec = row as Record<string, unknown>;
+  const status = typeof rec.status === "string" ? rec.status.trim().toLowerCase() : "";
+  const reason = typeof rec.reason === "string" ? rec.reason.trim().toLowerCase() : "";
+  return status === "not run" && reason === "no build script";
+}
+
+function deathCertificateHasNoBuildScript(
+  dc: DeathCertificate | Record<string, unknown> | null | undefined
+): boolean {
+  if (!dc || typeof dc !== "object") {
+    return false;
+  }
+  const rec = dc as Record<string, unknown>;
+  if (isNoBuildScriptRow(rec.build)) {
+    return true;
+  }
+  if (Array.isArray(rec.rows)) {
+    for (const row of rec.rows) {
+      if (
+        row &&
+        typeof row === "object" &&
+        (row as Record<string, unknown>).step === "build" &&
+        isNoBuildScriptRow(row)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * Builds report artifacts: report.json and report.md without the Scribe narrative.
  * Pure function: operates strictly in memory.
@@ -647,8 +704,19 @@ export function buildReportArtifact(
   verifyResultData: Record<string, unknown>
 ): ReportArtifactData {
   const { runId } = input;
-  const baseSha = input.baseSha ?? "unknown";
-  const headSha = input.headSha ?? input.integrationHead ?? "unknown";
+  const owner = nonEmptyOrNotRecorded(input.owner);
+  const repo = nonEmptyOrNotRecorded(input.repo);
+  const repositoryLabel =
+    owner === "not recorded" && repo === "not recorded"
+      ? "not recorded"
+      : `${owner}/${repo}`;
+  const baseSha = nonEmptyOrNotRecorded(input.baseSha);
+  const headSha = firstNonEmptyOrNotRecorded(
+    input.headSha,
+    input.integrationHead
+  );
+  const resolvedEngineVersion = nonEmptyOrNotRecorded(input.engineVersion);
+  const asOf = nonEmptyOrNotRecorded(input.asOf);
 
   // Summarize tasks
   const taskSummary = summarizeTaskStates(input.tasks);
@@ -700,12 +768,12 @@ export function buildReportArtifact(
   const reportJsonObject: Record<string, unknown> = {
     schemaVersion: "v1",
     runId,
-    owner: input.owner ?? "unknown",
-    repo: input.repo ?? "unknown",
+    owner,
+    repo,
     baseSha,
     headSha,
-    engineVersion: input.engineVersion ?? "unknown",
-    asOf: input.asOf ?? "unknown",
+    engineVersion: resolvedEngineVersion,
+    asOf,
     outcome,
     taskSummary,
     findings,
@@ -724,14 +792,14 @@ export function buildReportArtifact(
     `# Run Report: ${runId}`,
     "",
     `- **Outcome:** ${outcome}`,
-    `- **Repository:** ${input.owner ?? "unknown"}/${input.repo ?? "unknown"}`,
+    `- **Repository:** ${repositoryLabel}`,
     `- **Base SHA:** \`${baseSha}\``,
     `- **Integration Head:** \`${headSha}\``,
-    `- **Engine Version:** \`${input.engineVersion ?? "unknown"}\``,
+    `- **Engine Version:** \`${resolvedEngineVersion}\``,
     "",
     "## Findings",
     "",
-    `Tasks total: ${taskSummary.total}, merged: ${taskSummary.merged}, failed: ${taskSummary.failed}, skipped: ${taskSummary.skipped}.`,
+    `Tasks total: ${taskSummary.total}, merged: ${taskSummary.merged}, failed: ${taskSummary.failed}, skipped: ${taskSummary.skipped}, superseded: ${taskSummary.superseded}.`,
     "",
   ];
 
@@ -771,13 +839,30 @@ export function buildReportArtifact(
     );
   }
 
+  const buildHasNoScriptFromCert =
+    (verifyResultData.hasBuild === null ||
+      verifyResultData.hasBuild === undefined) &&
+    input.hasBuild !== true &&
+    deathCertificateHasNoBuildScript(input.deathCertificate);
+
+  const buildStatusText =
+    verifyResultData.hasBuild === false || input.hasBuild === false
+      ? "not run (no build script)"
+      : verifyResultData.buildPassed === false
+        ? "failed (cmd:build)"
+        : buildHasNoScriptFromCert
+          ? "not run (no build script)"
+          : verifyResultData.buildPassed === true
+            ? "passed (cmd:build)"
+            : "not run";
+
   markdownLines.push(
     "",
     "## Verification",
     "",
     `- Overall verification: ${verifyResultData.passed ? "passed (cmd:verify)" : "failed (cmd:verify)"}`,
     `- Install: ${verifyResultData.installPassed === true ? "passed (cmd:install)" : verifyResultData.installPassed === false ? "failed (cmd:install)" : "not run"}`,
-    `- Build: ${verifyResultData.hasBuild === false ? "not run (no build script)" : verifyResultData.buildPassed === true ? "passed (cmd:build)" : verifyResultData.buildPassed === false ? "failed (cmd:build)" : "not run"}`,
+    `- Build: ${buildStatusText}`,
     `- Tests: ${verifyResultData.testsPassed === true ? "passed (cmd:test)" : verifyResultData.testsPassed === false ? "failed (cmd:test)" : verifyResultData.hasTests === false ? "no tests found" : "not run"}`,
     "",
     "## Scribe's reading",
@@ -878,10 +963,14 @@ export function buildReportStepArtifacts(
   );
 
   // 4. Build Verify Result artifacts
-  const verifyResult = buildVerifyResultArtifact(
-    runId,
-    input.verifyResult ?? input.verify
-  );
+  const verifyArg =
+    verifyInput &&
+    typeof verifyInput === "object" &&
+    verifyInput.hasBuild === undefined &&
+    input.hasBuild !== undefined
+      ? { ...verifyInput, hasBuild: input.hasBuild }
+      : verifyInput;
+  const verifyResult = buildVerifyResultArtifact(runId, verifyArg);
 
   // 5. Build Report artifacts (strictly without Scribe narrative)
   const report = buildReportArtifact(input, outcome, verifyResult.data);

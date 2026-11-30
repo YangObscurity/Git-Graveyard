@@ -22,7 +22,7 @@ export interface TaskGraphProps {
 }
 
 const NODE_WIDTH = 208;
-const NODE_HEIGHT = 82;
+const NODE_HEIGHT = 92;
 const COL_GAP = 52;
 const ROW_GAP = 22;
 const PADDING = 16;
@@ -100,7 +100,7 @@ function layout(tasks: TaskNode[]): { positioned: Positioned[]; width: number; h
 function verdictToneClass(verdict?: string | null): string {
   const v = (verdict ?? "").toLowerCase();
   if (v === "approve" || v === "approved" || v === "pass")
-    return "border-[var(--necromancy-emerald-border)] bg-[var(--necromancy-emerald-dim)] text-[var(--state-risen-fg)]";
+    return "border-[var(--state-risen-border)] bg-[var(--state-risen-bg)] text-[var(--state-risen-fg)]";
   if (v === "reject" || v === "rejected" || v === "fail" || v === "failed")
     return "border-[var(--crimson-seal-border)] bg-[var(--crimson-seal-dim)] text-[var(--state-fail-fg)]";
   return "border-[var(--arcane-amber-border)] bg-[var(--arcane-amber-dim)] text-[var(--state-wait-fg)]";
@@ -120,11 +120,11 @@ function normalizeGraphNodeState(state: string): string {
 function stateToneClass(state: string): string {
   const normalized = normalizeGraphNodeState(state);
   if (normalized === "merged")
-    return "border-[var(--necromancy-emerald-border)] border-t-[var(--necromancy-emerald)]";
+    return "border-[var(--state-risen-border)] border-t-[var(--state-risen)]";
   if (normalized === "failed" || normalized === "rejected")
     return "border-[var(--crimson-seal-border)] border-t-[var(--crimson-seal)]";
   if (normalized === "running")
-    return "border-[var(--necromancy-emerald-border)] border-t-[var(--necromancy-emerald-bright)]";
+    return "border-[var(--spectral-violet-border)] border-t-[var(--kiro-purple)]";
   if (normalized === "in_review")
     return "border-[var(--arcane-amber-border)] border-t-[var(--arcane-amber)]";
   return "border-[var(--border-engraved)] border-dashed";
@@ -143,6 +143,21 @@ export function taskVerdictIndicator(verdict?: string | null): string {
   if (v === "approve" || v === "approved" || v === "pass") return "✓";
   if (v === "reject" || v === "rejected" || v === "fail" || v === "failed") return "✕";
   return "…";
+}
+
+/**
+ * The Warden badge for a task. A merged task was approved (the merge only
+ * happens after an approve verdict), so it never shows "pending".
+ */
+export function taskVerdictLabel(
+  verdict: string | null | undefined,
+  state: string
+): string {
+  const v = (verdict ?? "").toLowerCase();
+  if (v === "approve" || v === "approved" || v === "pass") return "approved";
+  if (v === "reject" || v === "rejected" || v === "fail" || v === "failed") return "rejected";
+  if (normalizeGraphNodeState(state) === "merged") return "approved";
+  return "pending";
 }
 
 /**
@@ -220,7 +235,14 @@ export function TaskGraph({ tasks, selectedTaskId, onSelectTask }: TaskGraphProp
           const selected = selectedTaskId === t.taskId;
           const rovingProps = getItemProps(t.taskId, index);
           const stateIcon = taskStateIndicator(t.state);
-          const verdictIcon = taskVerdictIndicator(t.verdict);
+          const verdictLabel = taskVerdictLabel(t.verdict, t.state);
+          const verdictIcon = taskVerdictIndicator(
+            verdictLabel === "approved"
+              ? "approve"
+              : verdictLabel === "rejected"
+              ? "reject"
+              : t.verdict
+          );
           const normalizedState = normalizeGraphNodeState(t.state);
           const stateColor =
             normalizedState === "merged" || normalizedState === "running"
@@ -266,6 +288,7 @@ export function TaskGraph({ tasks, selectedTaskId, onSelectTask }: TaskGraphProp
                 t.state
               )} ${selected ? "ring-2 ring-[var(--focus-ring)] ring-offset-2 ring-offset-[var(--bg-abyss)]" : ""}`}
               style={{
+                position: "absolute",
                 left: `${p.x}px`,
                 top: `${p.y}px`,
                 width: `${NODE_WIDTH}px`,
@@ -287,11 +310,15 @@ export function TaskGraph({ tasks, selectedTaskId, onSelectTask }: TaskGraphProp
               </span>
               <span
                 className={`text-xs px-2 py-0.5 rounded-md border inline-flex items-center gap-1 ${verdictToneClass(
-                  t.verdict
+                  verdictLabel === "approved"
+                    ? "approve"
+                    : verdictLabel === "rejected"
+                    ? "reject"
+                    : t.verdict
                 )}`}
               >
                 <span aria-hidden="true">{verdictIcon}</span>
-                <span>Warden: {t.verdict || "pending"}</span>
+                <span>Warden: {verdictLabel}</span>
               </span>
             </button>
           );

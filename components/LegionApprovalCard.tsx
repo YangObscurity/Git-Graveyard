@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { announcePolite, formatExpiryAdvanceWarning } from "./a11y/AriaAnnouncer";
-import { CryptOrnament } from "./ui/CryptOrnament";
+import { SealBadge } from "./ui/SealBadge";
 import { StateGlyph } from "./ui/StateGlyph";
 import { StatusPill } from "./ui/StatusPill";
 
@@ -112,7 +112,7 @@ export function LegionApprovalCard({
     : "pending";
 
   const cardToneClass = isApproved
-    ? "border-[var(--necromancy-emerald-border)]"
+    ? "border-[var(--state-risen-border)]"
     : isRejected
     ? "border-[var(--crimson-seal-border)]"
     : expiryWarning
@@ -141,11 +141,7 @@ export function LegionApprovalCard({
     >
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between border-b border-[var(--border-hairline)] pb-3 gap-2">
         <div className="flex items-center gap-2.5 flex-wrap">
-          <CryptOrnament
-            kind="wax-seal"
-            sealed={!isRejected}
-            className={`w-7 h-7 ${sealColorClass}`}
-          />
+          <SealBadge variant={isApproved ? "check" : "shield"} size={28} />
           <StatusPill
             tone={isApproved ? "emerald" : isRejected ? "crimson" : "amber"}
             pulse={!isResolved && !isExpiredByTime}
@@ -329,7 +325,7 @@ export function LegionApprovalCard({
             onClick={() => onDecision?.(approval.approvalId, "approve_pattern")}
             disabled={buttonsDisabled}
             title={disabledReason}
-            className="crypt-btn-ghost crypt-btn-sm border-[var(--necromancy-emerald-border)] text-[var(--state-risen-fg)]"
+            className="crypt-btn-ghost crypt-btn-sm border-[var(--state-risen-border)] text-[var(--state-risen-fg)]"
           >
             Approve this pattern for the run
           </button>
