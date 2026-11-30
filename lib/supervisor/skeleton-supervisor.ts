@@ -823,6 +823,31 @@ export class SkeletonSupervisor extends EventEmitter {
   }
 
   /**
+   * Throws if this Skeleton was stalled, cancelled, terminated, or failed while
+   * awaiting ACP startup steps in `raise()`.
+   */
+  private assertRaiseActive(): void {
+    if (this.stalled) {
+      throw new SkeletonSupervisorError(
+        "stalled",
+        `Skeleton raise aborted: ${this.stallReason ?? "Skeleton stalled"}`,
+        String(this.role),
+        this.skeletonId
+      );
+    }
+    if (this.isTerminalOrCancelling()) {
+      throw new SkeletonSupervisorError(
+        this.failureReason ?? "cancelled",
+        `Skeleton raise aborted in state '${this.state}'${
+          this.failureError ? `: ${this.failureError}` : ""
+        }`,
+        String(this.role),
+        this.skeletonId
+      );
+    }
+  }
+
+  /**
    * Spawns the Skeleton process and establishes verified ACP session.
    * Requirements: 14.1, 14.2, 15.5-15.8, 16.1-16.9, 41.20, 41.21.
    */
@@ -838,6 +863,7 @@ export class SkeletonSupervisor extends EventEmitter {
       });
     }
 
+    this.assertRaiseActive();
     this.state = "spawning";
 
     try {
@@ -851,6 +877,7 @@ export class SkeletonSupervisor extends EventEmitter {
 
       // Requirement 17.1: Headless Fallback execution channel
       if (this.executionChannel === "Headless_Fallback") {
+        this.assertRaiseActive();
         this.sessionId = `headless-${this.skeletonId}`;
         this.verifiedModelId = getAssignedModelForRole(this.role, { hard: this.options.hard });
         this.verifiedAgent = normalizeRole(this.role) ?? String(this.role);
@@ -909,10 +936,12 @@ export class SkeletonSupervisor extends EventEmitter {
         }
       });
 
+      this.assertRaiseActive();
       this.state = "initializing";
 
       // 3. Send initialize and verify capabilities / login (Requirements 16.5, 16.6, 16.18)
       await this.client.initialize();
+      this.assertRaiseActive();
 
       // 4. Send session/new (Requirements 16.7, 16.8)
       const sessionNewParams = buildSessionNewParams({
@@ -930,6 +959,7 @@ export class SkeletonSupervisor extends EventEmitter {
       });
 
       const sessionResponse = await this.client.sessionNew(sessionNewParams);
+      this.assertRaiseActive();
       this.budgetCaps?.start();
 
       // 7. Verify model allowlist, mode, and gateway before allowing prompts
@@ -940,6 +970,7 @@ export class SkeletonSupervisor extends EventEmitter {
         checkGateway: this.options.checkMcpGateway ?? Boolean(this.options.isGatewayConnected),
         isGatewayConnected: this.options.isGatewayConnected,
       });
+      this.assertRaiseActive();
 
       if (!verification.ok) {
         this.failSkeleton(verification.reason, verification.error);
@@ -969,8 +1000,10 @@ export class SkeletonSupervisor extends EventEmitter {
       await this.emitEvent(raisedEvent);
       return raisedEvent;
     } catch (err: any) {
-      const reason = err?.reason ?? "spawn_failed";
-      this.failSkeleton(reason, err?.message ?? "Failed to raise skeleton");
+      if (!this.isTerminalOrCancelling()) {
+        const reason = err?.reason ?? "spawn_failed";
+        this.failSkeleton(reason, err?.message ?? "Failed to raise skeleton");
+      }
       throw err;
     }
   }
