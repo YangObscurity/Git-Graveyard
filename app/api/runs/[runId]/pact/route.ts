@@ -21,9 +21,11 @@ import {
 } from "@/lib/pact/pact-mutation";
 import { PactService } from "@/lib/pact/pact-service";
 import {
+  isSettingsStoreConfigured,
   resolveActiveOrchestrator,
   resolveEventStore,
   resolveRunStore,
+  resolveSettingsStore,
 } from "@/lib/runtime/store-context";
 import { redactEvent } from "@/lib/security/redactor";
 
@@ -443,7 +445,7 @@ export async function POST(
 
   if (
     (currentPhase === "queued" || currentPhase === "exhume") &&
-    (action === "edit" || action === "approve")
+    (action === "edit" || action === "approve" || action === "revise")
   ) {
     return Response.json(
       {
@@ -453,6 +455,33 @@ export async function POST(
       },
       { status: 409 }
     );
+  }
+
+  if (action === "edit" || action === "revise") {
+    if (pactState.isApproved) {
+      return Response.json(
+        {
+          ok: false,
+          error: "Pact has already been approved and cannot be edited or revised",
+          code: "PACT_ALREADY_APPROVED",
+        },
+        { status: 409 }
+      );
+    }
+    if (
+      currentPhase === "legion" ||
+      currentPhase === "final_check" ||
+      currentPhase === "report"
+    ) {
+      return Response.json(
+        {
+          ok: false,
+          error: `Pact cannot be modified in phase '${currentPhase}'`,
+          code: "INVALID_RUN_PHASE",
+        },
+        { status: 409 }
+      );
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -627,7 +656,27 @@ export async function POST(
       );
     }
 
-    const tasksToApprove = pactState.currentTasks;
+    if (
+      body.pactVersion !== undefined &&
+      pactState.latestVersion > 0 &&
+      body.pactVersion !== pactState.latestVersion
+    ) {
+      return Response.json(
+        {
+          ok: false,
+          error: `Stale Pact version: requested approval for version ${body.pactVersion}, but current Pact is version ${pactState.latestVersion}`,
+          code: "PACT_VERSION_MISMATCH",
+          requestedVersion: body.pactVersion,
+          currentVersion: pactState.latestVersion,
+        },
+        { status: 409 }
+      );
+    }
+
+    const versionToApprove =
+      body.pactVersion ?? (pactState.latestVersion || 1);
+    const pinnedSnapshot = pactState.history.get(versionToApprove);
+    const tasksToApprove = pinnedSnapshot?.tasks ?? pactState.currentTasks;
     if (tasksToApprove.length === 0) {
       return Response.json(
         {
@@ -639,8 +688,6 @@ export async function POST(
       );
     }
 
-    const versionToApprove =
-      body.pactVersion ?? (pactState.latestVersion || 1);
     const ceiling = (run?.caps as BudgetCeiling) ?? undefined;
 
     const approval = recordApproval(tasksToApprove, {
@@ -707,6 +754,7 @@ export async function POST(
     if (orchApprove && typeof orchApprove.approvePact === "function") {
       try {
         await orchApprove.approvePact(runId, {
+          pactVersion: approval.pactVersion,
           approvedTaskIds: approval.approvedTaskIds,
           caps: (run?.caps as Record<string, unknown>) ?? {},
           budget: approval.budget as unknown as Record<string, unknown>,
@@ -840,21 +888,153 @@ export async function POST(
   // ACTION: RESUME (Requirements 13.7, 36.6)
   // -------------------------------------------------------------------------
   if (action === "resume") {
-    const pactService = new PactService({ runStore, eventStore });
-    const resumed = pactService.resumeRun(runId);
-    if (!resumed.ok) {
+    if (!run) {
       return Response.json(
         { ok: false, error: "Run not found", code: "RUN_NOT_FOUND" },
         { status: 404 }
       );
     }
 
-    const orchResume = resolveActiveOrchestrator(request, context);
-    if (orchResume && typeof orchResume.startRun === "function") {
+    const isParked = Boolean(
+      (run.metadata as Record<string, unknown> | undefined)?.isParked
+    );
+    if (!isParked) {
+      return Response.json(
+        {
+          ok: false,
+          error: `Run is not parked (current phase: '${run.phase}')`,
+          code: "RUN_NOT_PARKED",
+        },
+        { status: 409 }
+      );
+    }
+
+    const orchResume = resolveActiveOrchestrator(request, context) as
+      | (ReturnType<typeof resolveActiveOrchestrator> & {
+          isAdmissionPaused?: () => boolean;
+          isStopped?: () => boolean;
+          enqueueRun?: (id: string) => { queuePosition: number; runId: string };
+        })
+      | null
+      | undefined;
+
+    // Enforce admission control before resuming a parked run.
+    const admission = (globalThis as Record<string, unknown>).__admission as
+      | {
+          isPaused?: () => boolean;
+          paused?: boolean;
+          killSwitch?: boolean;
+          state?: string;
+          isUnavailable?: () => boolean;
+          unavailable?: boolean;
+          isStopped?: () => boolean;
+          isHealthy?: () => boolean;
+          getReason?: () => string;
+          reason?: string;
+        }
+      | undefined;
+
+    const admissionPaused = Boolean(
+      (typeof orchResume?.isAdmissionPaused === "function" &&
+        orchResume.isAdmissionPaused()) ||
+        (admission &&
+          ((typeof admission.isPaused === "function" && admission.isPaused()) ||
+            admission.paused === true ||
+            admission.killSwitch === true ||
+            admission.state === "paused"))
+    );
+    if (admissionPaused) {
+      return Response.json(
+        {
+          ok: false,
+          code: "PAUSED",
+          status: "paused",
+          reason: "paused by owner",
+          error: "Live runs are currently paused by the owner",
+        },
+        { status: 503 }
+      );
+    }
+
+    if (isSettingsStoreConfigured(request, context)) {
       try {
-        orchResume.startRun(runId);
+        const settings = resolveSettingsStore(request, context);
+        if (settings.getSetting("killSwitch.pauseNewRuns") === true) {
+          return Response.json(
+            {
+              ok: false,
+              code: "PAUSED",
+              status: "paused",
+              reason: "paused by owner",
+              error: "Live runs are currently paused by the owner",
+            },
+            { status: 503 }
+          );
+        }
       } catch {
-        // fire safely if run is already starting or orchestrator is detached
+        // A settings read failure must not crash resume handling.
+      }
+    }
+
+    const admissionUnavailable = Boolean(
+      (typeof orchResume?.isStopped === "function" && orchResume.isStopped()) ||
+        (admission &&
+          ((typeof admission.isUnavailable === "function" &&
+            admission.isUnavailable()) ||
+            admission.unavailable === true ||
+            admission.state === "unavailable" ||
+            (typeof admission.isStopped === "function" &&
+              admission.isStopped()) ||
+            (typeof admission.isHealthy === "function" &&
+              !admission.isHealthy())))
+    );
+    if (admissionUnavailable) {
+      const reason =
+        (admission &&
+          typeof admission.getReason === "function" &&
+          admission.getReason()) ||
+        admission?.reason ||
+        "Live runs are currently unavailable";
+      return Response.json(
+        {
+          ok: false,
+          code: "UNAVAILABLE",
+          status: "unavailable",
+          reason,
+          error: reason,
+        },
+        { status: 503 }
+      );
+    }
+
+    const pactService = new PactService({ runStore, eventStore });
+    const resumed = pactService.resumeRun(runId);
+    if (!resumed.ok) {
+      if (resumed.code === "RUN_NOT_PARKED") {
+        return Response.json(
+          {
+            ok: false,
+            error: resumed.reason ?? "Run is not parked",
+            code: "RUN_NOT_PARKED",
+          },
+          { status: 409 }
+        );
+      }
+      return Response.json(
+        { ok: false, error: "Run not found", code: "RUN_NOT_FOUND" },
+        { status: 404 }
+      );
+    }
+
+    let queuePosition: number | undefined;
+    if (orchResume && typeof orchResume.enqueueRun === "function") {
+      try {
+        const enqueued = orchResume.enqueueRun(runId);
+        if (typeof enqueued?.queuePosition === "number") {
+          queuePosition = enqueued.queuePosition;
+        }
+      } catch {
+        // fire safely if orchestrator is detached
       }
     }
 
@@ -866,6 +1046,7 @@ export async function POST(
         phase: resumed.phase,
         requiresReclone: resumed.requiresReclone,
         pactPreserved: resumed.pactPreserved,
+        ...(typeof queuePosition === "number" ? { queuePosition } : {}),
       },
       { status: 200 }
     );

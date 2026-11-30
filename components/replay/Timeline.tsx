@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React from "react";
 import {
   formatReplayReadout,
   type ReplayPacing,
@@ -128,34 +128,27 @@ export function Timeline({
   const clampedCursor = Math.max(0, Math.min(total, Math.floor(cursor)));
   const immediateReadout = formatReplayReadout(events, clampedCursor);
 
-  const [throttledLiveReadout, setThrottledLiveReadout] =
-    useState<string>(immediateReadout);
-  const lastLiveAnnounceMsRef = useRef<number>(0);
+  const currentEvent =
+    clampedCursor > 0 && clampedCursor <= total
+      ? events[clampedCursor - 1]
+      : undefined;
+  const currentSeq =
+    currentEvent &&
+    typeof currentEvent === "object" &&
+    typeof (currentEvent as { seq?: unknown }).seq === "number" &&
+    Number.isFinite((currentEvent as { seq: number }).seq)
+      ? `#${(currentEvent as { seq: number }).seq}`
+      : null;
 
-  useEffect(() => {
-    if (!playing) {
-      setThrottledLiveReadout(immediateReadout);
-      lastLiveAnnounceMsRef.current = Date.now();
-      return;
-    }
-
-    const now = Date.now();
-    const elapsed = now - lastLiveAnnounceMsRef.current;
-    if (elapsed >= 1000) {
-      lastLiveAnnounceMsRef.current = now;
-      setThrottledLiveReadout(immediateReadout);
-      return;
-    }
-
-    const timer = setTimeout(() => {
-      lastLiveAnnounceMsRef.current = Date.now();
-      setThrottledLiveReadout(immediateReadout);
-    }, Math.max(50, 1000 - elapsed));
-
-    return () => clearTimeout(timer);
-  }, [playing, immediateReadout]);
-
-  const liveReadout = playing ? throttledLiveReadout : immediateReadout;
+  // Keep elapsed time outside aria-live (Req 46.8); announce only discrete
+  // playback state or paused step position.
+  const discreteAnnouncement = playing
+    ? "Replay playing"
+    : clampedCursor === 0 || total === 0
+    ? `Replay paused at 0 of ${total}`
+    : currentSeq
+    ? `Event ${clampedCursor} of ${total}, ${currentSeq}`
+    : `Event ${clampedCursor} of ${total}`;
 
   function onKeyDown(e: React.KeyboardEvent<HTMLElement>) {
     if (isShortcutsDisabled()) return;
@@ -338,12 +331,18 @@ export function Timeline({
 
         <div
           data-testid="timeline-readout"
-          aria-live="polite"
-          aria-atomic="true"
           className="font-mono text-xs text-bone t-num whitespace-nowrap shrink-0"
         >
-          {liveReadout}
+          {immediateReadout}
         </div>
+        <span
+          data-testid="timeline-status-announcement"
+          aria-live="polite"
+          aria-atomic="true"
+          className="sr-only"
+        >
+          {discreteAnnouncement}
+        </span>
       </div>
 
       <div className="text-xs text-dust flex flex-wrap items-center gap-3">

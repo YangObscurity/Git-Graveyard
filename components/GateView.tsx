@@ -184,8 +184,9 @@ export function GateView() {
 
   /**
    * One-click repository suggestions. Clicking one fills the URL field and
-   * focuses the Diagnose button; it never starts a run by itself. Each reason
-   * is drawn from the recorded evidence of a real run.
+   * focuses the Diagnose button; it never starts a run by itself. Recorded-run
+   * reasons reflect their saved evidence; unrecorded suggestions carry no
+   * invented dates or counts.
    */
   const SUGGESTED_REPOS: ReadonlyArray<{ url: string; label: string; reason: string }> = [
     {
@@ -206,7 +207,7 @@ export function GateView() {
     {
       url: "https://github.com/nlhepler/pydot",
       label: "nlhepler/pydot",
-      reason: "MIT, dormant since 2015: Python 2 syntax in pydot/__init__.py",
+      reason: "Legacy Python repository — click Diagnose to inspect live",
     },
   ];
 

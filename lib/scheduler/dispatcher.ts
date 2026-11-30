@@ -15,6 +15,8 @@ import {
 import { BOX_COMMAND_ENV } from "../backend/box-env";
 import { redactText } from "../security/redactor";
 import {
+  findNodeTestFiles,
+  findPythonTestFiles,
   inspectRepositoryManifests,
   isPytestCollectExitCode5,
   isPythonRequirementsFilename,
@@ -44,10 +46,13 @@ import type {
 } from "../supervisor/types";
 import {
   buildVerdictRecord,
+  countTestDefinitionsInContent,
+  parseTestCountsFromOutput,
   validateWardenVerdict,
 } from "../warden/warden-review";
 import type {
   ReviewCheckResult,
+  TestCountBaseline,
   WardenVerdictRecord,
 } from "../warden/types";
 import {
@@ -200,12 +205,17 @@ export interface TaskDispatcherOptions {
   runId: string;
   /**
    * Whether the repository's own tests passed at the Exhume baseline (true),
-   * did not pass (false) or are unknown (null/undefined). While the baseline did
-   * not pass and no audited candidate has made them pass since, a candidate whose
-   * tests still fail is "not worse" and is decided by its acceptance command; once
-   * tests have passed, a failure is a regression and rejects the candidate.
+   * failed at baseline (false) or did not run / are unknown (null/undefined).
    */
   baselineTestsPassed?: boolean | null;
+  /** True when baseline tests could not run because baseline install failed. */
+  baselineTestsNotRunDueToInstallFailure?: boolean;
+  /** Raw baseline test status from the Death Certificate, if recorded. */
+  baselineTestsStatus?: string | null;
+  /** Raw baseline test output/excerpt used to compare test counts against candidates. */
+  baselineTestOutput?: string | null;
+  /** Test file paths present at the Exhume baseline. */
+  baselineTestFiles?: readonly string[];
   scheduler: Scheduler;
   gitService: GitService;
   host?: RuntimeHost;
@@ -292,6 +302,18 @@ export class TaskDispatcher {
   private testsPassedSinceBaseline = false;
   /** Candidate SHAs whose raw repository tests passed during Warden audit. */
   private readonly candidateRawTestsPassed = new Set<string>();
+  /** Parsed test counts from the most recently merged candidate, if available. */
+  private lastMergedTestCounts: {
+    total?: number;
+    passed?: number;
+    failed?: number;
+    skipped?: number;
+  } | null = null;
+  /** Per-candidate parsed test counts observed during Warden audit. */
+  private readonly candidateObservedTestCounts = new Map<
+    string,
+    { total?: number; passed?: number; failed?: number; skipped?: number }
+  >();
   /**
    * Why the Warden last rejected each task, with the tail of the failing
    * command's output, so the next attempt fixes the real failure instead of
@@ -2226,6 +2248,11 @@ export class TaskDispatcher {
           this.testsPassedSinceBaseline = true;
         }
         if (lastAuditedCandidateSha) {
+          const observed = this.candidateObservedTestCounts.get(lastAuditedCandidateSha);
+          if (observed) {
+            this.lastMergedTestCounts = observed;
+          }
+          this.candidateObservedTestCounts.delete(lastAuditedCandidateSha);
           this.candidateRawTestsPassed.delete(lastAuditedCandidateSha);
         }
         this.tasksMerged++;
@@ -2393,8 +2420,15 @@ export class TaskDispatcher {
           }
         }
 
-        const inspection = inspectRepositoryManifests(
-          this.collectAuditManifestInputs(wardenAuditDir)
+        const auditInputs = this.collectAuditManifestInputs(wardenAuditDir);
+        const inspection = inspectRepositoryManifests(auditInputs);
+        const baselineInv = await this.collectBaselineTestInventory(
+          inspection.primaryLanguage
+        );
+        const candidateInv = this.collectCandidateTestInventory(
+          wardenAuditDir,
+          auditInputs.files.map((f) => f.path),
+          inspection.primaryLanguage
         );
         const hasManifest = inspection.manifestFiles.length > 0;
         const isPython = inspection.primaryLanguage === "python";
@@ -2433,16 +2467,17 @@ export class TaskDispatcher {
           });
           const exitCode = typeof res.exitCode === "number" ? res.exitCode : 1;
           const ref = `cmd:${res.logRef || `${tag}-${Date.now()}`}`;
+          const out = [res.stdoutTail, res.stderrTail]
+            .filter((x: unknown) => typeof x === "string" && x.length > 0)
+            .join("\n");
           if (exitCode !== 0) {
-            const out = [res.stdoutTail, res.stderrTail]
-              .filter((x: unknown) => typeof x === "string" && x.length > 0)
-              .join("\n");
             auditOutputs.push(`$ ${argv.join(" ")}  (exit ${exitCode})\n${out}`);
           }
           return {
             ok: exitCode === 0,
             exitCode,
             ref,
+            output: out,
             reason:
               exitCode === 0
                 ? undefined
@@ -2453,21 +2488,31 @@ export class TaskDispatcher {
         const runAuditTestCmd = async (tag: string) => {
           const res = await runAuditCmd(testCmd, tag);
           if (isPython && isPytestCollectExitCode5(res.exitCode)) {
-            if (
+            const hadBaselineOrExistingTests =
               this.options.baselineTestsPassed === true ||
-              this.testsPassedSinceBaseline
-            ) {
+              this.options.baselineTestsPassed === false ||
+              this.testsPassedSinceBaseline ||
+              this.options.baselineTestsStatus === "passed" ||
+              this.options.baselineTestsStatus === "failed" ||
+              baselineInv.testDefCount > 0 ||
+              candidateInv.testDefCount > 0 ||
+              (baselineInv.testFiles.length > 0 &&
+                candidateInv.testFiles.length < baselineInv.testFiles.length);
+            if (hadBaselineOrExistingTests) {
               return {
                 ok: false,
+                collectEmptyFailure: true,
                 exitCode: res.exitCode,
                 ref: res.ref,
+                output: res.output,
                 reason:
-                  "Repository tests collected 0 items (pytest exit 5) after previously passing",
+                  "Repository tests collected 0 items (pytest exit 5) despite existing or baseline tests",
               };
             }
             return {
               ok: true,
               ref: res.ref,
+              output: res.output,
               status: "no tests found",
               reason: "no tests found",
             };
@@ -2561,28 +2606,104 @@ export class TaskDispatcher {
 
         // Not worse than before: a repository whose own tests never passed (at
         // the baseline, nor for any merged candidate since) cannot be asked to
-        // pass them in one intermediate task. Install failures still reject.
+        // pass them in one intermediate task. Install failures, empty test
+        // collection regressions, and test weakening still reject.
         // Record per-candidate test success here; only latch testsPassedSinceBaseline
         // once this candidate is actually merged into integrationHead.
         const ranTests = installCheck.ok && hasManifest && hasTests && testCmd.length > 0;
+        const rawTestsOutput =
+          typeof (rawTestsCheck as { output?: unknown }).output === "string"
+            ? ((rawTestsCheck as { output?: string }).output ?? "")
+            : "";
+        const observedCounts = ranTests
+          ? parseTestCountsFromOutput(rawTestsOutput)
+          : null;
+        if (observedCounts) {
+          this.candidateObservedTestCounts.set(candidate.candidateSha, observedCounts);
+        }
         if (ranTests && rawTestsCheck.ok && rawTestsCheck.reason !== "no tests found") {
           this.candidateRawTestsPassed.add(candidate.candidateSha);
         }
-        const testsCheck: ReviewCheckResult =
+
+        const baselineCounts =
+          this.lastMergedTestCounts ??
+          (this.options.baselineTestOutput
+            ? parseTestCountsFromOutput(this.options.baselineTestOutput)
+            : null);
+
+        const testBaselineBefore: TestCountBaseline =
+          baselineCounts && observedCounts
+            ? {
+                total: baselineCounts.total ?? baselineInv.testDefCount,
+                passed: baselineCounts.passed ?? 0,
+                ...(typeof baselineCounts.failed === "number"
+                  ? { failed: baselineCounts.failed }
+                  : {}),
+                ...(typeof baselineCounts.skipped === "number"
+                  ? { skipped: baselineCounts.skipped }
+                  : {}),
+                testFiles: baselineInv.testFiles,
+              }
+            : {
+                total: baselineInv.testDefCount,
+                passed: 0,
+                testFiles: baselineInv.testFiles,
+              };
+
+        const testBaselineAfter: TestCountBaseline =
+          baselineCounts && observedCounts
+            ? {
+                total: observedCounts.total ?? candidateInv.testDefCount,
+                passed: observedCounts.passed ?? 0,
+                ...(typeof observedCounts.failed === "number"
+                  ? { failed: observedCounts.failed }
+                  : {}),
+                ...(typeof observedCounts.skipped === "number"
+                  ? { skipped: observedCounts.skipped }
+                  : {}),
+                testFiles: candidateInv.testFiles,
+              }
+            : {
+                total: candidateInv.testDefCount,
+                passed: 0,
+                testFiles: candidateInv.testFiles,
+              };
+
+        const isCollectEmptyFailure = Boolean(
+          (rawTestsCheck as { collectEmptyFailure?: boolean }).collectEmptyFailure
+        );
+        const allowNotWorse =
           ranTests &&
           !rawTestsCheck.ok &&
-          this.options.baselineTestsPassed === false &&
-          !this.testsPassedSinceBaseline
+          !isCollectEmptyFailure &&
+          !this.testsPassedSinceBaseline &&
+          (this.options.baselineTestsPassed === false ||
+            this.options.baselineTestsNotRunDueToInstallFailure === true);
+
+        const testsCheck: ReviewCheckResult = allowNotWorse
+          ? this.options.baselineTestsPassed === false
             ? {
-                // No exitCode here: a non-zero exit code is read as a failed
-                // check; the real exit code stays in the reason and the log ref.
+                // Keep exitCode out of the check object so isCheckPassing accepts
+                // the intermediate "not worse" status while observedExitCode and
+                // status preserve the truthful failure details.
                 ok: true,
+                status: "baseline_failing_not_worse",
+                observedExitCode: rawTestsCheck.exitCode,
                 ref: rawTestsCheck.ref,
                 reason: `Repository tests still fail (exit ${
                   typeof rawTestsCheck.exitCode === "number" ? rawTestsCheck.exitCode : "unknown"
                 }), as they did at the baseline; not worse. The final check still requires them to pass.`,
               }
-            : rawTestsCheck;
+            : {
+                ok: true,
+                status: "baseline_not_run_failing",
+                observedExitCode: rawTestsCheck.exitCode,
+                ref: rawTestsCheck.ref,
+                reason: `Repository tests failed (exit ${
+                  typeof rawTestsCheck.exitCode === "number" ? rawTestsCheck.exitCode : "unknown"
+                }); baseline tests did not run because baseline install failed. The final check still requires them to pass.`,
+              }
+          : rawTestsCheck;
 
         const verdictRecord = buildVerdictRecord(candidate.candidateSha, {
           diff: candidate.diff,
@@ -2592,7 +2713,8 @@ export class TaskDispatcher {
           build: buildCheck,
           accept: acceptCheck,
           tests: testsCheck,
-          noTestWeakening: true,
+          testBaselineBefore,
+          testBaselineAfter,
         });
         if (!verdictRecord.approved) {
           const reasons = (verdictRecord.reasons ?? [])
@@ -2898,6 +3020,117 @@ export class TaskDispatcher {
       "-m",
       `feat(${task.id}): ${task.title}`,
     ]);
+  }
+
+  private async collectBaselineTestInventory(
+    primaryLanguage: string
+  ): Promise<{ testFiles: string[]; testDefCount: number }> {
+    const pickTestFiles = (paths: readonly string[]): string[] =>
+      primaryLanguage === "python"
+        ? findPythonTestFiles(paths)
+        : findNodeTestFiles(paths);
+
+    const candidateRefs = [
+      `refs/heads/graveyard/${this.runId}`,
+      this.baseSha,
+      "HEAD",
+    ].filter((r): r is string => typeof r === "string" && r.trim().length > 0);
+
+    let resolvedRef: string | undefined;
+    let listedFiles: string[] = [];
+
+    if (fs.existsSync(this.gitDir)) {
+      for (const ref of candidateRefs) {
+        try {
+          const res = await this.gitService.execGit([
+            "-C",
+            this.gitDir,
+            "ls-tree",
+            "-r",
+            "--name-only",
+            ref,
+          ]);
+          if (res.exitCode === 0) {
+            resolvedRef = ref;
+            listedFiles = (res.stdout ?? "")
+              .split(/\r?\n/)
+              .map((line) => line.trim())
+              .filter(Boolean);
+            break;
+          }
+        } catch {
+          // try next ref
+        }
+      }
+    }
+
+    const combinedFiles = new Set<string>(pickTestFiles(listedFiles));
+    if (Array.isArray(this.options.baselineTestFiles)) {
+      for (const f of this.options.baselineTestFiles) {
+        if (typeof f === "string" && f.trim().length > 0) {
+          combinedFiles.add(f.trim().replace(/\\/g, "/"));
+        }
+      }
+    }
+
+    const testFiles = Array.from(combinedFiles).sort();
+    let testDefCount = 0;
+
+    for (const relPath of testFiles) {
+      let content: string | undefined;
+      if (resolvedRef) {
+        try {
+          const showRes = await this.gitService.execGit([
+            "-C",
+            this.gitDir,
+            "show",
+            `${resolvedRef}:${relPath}`,
+          ]);
+          if (showRes.exitCode === 0) {
+            content = showRes.stdout ?? "";
+          }
+        } catch {
+          // fallback to disk below
+        }
+      }
+      if (content === undefined && fs.existsSync(path.join(this.gitDir, relPath))) {
+        try {
+          content = fs.readFileSync(path.join(this.gitDir, relPath), "utf-8");
+        } catch {
+          content = undefined;
+        }
+      }
+      if (content) {
+        testDefCount += countTestDefinitionsInContent(relPath, content);
+      }
+    }
+
+    return { testFiles, testDefCount };
+  }
+
+  private collectCandidateTestInventory(
+    treeDir: string,
+    filePaths: readonly string[],
+    primaryLanguage: string
+  ): { testFiles: string[]; testDefCount: number } {
+    const testFiles = (
+      primaryLanguage === "python"
+        ? findPythonTestFiles(filePaths)
+        : findNodeTestFiles(filePaths)
+    ).sort();
+
+    let testDefCount = 0;
+    for (const relPath of testFiles) {
+      const fullPath = path.join(treeDir, relPath);
+      try {
+        const content = fs.readFileSync(fullPath, "utf-8");
+        testDefCount += countTestDefinitionsInContent(relPath, content);
+      } catch {
+        // ignore unreadable file
+      }
+    }
+
+    return { testFiles, testDefCount };
   }
 
   private collectAuditManifestInputs(treeDir: string): {

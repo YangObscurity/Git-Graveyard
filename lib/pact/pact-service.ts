@@ -87,6 +87,8 @@ export interface ResumeRunResult {
   requiresReclone: boolean;
   pactPreserved: boolean;
   phase: RunPhase;
+  code?: "RUN_NOT_FOUND" | "RUN_NOT_PARKED";
+  reason?: string;
 }
 
 export interface PactServiceOptions {
@@ -296,6 +298,24 @@ export class PactService {
         requiresReclone: false,
         pactPreserved: false,
         phase: "queued",
+        code: "RUN_NOT_FOUND",
+        reason: "Run not found",
+      };
+    }
+
+    const isParked = Boolean(
+      (run.metadata as Record<string, unknown> | undefined)?.isParked
+    );
+    if (!isParked) {
+      const pactState = this.getState(runId);
+      return {
+        ok: false,
+        resumed: false,
+        requiresReclone: false,
+        pactPreserved: pactState.hasPact,
+        phase: run.phase,
+        code: "RUN_NOT_PARKED",
+        reason: `Run is not parked (current phase: '${run.phase}')`,
       };
     }
 

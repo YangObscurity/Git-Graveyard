@@ -18,7 +18,7 @@ function render(el: React.ReactElement): string {
 }
 
 describe("Timeline component & keyboard controls", () => {
-  it("renders readout matching formatReplayReadout inside aria-live='polite' and Live button when live", () => {
+  it("renders readout matching formatReplayReadout outside aria-live and announces discrete step in aria-live='polite'", () => {
     const events = REPLAY_STAGE_MULTI_TASK_EVENTS;
     const cursor = 5;
     const html = render(
@@ -38,9 +38,15 @@ describe("Timeline component & keyboard controls", () => {
 
     const expectedReadout = formatReplayReadout(events, cursor);
     assert.ok(html.includes('data-testid="timeline-readout"'));
-    assert.ok(html.includes('aria-live="polite"'));
     assert.ok(html.includes(expectedReadout));
+    assert.ok(html.includes('data-testid="timeline-status-announcement"'));
+    assert.ok(html.includes('aria-live="polite"'));
     assert.ok(html.includes('data-testid="timeline-live"'));
+
+    // Readout element containing elapsed time must NOT carry aria-live (Req 46.8).
+    const readoutMatch = html.match(/<div[^>]*data-testid="timeline-readout"[^>]*>/);
+    assert.ok(readoutMatch);
+    assert.ok(!readoutMatch[0].includes("aria-live"));
   });
 
   it("handles ArrowRight, ArrowLeft, Home, End, and Space keyboard controls", () => {

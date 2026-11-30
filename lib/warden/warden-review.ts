@@ -276,6 +276,127 @@ export function normalizeReason(raw: WardenReason | unknown): ReasonWithRefs {
 }
 
 /**
+ * Parses passed/failed/skipped/total test counts from common test runner output
+ * (pytest, Python unittest, Node test runner, Mocha, Jest).
+ * Returns null when no structured counts can be extracted.
+ */
+export function parseTestCountsFromOutput(output: string): {
+  total?: number;
+  passed?: number;
+  failed?: number;
+  skipped?: number;
+} | null {
+  if (!output || typeof output !== "string") {
+    return null;
+  }
+
+  // Pytest summary line, e.g.:
+  // "=== 2 failed, 3 passed, 1 skipped in 0.42s ==="
+  // "=== 1 error in 0.12s ==="
+  const pytestLine = output
+    .split(/\r?\n/)
+    .reverse()
+    .find((line) =>
+      /\b\d+\s+(?:passed|failed|error|errors|skipped|xfailed|xpassed)\b/i.test(line) &&
+      /\bin\s+[0-9.]+s\b/i.test(line)
+    );
+  if (pytestLine) {
+    const matchCount = (re: RegExp): number => {
+      const m = pytestLine.match(re);
+      return m ? Number.parseInt(m[1], 10) : 0;
+    };
+    const passed = matchCount(/\b(\d+)\s+passed\b/i);
+    const failed =
+      matchCount(/\b(\d+)\s+failed\b/i) + matchCount(/\b(\d+)\s+errors?\b/i);
+    const skipped = matchCount(/\b(\d+)\s+skipped\b/i);
+    const xfailed = matchCount(/\b(\d+)\s+xfailed\b/i);
+    const xpassed = matchCount(/\b(\d+)\s+xpassed\b/i);
+    const total = passed + failed + skipped + xfailed + xpassed;
+    if (total > 0) {
+      return { total, passed, failed, skipped };
+    }
+  }
+
+  // Python unittest summary, e.g.:
+  // "Ran 12 tests in 0.050s" followed by "OK" or "FAILED (failures=2, errors=1, skipped=1)"
+  const unittestRan = output.match(/\bRan\s+(\d+)\s+tests?\s+in\b/i);
+  if (unittestRan) {
+    const total = Number.parseInt(unittestRan[1], 10);
+    const failMatch = output.match(/\bFAILED\s*\(([^)]+)\)/);
+    if (failMatch) {
+      const inner = failMatch[1];
+      const failures = Number.parseInt(inner.match(/failures=(\d+)/i)?.[1] ?? "0", 10);
+      const errors = Number.parseInt(inner.match(/errors=(\d+)/i)?.[1] ?? "0", 10);
+      const skipped = Number.parseInt(inner.match(/skipped=(\d+)/i)?.[1] ?? "0", 10);
+      const failed = failures + errors;
+      const passed = Math.max(0, total - failed - skipped);
+      return { total, passed, failed, skipped };
+    }
+    const okMatch = output.match(/\bOK(?:\s*\(([^)]+)\))?/);
+    if (okMatch) {
+      const skipped = Number.parseInt(
+        okMatch[1]?.match(/skipped=(\d+)/i)?.[1] ?? "0",
+        10
+      );
+      const passed = Math.max(0, total - skipped);
+      return { total, passed, failed: 0, skipped };
+    }
+  }
+
+  // Node native test runner summary ("ℹ tests 10", "ℹ pass 8", "ℹ fail 2", "ℹ skipped 0")
+  const nodeTotal = output.match(/(?:^|\n)[^\n]*\btests\s+(\d+)\s*(?:\r?\n|$)/i);
+  const nodePass = output.match(/(?:^|\n)[^\n]*\bpass\s+(\d+)\s*(?:\r?\n|$)/i);
+  const nodeFail = output.match(/(?:^|\n)[^\n]*\bfail\s+(\d+)\s*(?:\r?\n|$)/i);
+  if (nodeTotal && (nodePass || nodeFail)) {
+    const total = Number.parseInt(nodeTotal[1], 10);
+    const passed = nodePass ? Number.parseInt(nodePass[1], 10) : 0;
+    const failed = nodeFail ? Number.parseInt(nodeFail[1], 10) : 0;
+    const nodeSkip = output.match(/(?:^|\n)[^\n]*\bskipped\s+(\d+)\s*(?:\r?\n|$)/i);
+    const skipped = nodeSkip ? Number.parseInt(nodeSkip[1], 10) : 0;
+    return { total, passed, failed, skipped };
+  }
+
+  // Mocha / Tap / Vitest / Jest style ("3 passing", "2 failing", "1 pending")
+  const passingMatch = output.match(/\b(\d+)\s+passing\b/i);
+  const failingMatch = output.match(/\b(\d+)\s+failing\b/i);
+  if (passingMatch || failingMatch) {
+    const passed = passingMatch ? Number.parseInt(passingMatch[1], 10) : 0;
+    const failed = failingMatch ? Number.parseInt(failingMatch[1], 10) : 0;
+    const pendingMatch = output.match(/\b(\d+)\s+pending\b/i);
+    const skipped = pendingMatch ? Number.parseInt(pendingMatch[1], 10) : 0;
+    const total = passed + failed + skipped;
+    if (total > 0) {
+      return { total, passed, failed, skipped };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Counts active test definitions in a test source file.
+ * Used as a deterministic fallback for detecting emptied or stripped test files.
+ */
+export function countTestDefinitionsInContent(
+  filePath: string,
+  content: string
+): number {
+  if (!content || typeof content !== "string") {
+    return 0;
+  }
+  const lower = filePath.toLowerCase();
+  if (lower.endsWith(".py")) {
+    const matches = content.match(/^\s*(?:async\s+)?def\s+test_[A-Za-z0-9_]*\s*\(/gm);
+    return matches ? matches.length : 0;
+  }
+  if (/\.[cm]?[jt]sx?$/.test(lower)) {
+    const matches = content.match(/^\s*(?:it|test)\s*(?:\.(?:only))?\s*\(/gm);
+    return matches ? matches.length : 0;
+  }
+  return 0;
+}
+
+/**
  * Compares test baselines before and after candidate changes.
  * Requirement 24.6: check no_test_weakening by comparing test files and counts.
  */
@@ -318,6 +439,26 @@ export function checkNoTestWeakening(
         return {
           ok: false,
           reason: `Test weakening detected: passed tests decreased from ${before.passed} to ${after.passed}`,
+          ref: "cmd:test-weakening",
+        };
+      }
+    }
+
+    if (typeof before.failed === "number" && typeof after.failed === "number") {
+      if (after.failed > before.failed) {
+        return {
+          ok: false,
+          reason: `Test regression detected: failing tests increased from ${before.failed} to ${after.failed}`,
+          ref: "cmd:test-weakening",
+        };
+      }
+    }
+
+    if (typeof before.skipped === "number" && typeof after.skipped === "number") {
+      if (after.skipped > before.skipped) {
+        return {
+          ok: false,
+          reason: `Test weakening detected: skipped tests increased from ${before.skipped} to ${after.skipped}`,
           ref: "cmd:test-weakening",
         };
       }
@@ -701,10 +842,42 @@ export function buildVerdictRecord(
     combinedReasons.push(...failureReasons);
   } else {
     if (verdict === "approve") {
-      combinedReasons.push({
-        text: "Warden review passed: install, build, accept command, and repository tests succeeded with no test weakening",
-        refs: ["cmd:all-checks-passed"],
-      });
+      const testsObj =
+        testsCheck && typeof testsCheck === "object"
+          ? (testsCheck as ReviewCheckResult)
+          : undefined;
+      const testsStatus =
+        typeof testsObj?.status === "string" ? testsObj.status : undefined;
+      const testsRef = getCheckRef(testsCheck) ?? "cmd:tests";
+      const acceptRef = getCheckRef(acceptCheck) ?? "cmd:accept";
+      const installRef = getCheckRef(findings.install) ?? "cmd:install";
+
+      if (
+        testsStatus === "baseline_failing_not_worse" ||
+        testsStatus === "baseline_not_run_failing"
+      ) {
+        const detail =
+          typeof testsObj?.reason === "string" && testsObj.reason.trim().length > 0
+            ? testsObj.reason.trim()
+            : "Repository tests still fail without regression compared to baseline; final check still requires tests to pass.";
+        combinedReasons.push({
+          text: `Warden review passed: install, build, and accept command succeeded with no test weakening; ${detail}`,
+          refs: Array.from(new Set([installRef, acceptRef, testsRef])),
+        });
+      } else if (
+        testsStatus === "no tests found" ||
+        testsRef === "cmd:no-test-script"
+      ) {
+        combinedReasons.push({
+          text: "Warden review passed: install, build, and accept command succeeded with no test weakening (no repository tests found)",
+          refs: Array.from(new Set([installRef, acceptRef, testsRef])),
+        });
+      } else {
+        combinedReasons.push({
+          text: "Warden review passed: install, build, accept command, and repository tests succeeded with no test weakening",
+          refs: ["cmd:all-checks-passed"],
+        });
+      }
     } else {
       combinedReasons.push({
         text: "Warden review rejected candidate",

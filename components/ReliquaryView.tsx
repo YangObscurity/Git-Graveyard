@@ -1097,7 +1097,7 @@ export function ReliquaryView({
                   }`}
                 >
                   <SealBadge
-                    variant={isResurrectedTone || isAmberTone ? "check" : "shield"}
+                    variant={isResurrectedTone && !isAmberTone ? "check" : "shield"}
                     size={48}
                   />
                 </div>
