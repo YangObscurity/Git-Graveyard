@@ -1715,3 +1715,105 @@ test("Requirement 17.12: prompt().sessionId is redacted while steer() resumes wi
   fs.rmSync(tmpBase, { recursive: true, force: true });
 });
 
+test("raise() aborts without calling sessionNew or emitting skeleton.raised when cancelled during initialize", async () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "skel-raise-cancel-init-"));
+  const emitted: SkeletonSupervisorEvent[] = [];
+  let sessionNewCalls = 0;
+
+  let supervisor!: SkeletonSupervisor;
+  const spawnFn: SpawnFunction = () => {
+    const child = new MockChildProcess();
+    createMockAcpAgent(child, {
+      onInitialize: async () => {
+        await supervisor.cancel("cancelled_during_initialize");
+        return { protocolVersion: 1, capabilities: {} };
+      },
+      onSessionNew: () => {
+        sessionNewCalls += 1;
+        return {
+          sessionId: "sess-should-not-create",
+          modelId: CLAUDE_SONNET_5_5_MODEL_ID,
+          agent: "bonesetter",
+        };
+      },
+    });
+    return child;
+  };
+
+  supervisor = createSkeletonSupervisor({
+    runId: "run-cancel-init",
+    skeletonId: "skel-cancel-init",
+    role: "bonesetter",
+    cwd: path.join(tmpBase, "wt"),
+    baseDir: tmpBase,
+    quarantineDir: path.join(tmpBase, "quarantine"),
+    cancelGracePeriodMs: 1,
+    brokerOptions: getRequiredBrokerSettings(),
+    onEvent: (evt) => {
+      emitted.push(evt);
+    },
+    spawnFn,
+  });
+
+  await assert.rejects(() => supervisor.raise(), SkeletonSupervisorError);
+  assert.equal(sessionNewCalls, 0);
+  assert.notEqual(supervisor.getState(), "raised");
+  assert.equal(
+    emitted.some((e) => e.kind === "skeleton.raised"),
+    false
+  );
+
+  fs.rmSync(tmpBase, { recursive: true, force: true });
+});
+
+test("raise() aborts without transitioning to raised or emitting skeleton.raised when stalled during sessionNew", async () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "skel-raise-stall-new-"));
+  const emitted: SkeletonSupervisorEvent[] = [];
+
+  let supervisor!: SkeletonSupervisor;
+  const spawnFn: SpawnFunction = () => {
+    const child = new MockChildProcess();
+    createMockAcpAgent(child, {
+      onInitialize: () => ({ protocolVersion: 1, capabilities: {} }),
+      onSessionNew: () => {
+        supervisor.recordStallEvent({ dedupKey: "s1", question: "q1" });
+        return {
+          sessionId: "sess-stalled",
+          modelId: CLAUDE_SONNET_5_5_MODEL_ID,
+          agent: "bonesetter",
+        };
+      },
+    });
+    return child;
+  };
+
+  supervisor = createSkeletonSupervisor({
+    runId: "run-stall-new",
+    skeletonId: "skel-stall-new",
+    role: "bonesetter",
+    cwd: path.join(tmpBase, "wt"),
+    baseDir: tmpBase,
+    quarantineDir: path.join(tmpBase, "quarantine"),
+    stallThreshold: 1,
+    cancelGracePeriodMs: 1,
+    brokerOptions: getRequiredBrokerSettings(),
+    onEvent: (evt) => {
+      emitted.push(evt);
+    },
+    spawnFn,
+  });
+
+  await assert.rejects(() => supervisor.raise(), (err: unknown) => {
+    assert.ok(err instanceof SkeletonSupervisorError);
+    assert.equal(err.reason, "stalled");
+    return true;
+  });
+  assert.notEqual(supervisor.getState(), "raised");
+  assert.equal(
+    emitted.some((e) => e.kind === "skeleton.raised"),
+    false
+  );
+
+  fs.rmSync(tmpBase, { recursive: true, force: true });
+});
+
