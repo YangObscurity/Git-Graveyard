@@ -336,10 +336,11 @@ export function GlossedTerm({
   }
 
   if (!isFirstAppearance) {
-    // A repeat occurrence renders as bare text (no wrapper <span>) so a repeated
-    // term never adds a second <span>: the first appearance already owns the
-    // single wrapper span that carries the gloss.
-    return <>{visible}</>;
+    // A repeat occurrence normally renders as bare text (no wrapper <span>) so a
+    // repeated term never adds a second <span>: the first appearance already owns
+    // the single wrapper span that carries the gloss. When the caller passed a
+    // className, keep it on a lightweight span so repeat occurrences stay styled.
+    return className ? <span className={className}>{visible}</span> : <>{visible}</>;
   }
 
   // The tooltip is a sibling *after* the trigger inside a shared, relatively-

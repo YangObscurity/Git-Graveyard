@@ -36,6 +36,21 @@ export function pendingControlActionLabel(
   }
 }
 
+/**
+ * Resolves the pending control action once a request settles. Only the most
+ * recent request may clear the pending indicator: an older Stop that settles
+ * after a Kill+Stop sequence keeps the newer Stop's pending state intact, and a
+ * forced Kill settling over a pending Stop must not wipe that Stop either.
+ */
+export function resolvePendingActionAfterSettle(
+  settled: { requestId: number; action: PendingControlAction },
+  latestRequestId: number,
+  currentPending: PendingControlAction | null
+): PendingControlAction | null {
+  if (settled.requestId !== latestRequestId) return currentPending;
+  return currentPending === settled.action ? null : currentPending;
+}
+
 export function LegionRunControls({
   runId,
   isPaused,
@@ -59,6 +74,10 @@ export function LegionRunControls({
   const killCancelBtnRef = useRef<HTMLButtonElement>(null);
   const restoreStopFocusRef = useRef(false);
   const restoreKillFocusRef = useRef(false);
+  // Per-request sequence id. It lets a settle handler tell whether it is still
+  // the latest request, so an older Stop resolving after a Kill+Stop cannot
+  // clear the newer Stop's pending state.
+  const controlRequestIdRef = useRef(0);
 
   // True only while focus is still inside the controls (or has not been placed
   // anywhere yet). If the operator moved focus elsewhere we must not yank it
@@ -157,13 +176,21 @@ export function LegionRunControls({
     if (!handler) return;
     // A pending Pause/Resume/Stop never blocks a force-Kill.
     if (isBusy && !(action === "kill" && pendingAction !== "kill")) return;
+    const requestId = controlRequestIdRef.current + 1;
+    controlRequestIdRef.current = requestId;
     setPendingAction(action);
     try {
       await handler();
     } finally {
-      // Only clear the action we started: a force-Kill that overrode a pending
-      // Stop must not be wiped out when the Stop handler finally settles.
-      setPendingAction((cur) => (cur === action ? null : cur));
+      // Only the latest request may clear the pending indicator: an older Stop
+      // that settles after a Kill+Stop must not wipe the newer Stop's state.
+      setPendingAction((cur) =>
+        resolvePendingActionAfterSettle(
+          { requestId, action },
+          controlRequestIdRef.current,
+          cur
+        )
+      );
     }
   }
 

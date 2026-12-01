@@ -205,6 +205,34 @@ export function interruptConfirmStillValid(
   return binding.toolCallId === currentToolCallId;
 }
 
+/** Minimal document surface for resolving the interrupt confirmation root. */
+export interface InterruptConfirmLookup {
+  getElementById(id: string): Element | null;
+  querySelector(selector: string): Element | null;
+}
+
+/**
+ * Resolves the interrupt confirmation root for a Skeleton. The confirmation
+ * carries `id=skeleton-interrupt-confirm-<skeletonId>`, so the focus-reclaim
+ * check can see focus inside it. Falls back to the collapse wrapper (whose id
+ * is stable even while the confirmation unmounts) and then to a data-testid
+ * query, so a confirmation without the id can still be tracked.
+ */
+export function resolveInterruptConfirmRoot(
+  doc: InterruptConfirmLookup | null,
+  skeletonId: string
+): Element | null {
+  if (!doc) return null;
+  return (
+    doc.getElementById(`skeleton-interrupt-confirm-${skeletonId}`) ??
+    doc.getElementById(`skeleton-interrupt-collapse-${skeletonId}`) ??
+    doc.querySelector(
+      `[data-testid="skeleton-interrupt-confirm-${skeletonId}"]`
+    ) ??
+    null
+  );
+}
+
 export function LegionSkeletonCard({
   skeleton,
   runDone = false,
@@ -385,10 +413,9 @@ export function LegionSkeletonCard({
     const currentToolCallId = skeleton.currentToolCall?.toolCallId ?? null;
     if (!interruptConfirmStillValid(interruptConfirmBinding, currentToolCallId, runDone)) {
       const titleId = `skeleton-card-title-${skeleton.skeletonId}`;
-      const confirmId = `skeleton-interrupt-confirm-${skeleton.skeletonId}`;
       const doc = typeof document !== "undefined" ? document : null;
       const active = doc ? (doc.activeElement as HTMLElement | null) : null;
-      const confirmEl = doc ? doc.getElementById(confirmId) : null;
+      const confirmEl = resolveInterruptConfirmRoot(doc, skeleton.skeletonId);
       const focusInsideConfirm = Boolean(
         confirmEl &&
           typeof confirmEl.contains === "function" &&
@@ -1206,6 +1233,7 @@ export function SkeletonInterruptConfirm({
 }: SkeletonInterruptConfirmProps) {
   return (
     <div
+      id={`skeleton-interrupt-confirm-${skeletonId}`}
       data-testid={`skeleton-interrupt-confirm-${skeletonId}`}
       className="crypt-notice crypt-notice--wait rounded-xl flex-col items-stretch space-y-3"
     >

@@ -227,7 +227,12 @@ export function ReplayPlayer({
   const [reducedMotion, setReducedMotion] = useState<boolean>(false);
   const activeCursorRowRef = useRef<HTMLDivElement | null>(null);
   const eventLogRef = useRef<HTMLDivElement | null>(null);
-  const [logInteracting, setLogInteracting] = useState<boolean>(false);
+  // Hover and focus are tracked separately so moving the pointer off a focused
+  // log does not clear the focus interaction (and vice versa); auto-scroll keeps
+  // running while either is active.
+  const [logHovered, setLogHovered] = useState<boolean>(false);
+  const [logFocused, setLogFocused] = useState<boolean>(false);
+  const logInteracting = logHovered || logFocused;
   const prevPlaybackIndexRef = useRef<number | null>(null);
   const prevTimelineLengthRef = useRef<number>(timeline.length);
 
@@ -966,10 +971,16 @@ export function ReplayPlayer({
 
       <div
         ref={eventLogRef}
-        onMouseEnter={() => setLogInteracting(true)}
-        onMouseLeave={() => setLogInteracting(false)}
-        onFocusCapture={() => setLogInteracting(true)}
-        onBlurCapture={() => setLogInteracting(false)}
+        onMouseEnter={() => setLogHovered(true)}
+        onMouseLeave={() => setLogHovered(false)}
+        onFocusCapture={() => setLogFocused(true)}
+        onBlurCapture={(e) => {
+          // Only drop the focus interaction when focus truly leaves the log; a
+          // blur that moves focus to another control inside the log must keep it.
+          const next = e.relatedTarget as Node | null;
+          if (next && eventLogRef.current?.contains?.(next)) return;
+          setLogFocused(false);
+        }}
         className="max-w-6xl mx-auto px-4 sm:px-6 space-y-3"
       >
         <h2 className="text-xs uppercase tracking-wider text-[var(--fg-ash)] pt-2">

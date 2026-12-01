@@ -57,7 +57,13 @@ export function LegionApprovalCard({
   // (never a ref mutated during render) so an aborted concurrent render cannot
   // commit a window that pollutes the bar for the approval actually shown.
   const approvalId = approval.approvalId;
-  const expiresAt = typeof approval.expiresAt === "number" ? approval.expiresAt : null;
+  // Finite-guard the deadline before the render-time windowState comparison:
+  // `NaN !== NaN` is always true, so an unguarded NaN deadline would call
+  // setWindowState on every render and loop forever.
+  const expiresAt =
+    typeof approval.expiresAt === "number" && Number.isFinite(approval.expiresAt)
+      ? approval.expiresAt
+      : null;
   const [windowState, setWindowState] = useState<{
     id: string;
     expiresAt: number | null;
@@ -74,19 +80,17 @@ export function LegionApprovalCard({
     // Seed the wall clock only after mount so SSR never calls Date.now() during
     // the initial render, which would make the markup non-deterministic.
     setLiveNowMs(Date.now());
-    if (!approval.expiresAt) {
+    if (expiresAt === null) {
       return;
     }
     const interval = setInterval(() => setLiveNowMs(Date.now()), 1000);
     return () => clearInterval(interval);
-  }, [approval.expiresAt, referenceTimeMs]);
+  }, [expiresAt, referenceTimeMs]);
 
   const effectiveNow =
     typeof referenceTimeMs === "number" ? referenceTimeMs : liveNowMs;
   const diffMs =
-    typeof approval.expiresAt === "number" && effectiveNow !== null
-      ? approval.expiresAt - effectiveNow
-      : null;
+    expiresAt !== null && effectiveNow !== null ? expiresAt - effectiveNow : null;
   const windowMs =
     windowState.id === approvalId && windowState.expiresAt === expiresAt
       ? windowState.windowMs
@@ -119,9 +123,10 @@ export function LegionApprovalCard({
   const riskClass = approval.riskClass || "Not reported";
   const reason = approval.reason || "Not reported";
   const requestingSkeleton = approval.skeletonId || "Not reported";
-  const expiryTimeText = approval.expiresAt
-    ? `${new Date(approval.expiresAt).toISOString()} (${remainingText})`
-    : "Not reported";
+  const expiryTimeText =
+    expiresAt !== null
+      ? `${new Date(expiresAt).toISOString()} (${remainingText})`
+      : "Not reported";
 
   const isResolved = approval.status === "resolved";
   const isApproved =
@@ -345,7 +350,7 @@ export function LegionApprovalCard({
             <span className="text-[var(--fg-ash)]">Expiry Time: </span>
             <span
               className={`font-mono ${
-                approval.expiresAt
+                expiresAt !== null
                   ? "text-[var(--fg-parchment)]"
                   : "text-[var(--fg-dust)]"
               }`}

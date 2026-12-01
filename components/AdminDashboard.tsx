@@ -150,10 +150,12 @@ export function AdminDashboard({
   const [redactFieldsInput, setRedactFieldsInput] = useState<string>("");
   const [redactError, setRedactError] = useState<string | null>(null);
   const redactButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
-  // The run whose redact form is currently open, tracked as a ref so an async
-  // submission can tell whether its form is still the active one before it
-  // closes the form or yanks focus back.
-  const redactTargetRunIdRef = useRef<string | null>(null);
+  // A per-open session for the redact form: a monotonic counter plus the run it
+  // belongs to. An async submission captures the session it started in, so a
+  // result that settles after the form was closed or reopened (even for the same
+  // run) can tell it is stale and avoid closing the newer form.
+  const redactSessionCounterRef = useRef(0);
+  const redactSessionRef = useRef<{ sessionId: number; runId: string } | null>(null);
 
   // Only the client fetches the session; an explicit prop (tests, SSR) wins.
   useEffect(() => {
@@ -378,7 +380,8 @@ export function AdminDashboard({
 
   /** Opens the redact form for a run, resetting any prior input and error. */
   function openRedactForm(runId: string): void {
-    redactTargetRunIdRef.current = runId;
+    redactSessionCounterRef.current += 1;
+    redactSessionRef.current = { sessionId: redactSessionCounterRef.current, runId };
     setRedactTarget(runId);
     setLastRedactRunId(runId);
     setRedactFieldsInput("");
@@ -388,7 +391,7 @@ export function AdminDashboard({
   /** Collapses the redact form without clearing inputs mid-animation; restores focus when requested. */
   function closeRedactForm(restoreFocus = false): void {
     const closingRunId = redactTarget;
-    redactTargetRunIdRef.current = null;
+    redactSessionRef.current = null;
     setRedactTarget(null);
     if (restoreFocus && closingRunId) {
       const trigger = redactButtonRefs.current[closingRunId];
@@ -404,6 +407,9 @@ export function AdminDashboard({
    * client-side and never sent (the route also rejects an empty target list).
    */
   async function submitRedact(runId: string): Promise<void> {
+    // Snapshot the session that issued this request before awaiting, so a result
+    // that settles after the form was closed or reopened can be detected as stale.
+    const sessionId = redactSessionRef.current?.sessionId ?? null;
     const requested = redactFieldsInput
       .split(/[\s,]+/)
       .map((name) => name.trim())
@@ -424,15 +430,31 @@ export function AdminDashboard({
     setRedactError(null);
     setRunActionError(null);
     const result = await runAdminAction(runId, { action: "redact", fields: requested });
+    const stillSameSession =
+      sessionId !== null &&
+      redactSessionRef.current?.sessionId === sessionId &&
+      redactSessionRef.current?.runId === runId;
     if (!result.ok) {
-      setRedactError(result.message);
-      setRunActionError(result.message);
+      if (stillSameSession) {
+        // The open form's `<p role="alert">` banner announces this exactly once;
+        // the section banner shares the text but carries no role.
+        setRedactError(result.message);
+        setRunActionError(result.message);
+      } else {
+        // The form that issued this request is collapsed or belongs to another
+        // run, so nothing there can announce. Never write `redactError` (it must
+        // not leak into another run's or a reopened form); surface a run-scoped
+        // message in the role-less section banner and announce it politely.
+        const scoped = `Run ${runId}: ${result.message}`;
+        setRunActionError(scoped);
+        announcePolite(scoped);
+      }
       return;
     }
     // Only collapse the form and restore focus when this run's form is still the
-    // one open; if the operator switched to another run mid-request, run B must
-    // stay open and keep focus instead of being collapsed back to run A.
-    if (redactTargetRunIdRef.current === runId) {
+    // one open; if the operator closed or switched forms mid-request, the newer
+    // form must stay open and keep focus instead of being collapsed back.
+    if (stillSameSession) {
       closeRedactForm(true);
     }
     setReviewed((current) => ({ ...current, [runId]: true }));

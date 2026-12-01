@@ -60,7 +60,11 @@ export function LegionAskCard({
   // commit a window that pollutes the bar for the question actually shown.
   const askId = ask.askId;
   const deadline = expiresAtProp ?? ask.expiresAt;
-  const expiresAt = typeof deadline === "number" ? deadline : null;
+  // Finite-guard the deadline before the render-time windowState comparison:
+  // `NaN !== NaN` is always true, so an unguarded NaN deadline would call
+  // setWindowState on every render and loop forever.
+  const expiresAt =
+    typeof deadline === "number" && Number.isFinite(deadline) ? deadline : null;
   const [windowState, setWindowState] = useState<{
     id: string;
     expiresAt: number | null;

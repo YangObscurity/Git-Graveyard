@@ -46,7 +46,12 @@ import {
   computeKillSwitchPhraseProgress,
   killSwitchPhraseLiveAnnouncement,
 } from "@/components/KillSwitchModal";
-import { AriaAnnouncer, AriaAnnouncerProvider } from "@/components/a11y/AriaAnnouncer";
+import {
+  AriaAnnouncer,
+  AriaAnnouncerProvider,
+  announcePolite,
+  useAriaAnnouncer,
+} from "@/components/a11y/AriaAnnouncer";
 import type { EvidenceBundle } from "@/lib/evidence/evidence-service";
 
 function render(el: React.ReactElement): string {
@@ -1690,6 +1695,25 @@ describe("AdminDashboard and KillSwitchModal UX interactions", () => {
           );
         });
 
+        // Prove the polite region is live: push a known probe and record it. A
+        // later unchanged read then means the sign-in failure did not also land
+        // here. (announcePolite("") never clears the region, so we rely on the
+        // recorded probe rather than an empty-region assertion.)
+        const polite = container.findByTestId("aria-announcer-polite");
+        assert.ok(polite, "the polite live region is present");
+        const probe = "Probe: admin announcement channel is live.";
+        await React.act(async () => {
+          announcePolite(probe);
+          await Promise.resolve();
+        });
+        await waitMs(25);
+        assert.equal(
+          polite.textContent,
+          probe,
+          "the polite region receives a known announcePolite probe message"
+        );
+        const probeText = polite.textContent;
+
         const form = container.findByTag("form");
         assert.ok(form);
         await submitForm(form);
@@ -1698,10 +1722,9 @@ describe("AdminDashboard and KillSwitchModal UX interactions", () => {
         const alert = container.findByTestId("admin-signin-error");
         assert.ok(alert, "the sign-in error banner is present");
         assert.equal(alert.getAttribute("role"), "alert");
-        const polite = container.findByTestId("aria-announcer-polite");
         assert.equal(
-          polite?.textContent ?? "",
-          "",
+          polite.textContent,
+          probeText,
           "the sign-in failure is not also pushed to the polite live region"
         );
       } finally {
@@ -1781,7 +1804,9 @@ describe("AdminDashboard and KillSwitchModal UX interactions", () => {
           assert.equal(doc.activeElement, redactB, "run B's trigger holds focus");
 
           // Run A's redact settles; run B must stay open and keep focus.
-          (resolveRedact as ((res: Response) => void) | null)?.(
+          const settleRedact = resolveRedact;
+          assert.ok(settleRedact, "run A's hanging POST resolver was captured");
+          settleRedact(
             new Response(JSON.stringify({ ok: true, action: "redact" }), { status: 200 })
           );
           await Promise.resolve();
@@ -1794,6 +1819,235 @@ describe("AdminDashboard and KillSwitchModal UX interactions", () => {
             "run B's redact form must not be collapsed by run A's completion"
           );
           assert.equal(doc.activeElement, redactB, "focus stays on run B's trigger");
+          const reviewA = container.findByTestId("admin-review-confirm-run-adm-a");
+          assert.ok(reviewA, "run A's review checkbox is present");
+          assert.equal(
+            reviewA.checked,
+            true,
+            "run A is still marked reviewed after its redact settles"
+          );
+        } finally {
+          await React.act(async () => {
+            root.unmount();
+          });
+        }
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("does not surface a stale failed redact in a newer run's form and announces the run-scoped failure once", async () => {
+    const originalFetch = globalThis.fetch;
+    let resolveRedact: ((res: Response) => void) | null = null;
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/admin/runs/run-adm-a" && init?.method === "POST") {
+        return new Promise<Response>((resolve) => {
+          resolveRedact = resolve;
+        });
+      }
+      if (url === "/api/admin/runs") {
+        return Promise.resolve(
+          new Response(JSON.stringify({ ok: true, runs: [] }), { status: 200 })
+        );
+      }
+      return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    }) as typeof fetch;
+
+    try {
+      await withMountedDom(async ({ doc, clickEl, setInputValue, submitForm }) => {
+        const container = doc.createElement("div");
+        doc.body.appendChild(container);
+        const root = createRoot(container as unknown as HTMLElement);
+        const politeAnnouncements: string[] = [];
+
+        // Records every distinct polite message the provider publishes, so a stale
+        // failure that announces twice (or with the wrong text) is caught.
+        function AnnouncementProbe() {
+          const { politeMessage } = useAriaAnnouncer();
+          const lastRef = React.useRef("");
+          React.useEffect(() => {
+            if (politeMessage && politeMessage !== lastRef.current) {
+              lastRef.current = politeMessage;
+              politeAnnouncements.push(politeMessage);
+            }
+          }, [politeMessage]);
+          return null;
+        }
+
+        try {
+          await React.act(async () => {
+            root.render(
+              <AriaAnnouncerProvider>
+                <AriaAnnouncer />
+                <AnnouncementProbe />
+                <AdminDashboard
+                  authenticated
+                  actor={{ id: "owner", role: "owner" }}
+                  inviteCodes={[]}
+                  activeRunCount={0}
+                  queuedRunCount={0}
+                  runs={[
+                    { runId: "run-adm-a", repository: "owner/a", phase: "done", outcome: "resurrected" },
+                    { runId: "run-adm-b", repository: "owner/b", phase: "done", outcome: "resurrected" },
+                  ]}
+                />
+              </AriaAnnouncerProvider>
+            );
+          });
+
+          // Open run A's redact form, type a valid field, and submit (the request hangs).
+          const redactA = container.findByTestId("admin-redact-run-adm-a");
+          assert.ok(redactA);
+          await clickEl(redactA);
+          const fieldsA = container.findByTestId("admin-redact-fields-input-run-adm-a");
+          assert.ok(fieldsA);
+          await React.act(async () => {
+            setInputValue(fieldsA, "logs");
+            await Promise.resolve();
+          });
+          const formA = container.findByTestId("admin-redact-form-run-adm-a");
+          assert.ok(formA);
+          await submitForm(formA);
+
+          // Mid-request, switch to run B's redact form.
+          const redactB = container.findByTestId("admin-redact-run-adm-b");
+          assert.ok(redactB);
+          await clickEl(redactB);
+          assert.equal(
+            doc.getElementById("admin-redact-panel-run-adm-b")?.getAttribute("data-open"),
+            "true"
+          );
+
+          // Count only what the settle announces, not any form-opening chatter.
+          politeAnnouncements.length = 0;
+
+          // Run A's redact fails while run B's form is the open one.
+          const settleRedact = resolveRedact;
+          assert.ok(settleRedact, "run A's hanging POST resolver was captured");
+          settleRedact(
+            new Response(JSON.stringify({ ok: false, message: "redaction failed" }), {
+              status: 500,
+            })
+          );
+          await Promise.resolve();
+          await Promise.resolve();
+          await Promise.resolve();
+          await React.act(async () => {});
+          await waitMs(25);
+
+          assert.equal(
+            container.findByTestId("admin-redact-error-run-adm-b"),
+            null,
+            "run B's redact form must not show run A's failure"
+          );
+          const scoped = "Run run-adm-a: redaction failed";
+          const runActionError = container.findByTestId("admin-run-action-error");
+          assert.ok(runActionError, "the section banner surfaces the stale failure");
+          assert.equal(runActionError.textContent, scoped);
+          assert.equal(
+            runActionError.getAttribute("role"),
+            null,
+            "the section banner carries no role so it does not double-announce"
+          );
+          assert.deepEqual(
+            politeAnnouncements,
+            [scoped],
+            "the stale failure is announced exactly once with the run-scoped text"
+          );
+        } finally {
+          await React.act(async () => {
+            root.unmount();
+          });
+        }
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("does not close a reopened redact form when an earlier request for the same run settles", async () => {
+    const originalFetch = globalThis.fetch;
+    let resolveRedact: ((res: Response) => void) | null = null;
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/admin/runs/run-adm-a" && init?.method === "POST") {
+        return new Promise<Response>((resolve) => {
+          resolveRedact = resolve;
+        });
+      }
+      if (url === "/api/admin/runs") {
+        return Promise.resolve(
+          new Response(JSON.stringify({ ok: true, runs: [] }), { status: 200 })
+        );
+      }
+      return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    }) as typeof fetch;
+
+    try {
+      await withMountedDom(async ({ doc, clickEl, setInputValue, submitForm }) => {
+        const container = doc.createElement("div");
+        doc.body.appendChild(container);
+        const root = createRoot(container as unknown as HTMLElement);
+
+        try {
+          await React.act(async () => {
+            root.render(
+              <AdminDashboard
+                authenticated
+                actor={{ id: "owner", role: "owner" }}
+                inviteCodes={[]}
+                activeRunCount={0}
+                queuedRunCount={0}
+                runs={[
+                  { runId: "run-adm-a", repository: "owner/a", phase: "done", outcome: "resurrected" },
+                ]}
+              />
+            );
+          });
+
+          const redactA = container.findByTestId("admin-redact-run-adm-a");
+          assert.ok(redactA);
+          await clickEl(redactA);
+          const fieldsA = container.findByTestId("admin-redact-fields-input-run-adm-a");
+          assert.ok(fieldsA);
+          await React.act(async () => {
+            setInputValue(fieldsA, "logs");
+            await Promise.resolve();
+          });
+          const formA = container.findByTestId("admin-redact-form-run-adm-a");
+          assert.ok(formA);
+          await submitForm(formA);
+
+          // Collapse the form, then reopen the SAME run while the request hangs.
+          const cancelA = container.findByTestId("admin-redact-cancel-run-adm-a");
+          assert.ok(cancelA);
+          await clickEl(cancelA);
+          assert.equal(
+            doc.getElementById("admin-redact-panel-run-adm-a")?.getAttribute("data-open"),
+            "false"
+          );
+          await clickEl(redactA);
+          const panelA = doc.getElementById("admin-redact-panel-run-adm-a");
+          assert.equal(panelA?.getAttribute("data-open"), "true");
+
+          // The earlier request settles; the reopened form for the same run must
+          // not be closed by it (its per-open session differs).
+          const settleRedact = resolveRedact;
+          assert.ok(settleRedact, "run A's hanging POST resolver was captured");
+          settleRedact(
+            new Response(JSON.stringify({ ok: true, action: "redact" }), { status: 200 })
+          );
+          await Promise.resolve();
+          await Promise.resolve();
+          await Promise.resolve();
+          await React.act(async () => {});
+          assert.equal(
+            panelA?.getAttribute("data-open"),
+            "true",
+            "a reopened form for the same run must not be closed by the earlier request"
+          );
         } finally {
           await React.act(async () => {
             root.unmount();
@@ -1933,6 +2187,66 @@ describe("AdminDashboard and KillSwitchModal UX interactions", () => {
         );
         await waitMs(KILL_SWITCH_CLOSE_MS + 40);
         assert.equal(closeCount, 1, "onClose fires once after the exit animation");
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+
+  it("KillSwitchModal live region says Executing while the confirm is in flight", async () => {
+    let resolveConfirm: ((value: boolean) => void) | null = null;
+    await withMountedDom(async ({ doc, clickEl, setInputValue, submitForm }) => {
+      const container = doc.createElement("div");
+      doc.body.appendChild(container);
+      const root = createRoot(container as unknown as HTMLElement);
+      try {
+        await React.act(async () => {
+          root.render(
+            <KillSwitchModal
+              open
+              activeRunCount={1}
+              queuedRunCount={2}
+              onClose={() => {}}
+              onConfirm={() =>
+                new Promise<boolean>((resolve) => {
+                  resolveConfirm = resolve;
+                })
+              }
+            />
+          );
+        });
+
+        const selectHard = container.findByTestId("kill-switch-select-hard_kill");
+        const input = container.findByTestId("kill-switch-confirmation-input");
+        const phraseLive = container.findByTestId("kill-switch-phrase-live");
+        const form = container.findByTag("form");
+        assert.ok(selectHard && input && phraseLive && form);
+
+        await clickEl(selectHard);
+        await React.act(async () => {
+          setInputValue(input, "KILL 1 ACTIVE 2 QUEUED");
+          await Promise.resolve();
+        });
+        assert.ok(
+          phraseLive.textContent.includes("enabled"),
+          "an armed phrase announces Execute is enabled before submit"
+        );
+
+        await submitForm(form);
+        assert.equal(
+          phraseLive.textContent,
+          "Executing Hard kill...",
+          "while confirming the live region says Executing, not that Execute is enabled"
+        );
+
+        const settleConfirm = resolveConfirm;
+        assert.ok(settleConfirm, "the confirm resolver was captured");
+        await React.act(async () => {
+          settleConfirm(true);
+          await Promise.resolve();
+        });
       } finally {
         await React.act(async () => {
           root.unmount();

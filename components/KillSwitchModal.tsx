@@ -342,7 +342,9 @@ export function KillSwitchModal({
   const phraseProgress = countsLoaded
     ? computeKillSwitchPhraseProgress(typed, phrase)
     : null;
-  const liveAnnouncement = phraseProgress
+  const liveAnnouncement = confirming
+    ? `Executing ${KILL_SWITCH_LEVEL_COPY[selected].title}...`
+    : phraseProgress
     ? killSwitchPhraseLiveAnnouncement(
         phraseProgress.status,
         KILL_SWITCH_LEVEL_COPY[selected].title

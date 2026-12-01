@@ -208,6 +208,7 @@ export function ReplayStage({
   const [altarBumpKey, setAltarBumpKey] = useState<number>(0);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const clearPinBtnRef = useRef<HTMLButtonElement | null>(null);
   const prevCursorRef = useRef<number>(resolvedInitialCursor);
   const prevEventsLengthRef = useRef<number>(total);
   const prevMergedIdsRef = useRef<Set<string> | null>(null);
@@ -262,7 +263,19 @@ export function ReplayStage({
       ) {
         return;
       }
+      // Clearing the pin unmounts the Clear-pin button; if it held focus, move
+      // focus to the stage container so focus is never dropped to <body>.
+      const clearBtn = clearPinBtnRef.current;
+      const active = typeof document !== "undefined" ? document.activeElement : null;
+      const focusWasOnClearBtn =
+        !!clearBtn &&
+        !!active &&
+        (active === clearBtn ||
+          (typeof clearBtn.contains === "function" && clearBtn.contains(active)));
       setPinnedSkeletonId(null);
+      if (focusWasOnClearBtn) {
+        stageRef.current?.focus();
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -586,6 +599,7 @@ export function ReplayStage({
             </span>
             <button
               type="button"
+              ref={clearPinBtnRef}
               data-testid="replay-stage-clear-pin"
               onClick={() => {
                 setPinnedSkeletonId(null);

@@ -68,6 +68,7 @@ import {
   resolveFocusedSkeletonId,
   togglePinnedSkeletonId,
 } from "@/components/replay/ReplayStage";
+import { GlossProvider, GlossedTerm } from "@/components/GlossedTerm";
 import {
   Timeline,
   computeTimelineProgressRatio,
@@ -810,28 +811,62 @@ describe("PR #74 review fixes", () => {
     assert.ok(!dashHtml.includes('data-testid="legion-header-needs-you-status"'));
   });
 
-  it("marks pinned residents with aria-pressed + Pin/Unpin label without nesting an interactive role in the slot", () => {
+  it("keeps a state-invariant aria-label on residents and expresses pin state only via aria-pressed", () => {
     const map = buildCryptMap(
       REPLAY_STAGE_MULTI_TASK_EVENTS,
       REPLAY_STAGE_MULTI_TASK_EVENTS.length
     );
     const html = render(<CryptMap map={map} pinnedSkeletonId="skel-T1-01" />);
-    assert.ok(
-      /data-testid="crypt-resident-[^"]*"[^>]*aria-pressed="true"[^>]*aria-label="Unpin /.test(
+    const pinnedResident =
+      /data-testid="crypt-resident-skel-T1-01"[^>]*aria-pressed="true"[^>]*aria-label="([^"]*)"/.exec(
         html
-      ),
-      "pinned resident exposes aria-pressed and an Unpin label"
+      );
+    assert.ok(pinnedResident, "pinned resident exposes aria-pressed");
+    assert.equal(
+      pinnedResident![1],
+      "bonesetter (skel-T1-01) · retired",
+      "the accessible name is the tooltip, never a Pin/Unpin toggle label"
+    );
+    assert.ok(
+      !/data-testid="crypt-resident-[^"]*"[^>]*aria-label="(?:Pin|Unpin) /.test(html),
+      "no resident advertises a Pin/Unpin prefix"
     );
     assert.ok(!/data-testid="crypt-plot-slot-[^"]*"[^>]*role="button"/.test(html));
     assert.ok(!/data-testid="crypt-plot-slot-[^"]*"[^>]*tabindex=/i.test(html));
 
+    // The same resident, now unpinned: aria-pressed flips but the label must not.
     const unpinned = render(<CryptMap map={map} />);
-    assert.ok(
-      /data-testid="crypt-resident-[^"]*"[^>]*aria-pressed="false"[^>]*aria-label="Pin /.test(
+    const unpinnedResident =
+      /data-testid="crypt-resident-skel-T1-01"[^>]*aria-pressed="false"[^>]*aria-label="([^"]*)"/.exec(
         unpinned
-      )
+      );
+    assert.ok(unpinnedResident, "unpinned resident exposes aria-pressed");
+    assert.equal(
+      unpinnedResident![1],
+      pinnedResident![1],
+      "aria-label stays state-invariant across pin/unpin"
     );
+    assert.ok(!/data-testid="crypt-resident-[^"]*"[^>]*aria-label="(?:Pin|Unpin) /.test(unpinned));
     assert.ok(readSource("components/crypt-map/CryptMap.tsx").includes("if (e.repeat) return;"));
+  });
+
+  it("keeps a caller className on a repeat GlossedTerm without adding a second gloss <abbr>", () => {
+    const html = render(
+      <GlossProvider>
+        <GlossedTerm term="Grimoire" />
+        <GlossedTerm term="Grimoire" className="font-bold" />
+      </GlossProvider>
+    );
+    assert.equal(
+      (html.match(/<abbr/g) ?? []).length,
+      1,
+      "only the first appearance renders the gloss abbr"
+    );
+    assert.match(
+      html,
+      /<span class="[^"]*font-bold[^"]*">Grimoire<\/span>/,
+      "the repeat occurrence keeps the caller className"
+    );
   });
 
   it("does not dim every ChannelGraph edge when the pinned node is hidden by Hide retired", () => {
@@ -1029,6 +1064,21 @@ function createMinimalDomEnv() {
     }
     set className(v: string) {
       this.setAttribute("class", v);
+    }
+    selected = false;
+    defaultSelected = false;
+    get options(): FakeElement[] {
+      const opts: FakeElement[] = [];
+      const walk = (node: FakeElement) => {
+        for (const child of node.childNodes) {
+          if (child instanceof FakeElement) {
+            if (child.localName === "option") opts.push(child);
+            walk(child);
+          }
+        }
+      };
+      walk(this);
+      return opts;
     }
     set textContent(v: string) {
       this.childNodes = v ? [new FakeText(String(v), this.ownerDocument)] : [];
@@ -1231,6 +1281,11 @@ function createMinimalDomEnv() {
     }
     getElementById(id: string): FakeElement | null {
       return this.documentElement.getElementById(id);
+    }
+    querySelector(_selector: string): FakeElement | null {
+      // No modal is open in these harnesses; the Escape guard can look up a
+      // dialog without crashing.
+      return null;
     }
   }
 
@@ -1906,6 +1961,131 @@ describe("Mounted React 19 DOM behavior (createRoot + React.act)", () => {
     // The single window Escape listener keeps its defaultPrevented + dialog guard.
     assert.ok(stageSrc.includes("e.defaultPrevented"));
     assert.ok(stageSrc.includes('document.querySelector(\'[role="dialog"]\')'));
+  });
+
+  it("swallows auto-repeat Enter/Space on the focused altar pin button so it cannot synthesize repeated clicks", async () => {
+    await withMountedEnv(async ({ makeEvent, container, createRoot }) => {
+      const root = createRoot(container as unknown as HTMLElement);
+      const map = buildCryptMap(
+        REPLAY_STAGE_MULTI_TASK_EVENTS,
+        REPLAY_STAGE_MULTI_TASK_EVENTS.length
+      );
+      try {
+        await React.act(async () => {
+          root.render(<CryptMap map={map} onPinSkeleton={() => {}} />);
+        });
+        const pinBtn = container.findByTestId("crypt-altar-pin-btn")!;
+        assert.ok(pinBtn, "the altar pin button is reachable");
+        pinBtn.focus();
+
+        // A held Enter emits a keydown on every repeat; each must be swallowed on
+        // the button path itself (not only by the outer slot div) so the browser
+        // cannot synthesize extra clicks after the first.
+        let repeatEnterPrevented = false;
+        await React.act(async () => {
+          const ev = makeEvent("keydown", pinBtn, { key: "Enter", repeat: true });
+          pinBtn.dispatchEvent(ev);
+          repeatEnterPrevented = ev.defaultPrevented;
+        });
+        assert.equal(repeatEnterPrevented, true, "repeat Enter on the button is preventDefault()ed");
+
+        let repeatSpacePrevented = false;
+        await React.act(async () => {
+          const ev = makeEvent("keydown", pinBtn, { key: " ", repeat: true });
+          pinBtn.dispatchEvent(ev);
+          repeatSpacePrevented = ev.defaultPrevented;
+        });
+        assert.equal(repeatSpacePrevented, true, "repeat Space on the button is preventDefault()ed");
+
+        // The first, non-repeat keydown is left alone so its lone click can fire.
+        let firstEnterPrevented = true;
+        await React.act(async () => {
+          const ev = makeEvent("keydown", pinBtn, { key: "Enter", repeat: false });
+          pinBtn.dispatchEvent(ev);
+          firstEnterPrevented = ev.defaultPrevented;
+        });
+        assert.equal(firstEnterPrevented, false, "a non-repeat keydown is not swallowed");
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+
+  it("moves focus to the stage container when Escape clears a pin held by the Clear-pin button", async () => {
+    await withMountedEnv(async ({ doc, win, makeEvent, container, createRoot }) => {
+      const root = createRoot(container as unknown as HTMLElement);
+      try {
+        await React.act(async () => {
+          root.render(
+            <ReplayStage
+              events={REPLAY_STAGE_MULTI_TASK_EVENTS}
+              defaultPinnedSkeletonId="skel-T1-01"
+            />
+          );
+        });
+        const clearBtn = container.findByTestId("replay-stage-clear-pin")!;
+        const stage = container.findByTestId("replay-stage")!;
+        assert.ok(clearBtn && stage, "the pin indicator and stage are mounted");
+        clearBtn.focus();
+        assert.equal(doc.activeElement, clearBtn, "the Clear-pin button holds focus");
+
+        await React.act(async () => {
+          win.dispatchEvent(makeEvent("keydown", doc.body, { key: "Escape" }));
+        });
+
+        assert.equal(
+          container.findByTestId("replay-stage-clear-pin"),
+          null,
+          "Escape clears the pin and unmounts the Clear-pin button"
+        );
+        assert.equal(
+          doc.activeElement,
+          stage,
+          "focus falls back to the stage container instead of dropping to <body>"
+        );
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+
+  it("leaves focus untouched when Escape clears a pin while focus is outside the Clear-pin button", async () => {
+    await withMountedEnv(async ({ doc, win, makeEvent, container, createRoot }) => {
+      const root = createRoot(container as unknown as HTMLElement);
+      try {
+        await React.act(async () => {
+          root.render(
+            <ReplayStage
+              events={REPLAY_STAGE_MULTI_TASK_EVENTS}
+              defaultPinnedSkeletonId="skel-T1-01"
+            />
+          );
+        });
+        const resident = container.findByTestId("crypt-resident-skel-T1-01")!;
+        assert.ok(resident, "the pinned resident button is mounted");
+        resident.focus();
+        assert.equal(doc.activeElement, resident);
+
+        await React.act(async () => {
+          win.dispatchEvent(makeEvent("keydown", doc.body, { key: "Escape" }));
+        });
+
+        assert.equal(container.findByTestId("replay-stage-clear-pin"), null);
+        assert.equal(
+          doc.activeElement,
+          resident,
+          "focus is left exactly where it was"
+        );
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+        });
+      }
+    });
   });
 
 

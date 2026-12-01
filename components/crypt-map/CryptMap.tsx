@@ -235,6 +235,14 @@ export function CryptMap({
               }
               onFocus={() => onHoverSkeleton?.("necromancer")}
               onBlur={() => onHoverSkeleton?.(null)}
+              onKeyDown={(e) => {
+                // Enter synthesizes a click on every keydown, so holding the key
+                // on this focused button would flicker the pin. Swallow the
+                // auto-repeat keydowns before they can emit those clicks.
+                if ((e.key === "Enter" || e.key === " ") && e.repeat) {
+                  e.preventDefault();
+                }
+              }}
               onClick={(e) => {
                 e.stopPropagation();
                 onPinSkeleton?.("necromancer");
