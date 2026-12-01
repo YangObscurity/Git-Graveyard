@@ -253,6 +253,22 @@ export function ReplayStage({
     setPinnedSkeletonId((prev) => togglePinnedSkeletonId(prev, skeletonId));
   }, []);
 
+  // Clearing a pin unmounts the Clear-pin button; if it or a child held focus,
+  // move focus to the stage container so focus is never dropped to <body>.
+  const clearPinPreservingFocus = useCallback(() => {
+    const clearBtn = clearPinBtnRef.current;
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    const focusWasOnClearBtn =
+      !!clearBtn &&
+      !!active &&
+      (active === clearBtn ||
+        (typeof clearBtn.contains === "function" && clearBtn.contains(active)));
+    setPinnedSkeletonId(null);
+    if (focusWasOnClearBtn) {
+      stageRef.current?.focus();
+    }
+  }, []);
+
   useEffect(() => {
     if (pinnedSkeletonId === null || typeof window === "undefined") return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -263,23 +279,11 @@ export function ReplayStage({
       ) {
         return;
       }
-      // Clearing the pin unmounts the Clear-pin button; if it held focus, move
-      // focus to the stage container so focus is never dropped to <body>.
-      const clearBtn = clearPinBtnRef.current;
-      const active = typeof document !== "undefined" ? document.activeElement : null;
-      const focusWasOnClearBtn =
-        !!clearBtn &&
-        !!active &&
-        (active === clearBtn ||
-          (typeof clearBtn.contains === "function" && clearBtn.contains(active)));
-      setPinnedSkeletonId(null);
-      if (focusWasOnClearBtn) {
-        stageRef.current?.focus();
-      }
+      clearPinPreservingFocus();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [pinnedSkeletonId]);
+  }, [pinnedSkeletonId, clearPinPreservingFocus]);
 
   const index = useMemo(() => createCryptMapIndex(events), [events]);
 
@@ -319,9 +323,16 @@ export function ReplayStage({
     ].some((r) => r.id === pinnedSkeletonId || r.skeletonId === pinnedSkeletonId);
     const stillInChannels = channelGraph.nodes.some((n) => n.id === pinnedSkeletonId);
     if (!stillInRoster && !stillInChannels) {
-      setPinnedSkeletonId(null);
+      clearPinPreservingFocus();
     }
-  }, [cursor, index, pinnedSkeletonId, cryptMap.roster.groups, channelGraph.nodes]);
+  }, [
+    cursor,
+    index,
+    pinnedSkeletonId,
+    cryptMap.roster.groups,
+    channelGraph.nodes,
+    clearPinPreservingFocus,
+  ]);
 
   // Reset cursor bounds if events array shrinks/replaces
   useEffect(() => {

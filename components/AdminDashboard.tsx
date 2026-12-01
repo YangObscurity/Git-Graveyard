@@ -341,7 +341,7 @@ export function AdminDashboard({
           "The number of affected runs changed. Review the new count and type the new phrase.";
         setKillSwitchError(message);
         announcePolite(message);
-        void refreshKillSwitchPreviews();
+        void refreshKillSwitchPreviews(sessionId);
       } else {
         // Keep the modal open with the error so the operator can retry.
         setKillSwitchError(result.message);
@@ -370,9 +370,14 @@ export function AdminDashboard({
     }
   }
 
-  /** Re-reads the kill-switch previews; used when the modal opens. */
-  async function refreshKillSwitchPreviews(): Promise<void> {
+  /** Re-reads the kill-switch previews; used when the modal opens or hits 409. */
+  async function refreshKillSwitchPreviews(
+    expectedSessionId: number | null = killSwitchSessionRef.current
+  ): Promise<void> {
     const result = await getKillSwitch();
+    if (expectedSessionId === null || killSwitchSessionRef.current !== expectedSessionId) {
+      return;
+    }
     applyKillPreviews(result);
   }
 
@@ -380,14 +385,15 @@ export function AdminDashboard({
     // Drop the previously loaded previews so the modal cannot arm Execute against a stale
     // count; it stays disabled until the refresh below succeeds and the phrase is rebuilt from
     // the fresh count. Reset ringing state so a subsequent confirmation replays M10 cleanly.
-    killSwitchSessionCounterRef.current += 1;
-    killSwitchSessionRef.current = killSwitchSessionCounterRef.current;
+    const nextSessionId = killSwitchSessionCounterRef.current + 1;
+    killSwitchSessionCounterRef.current = nextSessionId;
+    killSwitchSessionRef.current = nextSessionId;
     setKillSwitchError(null);
     setKillAlarmRinging(false);
     setFetchedKillPreviews(null);
     setKillPreviewsUnavailable(false);
     setKillSwitchOpen(true);
-    void refreshKillSwitchPreviews();
+    void refreshKillSwitchPreviews(nextSessionId);
   }
 
   /** Opens the redact form for a run, resetting any prior input and error. */
