@@ -1578,4 +1578,377 @@ describe("PactEditor mounted DOM focus transfer & restoration (React 19 createRo
       }
     }
   });
+
+  it("dismisses new-task and inline-edit forms on Escape and ignores defaultPrevented Escape", async () => {
+    const { doc, win, makeEvent } = createMinimalDomEnv();
+    const prevWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+    const prevDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+    const prevRaf = Object.getOwnPropertyDescriptor(globalThis, "requestAnimationFrame");
+    const prevCancelRaf = Object.getOwnPropertyDescriptor(globalThis, "cancelAnimationFrame");
+    const prevActEnv = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "IS_REACT_ACT_ENVIRONMENT"
+    );
+
+    let nextRafId = 1;
+    const rafQueue = new Map<number, (ts: number) => void>();
+    const flushRafs = async () => {
+      await React.act(async () => {
+        const pending = [...rafQueue.entries()];
+        rafQueue.clear();
+        for (const [, cb] of pending) {
+          cb(16);
+        }
+      });
+    };
+
+    Object.defineProperty(globalThis, "window", { configurable: true, value: win });
+    Object.defineProperty(globalThis, "document", { configurable: true, value: doc });
+    Object.defineProperty(globalThis, "requestAnimationFrame", {
+      configurable: true,
+      value: (cb: (ts: number) => void) => {
+        const id = nextRafId++;
+        rafQueue.set(id, cb);
+        return id;
+      },
+    });
+    Object.defineProperty(globalThis, "cancelAnimationFrame", {
+      configurable: true,
+      value: (id: number) => {
+        rafQueue.delete(id);
+      },
+    });
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", {
+      configurable: true,
+      value: true,
+    });
+
+    let root: ReturnType<typeof import("react-dom/client").createRoot> | null = null;
+    let mounted = false;
+
+    try {
+      const { createRoot } = await import("react-dom/client");
+      const container = doc.createElement("div");
+      doc.body.appendChild(container);
+      root = createRoot(container as unknown as HTMLElement);
+
+      await React.act(async () => {
+        root!.render(
+          <PactEditor
+            runId="run-ux-escape"
+            initialData={{
+              pactVersion: 1,
+              phase: "pact_review",
+              status: "ready",
+              tasks: makeTasks(),
+              markdown: "# Tasks",
+            }}
+          />
+        );
+      });
+      mounted = true;
+
+      const addOpenBtn = container.findByTestId("pact-btn-add-task-open");
+      const newTaskForm = container.findByTestId("pact-new-task-form");
+      const newTaskIdInput = container.findByTestId("new-task-id");
+      const editBtn = container.findByTestId("task-btn-edit-T1");
+      const editForm = container.findByTestId("task-edit-form-T1");
+      assert.ok(
+        addOpenBtn && newTaskForm && newTaskIdInput && editBtn && editForm,
+        "new-task and inline-edit controls must exist"
+      );
+
+      // 1. Open new-task form and verify focus lands on #new-task-id.
+      await React.act(async () => {
+        addOpenBtn.focus();
+        addOpenBtn.dispatchEvent(makeEvent("click", addOpenBtn));
+      });
+      assert.equal(newTaskForm.getAttribute("data-open"), "true");
+      await flushRafs();
+      assert.equal(doc.activeElement, newTaskIdInput);
+
+      // 2. A defaultPrevented Escape event must NOT close pact-new-task-form.
+      const preventedNewEsc = makeEvent("keydown", newTaskIdInput, { key: "Escape" });
+      preventedNewEsc.preventDefault();
+      await React.act(async () => {
+        newTaskIdInput.dispatchEvent(preventedNewEsc);
+      });
+      assert.equal(
+        newTaskForm.getAttribute("data-open"),
+        "true",
+        "defaultPrevented Escape must not close pact-new-task-form"
+      );
+      assert.equal(doc.activeElement, newTaskIdInput);
+
+      // 3. Pressing Escape from #new-task-id closes pact-new-task-form and restores focus to #pact-btn-add-task-open.
+      const escNew = makeEvent("keydown", newTaskIdInput, { key: "Escape" });
+      await React.act(async () => {
+        newTaskIdInput.dispatchEvent(escNew);
+      });
+      assert.equal(escNew.defaultPrevented, true, "Escape handler calls preventDefault()");
+      assert.equal(newTaskForm.getAttribute("data-open"), "false");
+      await flushRafs();
+      assert.equal(
+        doc.activeElement,
+        addOpenBtn,
+        "Escape on pact-new-task-form must restore focus to #pact-btn-add-task-open"
+      );
+
+      // 4. Open inline edit for T1 and verify focus lands on #edit-title-T1.
+      await React.act(async () => {
+        editBtn.focus();
+        editBtn.dispatchEvent(makeEvent("click", editBtn));
+      });
+      assert.equal(editForm.getAttribute("data-open"), "true");
+      await flushRafs();
+      const editTitleInput = doc.getElementById("edit-title-T1");
+      assert.ok(editTitleInput, "edit-title-T1 must exist");
+      assert.equal(doc.activeElement, editTitleInput);
+
+      // 5. A defaultPrevented Escape event must NOT close task-edit-form-T1.
+      const preventedEditEsc = makeEvent("keydown", editTitleInput, { key: "Escape" });
+      preventedEditEsc.preventDefault();
+      await React.act(async () => {
+        editTitleInput.dispatchEvent(preventedEditEsc);
+      });
+      assert.equal(
+        editForm.getAttribute("data-open"),
+        "true",
+        "defaultPrevented Escape must not close task-edit-form-T1"
+      );
+      assert.equal(doc.activeElement, editTitleInput);
+
+      // 6. Pressing Escape from #edit-title-T1 closes task-edit-form-T1 and restores focus to #task-btn-edit-T1.
+      const escEdit = makeEvent("keydown", editTitleInput, { key: "Escape" });
+      await React.act(async () => {
+        editTitleInput.dispatchEvent(escEdit);
+      });
+      assert.equal(escEdit.defaultPrevented, true, "Escape handler calls preventDefault()");
+      assert.equal(editForm.getAttribute("data-open"), "false");
+      await flushRafs();
+      assert.equal(
+        doc.activeElement,
+        editBtn,
+        "Escape on task-edit-form-T1 must restore focus to #task-btn-edit-T1"
+      );
+    } finally {
+      if (mounted && root) {
+        await React.act(async () => {
+          root!.unmount();
+        });
+      }
+      assert.equal(rafQueue.size, 0, "all scheduled rAF callbacks must be flushed or cancelled on unmount");
+      if (prevWindow) Object.defineProperty(globalThis, "window", prevWindow);
+      else Reflect.deleteProperty(globalThis, "window");
+      if (prevDocument) Object.defineProperty(globalThis, "document", prevDocument);
+      else Reflect.deleteProperty(globalThis, "document");
+      if (prevRaf) Object.defineProperty(globalThis, "requestAnimationFrame", prevRaf);
+      else Reflect.deleteProperty(globalThis, "requestAnimationFrame");
+      if (prevCancelRaf) {
+        Object.defineProperty(globalThis, "cancelAnimationFrame", prevCancelRaf);
+      } else {
+        Reflect.deleteProperty(globalThis, "cancelAnimationFrame");
+      }
+      if (prevActEnv) {
+        Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", prevActEnv);
+      } else {
+        Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+      }
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 11. WCAG 2.5.3 Label-in-Name consistency across Gate & Pact components
+// ---------------------------------------------------------------------------
+
+function normalizeVisibleLabel(htmlInner: string): string {
+  return htmlInner
+    .replace(/<[^>]*aria-hidden="true"[^>]*>[\s\S]*?<\/[^>]+>/g, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#x27;/g, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function assertInteractiveAriaLabelsContainVisibleText(
+  componentName: string,
+  html: string
+) {
+  const interactiveRe = /<(button|a)\b([^>]*)>([\s\S]*?)<\/\1>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = interactiveRe.exec(html)) !== null) {
+    const [, tag, attrs, inner] = match;
+    const ariaMatch = attrs.match(/\saria-label="([^"]*)"/i);
+    if (!ariaMatch) continue;
+    const ariaLabel = ariaMatch[1].replace(/\s+/g, " ").trim();
+    const visibleText = normalizeVisibleLabel(inner);
+    if (!visibleText) continue;
+    assert.ok(
+      ariaLabel.toLowerCase().includes(visibleText.toLowerCase()),
+      `${componentName} <${tag}> violates WCAG 2.5.3: aria-label="${ariaLabel}" does not contain visible text "${visibleText}"`
+    );
+  }
+}
+
+describe("WCAG 2.5.3 aria-label consistency across Gate & Pact components", () => {
+  it("ensures every button/link aria-label contains its visible label in static renders", () => {
+    assertInteractiveAriaLabelsContainVisibleText(
+      "PactEditor",
+      render(
+        <PactEditor
+          runId="run-wcag-pact"
+          initialData={{
+            pactVersion: 1,
+            phase: "pact_review",
+            status: "ready",
+            tasks: makeTasks(),
+            markdown: "# Tasks",
+            spec: { requirements: "", design: "", path: "spec/tasks.md" },
+          }}
+        />
+      )
+    );
+    assertInteractiveAriaLabelsContainVisibleText(
+      "CommandRow",
+      render(
+        <CommandRow
+          row={{
+            step: "test",
+            command: "npm test",
+            status: "failed",
+            exitCode: 1,
+            output: "boom",
+          }}
+        />
+      )
+    );
+    assertInteractiveAriaLabelsContainVisibleText(
+      "SignalRuleGroups",
+      render(
+        <SignalRuleGroups
+          chipsByRule={{ M1: [chip()] }}
+          ruleIds={["M1"]}
+        />
+      )
+    );
+    assertInteractiveAriaLabelsContainVisibleText("GateView", render(<GateView />));
+    assertInteractiveAriaLabelsContainVisibleText(
+      "ExhumeView",
+      render(
+        <ExhumeView
+          repoUrl="https://github.com/octocat/legacy"
+          sha="abcdef1"
+          queueState="idle"
+        />
+      )
+    );
+  });
+
+  it("keeps GateView and ExhumeView invite-code toggle aria-labels aligned with both Show and Hide states", async () => {
+    const { doc, win, makeEvent } = createMinimalDomEnv();
+    const prevWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+    const prevSelf = Object.getOwnPropertyDescriptor(globalThis, "self");
+    const prevDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+    const prevFetch = Object.getOwnPropertyDescriptor(globalThis, "fetch");
+    const prevActEnv = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "IS_REACT_ACT_ENVIRONMENT"
+    );
+
+    Object.defineProperty(globalThis, "window", { configurable: true, value: win });
+    Object.defineProperty(globalThis, "self", {
+      configurable: true,
+      value: {
+        ...win,
+        setTimeout: globalThis.setTimeout.bind(globalThis),
+        clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      },
+    });
+    Object.defineProperty(globalThis, "document", { configurable: true, value: doc });
+    Object.defineProperty(globalThis, "fetch", {
+      configurable: true,
+      value: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ status: "open", queueLength: 0, runs: [] }),
+      }),
+    });
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", {
+      configurable: true,
+      value: true,
+    });
+
+    let root: ReturnType<typeof import("react-dom/client").createRoot> | null = null;
+    let mounted = false;
+
+    try {
+      const { createRoot } = await import("react-dom/client");
+      const container = doc.createElement("div");
+      doc.body.appendChild(container);
+      root = createRoot(container as unknown as HTMLElement);
+
+      await React.act(async () => {
+        root!.render(
+          <div>
+            <GateView />
+            <ExhumeView
+              repoUrl="https://github.com/octocat/legacy"
+              sha="abcdef1"
+              queueState="idle"
+            />
+          </div>
+        );
+      });
+      mounted = true;
+
+      for (const testId of ["invite-code-toggle", "tomb-invite-code-toggle"]) {
+        const toggle = container.findByTestId(testId);
+        assert.ok(toggle, `${testId} must exist`);
+        assert.equal(toggle.textContent.trim(), "Show");
+        assert.equal(toggle.getAttribute("aria-label"), "Show invite code");
+        assert.ok(
+          toggle
+            .getAttribute("aria-label")!
+            .toLowerCase()
+            .includes(toggle.textContent.trim().toLowerCase())
+        );
+
+        await React.act(async () => {
+          toggle.dispatchEvent(makeEvent("click", toggle));
+        });
+        assert.equal(toggle.textContent.trim(), "Hide");
+        assert.equal(toggle.getAttribute("aria-label"), "Hide invite code");
+        assert.ok(
+          toggle
+            .getAttribute("aria-label")!
+            .toLowerCase()
+            .includes(toggle.textContent.trim().toLowerCase())
+        );
+      }
+    } finally {
+      if (mounted && root) {
+        await React.act(async () => {
+          root!.unmount();
+        });
+      }
+      if (prevWindow) Object.defineProperty(globalThis, "window", prevWindow);
+      else Reflect.deleteProperty(globalThis, "window");
+      if (prevSelf) Object.defineProperty(globalThis, "self", prevSelf);
+      else Reflect.deleteProperty(globalThis, "self");
+      if (prevDocument) Object.defineProperty(globalThis, "document", prevDocument);
+      else Reflect.deleteProperty(globalThis, "document");
+      if (prevFetch) Object.defineProperty(globalThis, "fetch", prevFetch);
+      else Reflect.deleteProperty(globalThis, "fetch");
+      if (prevActEnv) {
+        Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", prevActEnv);
+      } else {
+        Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+      }
+    }
+  });
 });

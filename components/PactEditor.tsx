@@ -265,6 +265,20 @@ export function PactEditor({
   const [activeSpecFile, setActiveSpecFile] =
     useState<KiroSpecFileName>(initialData?.spec?.activeFile ?? "tasks.md");
 
+  // Escape dismissal helper for inline collapsible task forms; leaves
+  // default-prevented Escape events untouched for inner controls.
+  function handleCollapseEscape(
+    e: React.KeyboardEvent,
+    isOpen: boolean,
+    onClose: () => void
+  ) {
+    if (isOpen && e.key === "Escape" && !e.defaultPrevented) {
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+    }
+  }
+
   // Roving tabindex keyboard support for the Kiro spec tablist (Arrow keys,
   // Home/End). Selection follows focus so the tab panel always matches the
   // active tab, and focus moves to the newly selected tab after render.
@@ -2005,6 +2019,9 @@ export function PactEditor({
               data-open={newTaskOpen ? "true" : "false"}
               aria-hidden={!newTaskOpen}
               inert={!newTaskOpen}
+              onKeyDown={(e) =>
+                handleCollapseEscape(e, newTaskOpen, () => setNewTaskOpen(false))
+              }
               className="crypt-collapse"
             >
               <div className="crypt-collapse__inner">
@@ -2300,6 +2317,11 @@ export function PactEditor({
                         data-open={isEditing ? "true" : "false"}
                         aria-hidden={!isEditing}
                         inert={!isEditing}
+                        onKeyDown={(e) =>
+                          handleCollapseEscape(e, isEditing, () =>
+                            setEditingTaskId(null)
+                          )
+                        }
                         className="crypt-collapse"
                       >
                         <div
