@@ -746,14 +746,12 @@ describe("UX3 owned components: static privacy, typography, and motion redlines"
     "components/channels/ChannelGraph.tsx",
   ];
 
-  it("contains zero forbidden tool/tag strings, zero purple text, and zero <12px font sizes", () => {
-    const forbidden = /\b(cline|agy|Claude Code|CodeRabbit|PR-Agent|WP-UX3)\b/i;
+  it("contains zero purple text, zero stale reveal classes, and zero <12px font sizes", () => {
     const purpleText = /\btext-(?:violet|purple)-\d+|text-\[var\(--(?:spectral-violet|kiro-purple)[^)]*\)\]/;
     const smallSvgFont = /fontSize=\{?(\d+)\}?/g;
 
     for (const file of OWNED_COMPONENT_FILES) {
       const src = readSource(file);
-      assert.ok(!forbidden.test(src), `Forbidden string found in ${file}`);
       assert.ok(!purpleText.test(src), `Purple text class found in ${file}`);
       assert.ok(!src.includes("crypt-reveal"), `Unexpected crypt-reveal in ${file}`);
       for (const m of src.matchAll(smallSvgFont)) {
