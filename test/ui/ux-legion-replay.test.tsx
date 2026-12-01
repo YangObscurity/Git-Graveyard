@@ -76,7 +76,11 @@ import { EventPanel } from "@/components/replay/EventPanel";
 import { CryptMap, resolvePlotClickTargetId } from "@/components/crypt-map/CryptMap";
 import { ChannelGraph } from "@/components/channels/ChannelGraph";
 import { Roster } from "@/components/roster/Roster";
-import { buildCryptMap, buildChannelGraph } from "@/lib/ui/crypt-map-model";
+import {
+  buildCryptMap,
+  buildChannelGraph,
+  type ChannelGraph as ChannelGraphModel,
+} from "@/lib/ui/crypt-map-model";
 import { REPLAY_STAGE_MULTI_TASK_EVENTS } from "@/lib/debug/ui-fixtures";
 import type { EventEnvelope } from "@/lib/events/types";
 import type { RunEvent } from "@/lib/ui/run-model";
@@ -623,10 +627,97 @@ describe("ReplayStage, CryptMap, ChannelGraph & Roster: click-to-pin & Escape cl
         onPacingChange={() => {}}
         speed={1}
         onSpeedChange={() => {}}
+        live={true}
       />
     );
     assert.ok(timelineHtml.includes("crypt-meter__fill"));
     assert.ok(timelineHtml.includes("scaleX("));
+    assert.ok(timelineHtml.includes('aria-label="Live — jump to live tail"'));
+  });
+
+  it("keeps WCAG 2.5.3 aria-label aligned when ChannelGraph node labels truncate (>22 chars)", () => {
+    const longGraph: ChannelGraphModel = {
+      nodes: [
+        {
+          id: "necromancer",
+          role: "necromancer",
+          taskId: null,
+          label: "Necromancer",
+          retired: false,
+          interacted: true,
+        },
+        {
+          id: "skel-long-task",
+          role: "soul-stitcher",
+          taskId: "task-01",
+          label: "soul-stitcher",
+          retired: false,
+          interacted: false,
+        },
+        {
+          id: "skel-unengaged-very-long-id-01",
+          role: null,
+          taskId: null,
+          label: "skel-unengaged-very-long-id-01",
+          retired: true,
+          interacted: false,
+        },
+      ],
+      edges: [],
+      current: null,
+    };
+    const html = render(
+      <ChannelGraph graph={longGraph} pinnedSkeletonId="skel-long-task" />
+    );
+    assert.ok(
+      html.includes(
+        'aria-label="soul-stitcher (task-0… — soul-stitcher (task-01) (no edges yet) (pinned)"'
+      )
+    );
+    assert.ok(
+      html.includes(
+        'aria-label="skel-unengaged-very-l… — skel-unengaged-very-long-id-01 (retired) (no edges yet)"'
+      )
+    );
+
+    // Mirror axe-core curateTokens (strip balanced parentheticals, split word tokens)
+    const stripBalancedParens = (s: string) => {
+      let prev = s;
+      let cur = s.replace(/\([^()]*\)/g, "");
+      while (cur !== prev) {
+        prev = cur;
+        cur = cur.replace(/\([^()]*\)/g, "");
+      }
+      return cur
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, " ")
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean);
+    };
+    const nodeRe =
+      /data-testid="(channel-node-[^"]+)"[\s\S]*?aria-label="([^"]+)"[\s\S]*?<text[^>]*>([^<]+)<\/text>/g;
+    let m: RegExpExecArray | null;
+    let count = 0;
+    while ((m = nodeRe.exec(html)) !== null) {
+      count += 1;
+      const acc = m[2];
+      const vis = m[3];
+      assert.ok(
+        acc.toLowerCase().includes(vis.toLowerCase()),
+        `${m[1]} visible label ${JSON.stringify(vis)} must be contained in ${JSON.stringify(acc)}`
+      );
+      const visTokens = stripBalancedParens(vis);
+      const accTokens = stripBalancedParens(acc);
+      const matched = visTokens.every(
+        (tok, idx) => accTokens[idx] === tok
+      );
+      assert.ok(
+        matched,
+        `${m[1]} axe-curated tokens ${JSON.stringify(visTokens)} must lead ${JSON.stringify(accTokens)}`
+      );
+    }
+    assert.ok(count >= 3);
   });
 });
 

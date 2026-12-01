@@ -860,7 +860,13 @@ export function ChannelGraph({
                 tabIndex={0}
                 role="button"
                 aria-pressed={isPinned}
-                aria-label={`${fullLabel}${node.retired ? " (retired)" : ""}${!node.interacted ? " (no edges yet)" : ""}${isPinned ? " (pinned)" : ""}`}
+                aria-label={`${
+                  displayLabel !== fullLabel
+                    ? `${displayLabel} — ${fullLabel}`
+                    : fullLabel
+                }${node.retired ? " (retired)" : ""}${
+                  !node.interacted ? " (no edges yet)" : ""
+                }${isPinned ? " (pinned)" : ""}`}
                 onMouseEnter={() => onHoverSkeleton?.(node.id)}
                 onMouseLeave={() => onHoverSkeleton?.(null)}
                 onFocus={() => onHoverSkeleton?.(node.id)}

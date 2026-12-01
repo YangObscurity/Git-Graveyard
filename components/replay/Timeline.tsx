@@ -254,7 +254,7 @@ export function Timeline({
             <button
               type="button"
               data-testid="timeline-live"
-              aria-label="Jump to live tail"
+              aria-label="Live — jump to live tail"
               aria-pressed={isFollowingLive}
               onClick={() => {
                 onUserInteract?.();
