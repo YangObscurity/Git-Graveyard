@@ -1078,6 +1078,90 @@ h1.font-serif-ritual {
       0 0 32px -6px rgba(144, 70, 255, 0.45),
       inset 0 1px 0 rgba(241, 236, 226, 0.12);
   }
+  /* ---------- Tactile press feedback ---------- */
+  .crypt-btn-primary:active:not(:disabled),
+  .crypt-btn-ghost:active:not(:disabled),
+  .crypt-btn-danger:active:not(:disabled) {
+    transform: translateY(1px) scale(0.985);
+  }
+
+  /* Interactive card lift (transition gated below) */
+  .crypt-card-interactive:hover {
+    transform: translateY(-1px);
+  }
+
+  /* ---------- Smooth grid collapse (auto height via 0fr / 1fr) ---------- */
+  .crypt-collapse {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+
+  .crypt-collapse[data-open="true"] {
+    grid-template-rows: 1fr;
+    opacity: 1;
+  }
+
+  .crypt-collapse__inner {
+    overflow: hidden;
+    min-height: 0;
+  }
+
+  [aria-expanded="true"] .crypt-chevron {
+    transform: rotate(180deg);
+  }
+
+  /* Seal halves pivot around their own centre when unsealing / sealing */
+  .crypt-seal .half-l,
+  .crypt-seal .half-r {
+    transform-box: fill-box;
+    transform-origin: center;
+  }
+
+  /* ---------- Gated transitions (OS no-preference + app toggle off) ---------- */
+  @media (prefers-reduced-motion: no-preference) {
+    html:not([data-ui-reduced-motion="true"]) .crypt-btn-primary,
+    html:not([data-ui-reduced-motion="true"]) .crypt-btn-ghost,
+    html:not([data-ui-reduced-motion="true"]) .crypt-btn-danger {
+      transition: transform var(--dur-quick) var(--ease-out),
+        box-shadow var(--dur-quick) var(--ease-out);
+    }
+
+    html:not([data-ui-reduced-motion="true"]) .crypt-input {
+      transition: border-color var(--dur-quick) var(--ease-standard),
+        box-shadow var(--dur-quick) var(--ease-standard);
+    }
+
+    html:not([data-ui-reduced-motion="true"]) .crypt-segmented button {
+      transition: background-color var(--dur-quick) var(--ease-standard),
+        color var(--dur-quick) var(--ease-standard),
+        box-shadow var(--dur-quick) var(--ease-standard);
+    }
+
+    html:not([data-ui-reduced-motion="true"]) .crypt-ribbon__link {
+      transition: background-color var(--dur-quick) var(--ease-standard),
+        transform var(--dur-quick) var(--ease-out);
+    }
+
+    html:not([data-ui-reduced-motion="true"]) .crypt-meter__fill {
+      transition: transform var(--dur-base) var(--ease-out);
+    }
+
+    html:not([data-ui-reduced-motion="true"]) .crypt-card-interactive {
+      transition: transform var(--dur-quick) var(--ease-out),
+        border-color var(--dur-quick) var(--ease-standard),
+        background-color var(--dur-quick) var(--ease-standard);
+    }
+
+    html:not([data-ui-reduced-motion="true"]) .crypt-collapse {
+      transition: grid-template-rows var(--dur-base) var(--ease-out),
+        opacity var(--dur-quick) var(--ease-standard);
+    }
+
+    html:not([data-ui-reduced-motion="true"]) .crypt-chevron {
+      transition: transform var(--dur-quick) var(--ease-out);
+    }
+  }
 }
 
 @media (prefers-reduced-motion: no-preference) {

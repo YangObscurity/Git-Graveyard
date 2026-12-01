@@ -137,6 +137,30 @@
     filter: blur(2px);
   }
 }
+@keyframes crypt-enter-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to   { opacity: 1; transform: none; }
+}
+
+@keyframes crypt-scrim-in {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+@keyframes crypt-modal-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.96); }
+  to   { opacity: 1; transform: none; }
+}
+
+@keyframes crypt-tab-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to   { opacity: 1; transform: none; }
+}
+
+@keyframes crypt-popover-in {
+  from { opacity: 0; transform: translateY(4px) scale(0.98); }
+  to   { opacity: 1; transform: none; }
+}
 
 /* ---------- Static end states -------------------------------------- */
 .crypt-node {
@@ -348,6 +372,26 @@
     transition: opacity var(--dur-quick) var(--ease-standard);
   }
 
+  /* Enter / overlay / modal / tab / popover entrances (GPU-only) */
+  html:not([data-ui-reduced-motion="true"]) .crypt-enter {
+    animation: crypt-enter-in var(--dur-base) var(--ease-out) both;
+  }
+
+  html:not([data-ui-reduced-motion="true"]) .crypt-modal-scrim {
+    animation: crypt-scrim-in var(--dur-quick) var(--ease-standard) both;
+  }
+
+  html:not([data-ui-reduced-motion="true"]) .crypt-modal-panel {
+    animation: crypt-modal-in var(--dur-base) var(--ease-out) both;
+  }
+
+  html:not([data-ui-reduced-motion="true"]) .crypt-tab-panel {
+    animation: crypt-tab-in var(--dur-quick) var(--ease-out) both;
+  }
+
+  html:not([data-ui-reduced-motion="true"]) .crypt-popover {
+    animation: crypt-popover-in var(--dur-quick) var(--ease-out) both;
+  }
   /* View transitions between stages (nav stays fixed) */
   html:not([data-ui-reduced-motion="true"])::view-transition-old(.ritual-forward),
   html:not([data-ui-reduced-motion="true"])::view-transition-old(root) {

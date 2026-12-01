@@ -150,6 +150,10 @@ export function RitualRibbon({
       <ol className="crypt-ribbon">
         {resolved.map((station, idx) => {
           const prevState = idx > 0 ? resolved[idx - 1].state : undefined;
+          const linkTransitionTypes =
+            currentIdx >= 0 && idx < currentIdx
+              ? ["ritual-back"]
+              : ["ritual-forward"];
           const display = STATE_DISPLAY[station.state];
           const mascotState =
             station.state === "done"
@@ -187,6 +191,7 @@ export function RitualRibbon({
               {station.isReachable && station.href ? (
                 <Link
                   href={station.href}
+                  transitionTypes={linkTransitionTypes}
                   aria-current={station.isCurrent ? "step" : undefined}
                   className="crypt-ribbon__link"
                 >

@@ -1,4 +1,5 @@
 import React from "react";
+import { RitualStageTransition } from "@/components/ui/RitualStageTransition";
 import { LegionRunHeader } from "@/components/LegionRunHeader";
 import { ReliquaryView } from "@/components/ReliquaryView";
 import { describeAllServedArtifacts } from "@/lib/runs/artifact-files";
@@ -28,6 +29,7 @@ export default async function RelicPage({ params }: RelicPageProps) {
   const servedArtifacts = describeAllServedArtifacts(runId, run);
 
   return (
+    <RitualStageTransition>
     <main className="crypt-page min-h-[calc(100vh-4rem)] bg-transparent text-bone p-4 sm:p-6 md:p-8">
       <div className="max-w-6xl mx-auto space-y-8">
         <LegionRunHeader runId={runId} phase="done" followRun />
@@ -35,5 +37,6 @@ export default async function RelicPage({ params }: RelicPageProps) {
         <ReliquaryView runId={runId} servedArtifacts={servedArtifacts} />
       </div>
     </main>
+    </RitualStageTransition>
   );
 }

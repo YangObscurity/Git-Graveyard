@@ -1,4 +1,5 @@
 import React from "react";
+import { RitualStageTransition } from "@/components/ui/RitualStageTransition";
 import { TombstoneView } from "@/components/TombstoneView";
 
 interface TombPageProps {
@@ -17,6 +18,7 @@ export default async function TombPage({
   const resolvedSearchParams = searchParams ? await searchParams : undefined;
 
   return (
+    <RitualStageTransition>
     <main className="min-h-[calc(100vh-4rem)] bg-transparent text-[var(--fg-bone)] p-4 md:p-8 font-mono">
       <div className="max-w-5xl mx-auto space-y-8">
         <TombstoneView
@@ -26,5 +28,6 @@ export default async function TombPage({
         />
       </div>
     </main>
+    </RitualStageTransition>
   );
 }

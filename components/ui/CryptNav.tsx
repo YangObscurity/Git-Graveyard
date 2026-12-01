@@ -78,6 +78,8 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
   const pathname = currentPath ?? hookPathname ?? "/";
   const activeStage = resolveActiveStage(pathname);
   const activeIndex = getStageIndex(activeStage);
+  // Brand link returns to the Gate: a "back" move unless we are already there.
+  const brandTransitionTypes = activeStage === "gate" ? undefined : ["ritual-back"];
   const pathRunId = runId || runIdFromPath(pathname) || undefined;
 
   const [uiDebugParam, setUiDebugParam] = useState(false);
@@ -183,12 +185,14 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
       data-ui-state={activeStage}
       data-ui-variant={resolvedRunId ? "with-run" : "global"}
       data-run-phase={knownPhase ?? undefined}
+      style={{ viewTransitionName: "crypt-nav" }}
       className="sticky top-0 z-40 border-b border-white/20 bg-[var(--kiro-purple)] text-[var(--kiro-on-purple)] shadow-[0_8px_28px_-12px_rgba(144,70,255,0.55)]"
     >
       <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
         {/* Left Cluster: Brand Sigil */}
         <Link
           href="/"
+          transitionTypes={brandTransitionTypes}
           className="flex items-center gap-2.5 whitespace-nowrap group focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white rounded-lg"
         >
           <Mascot role="necromancer" size={28} />
@@ -209,6 +213,14 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
             const isActive = activeStage === stage.key;
             const isCompleted = activeIndex > idx;
             const { href, lockedReason } = resolveStage(stage.key);
+            const stageTransitionTypes =
+              activeIndex === -1
+                ? stage.key === "gate"
+                  ? ["ritual-back"]
+                  : ["ritual-forward"]
+                : idx < activeIndex
+                ? ["ritual-back"]
+                : ["ritual-forward"];
 
             const stageClasses = isActive
               ? "px-3 py-1.5 rounded-xl border border-white bg-[#13141a] text-white font-semibold shadow-sm"
@@ -229,6 +241,7 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
                   <Link
                     href={href}
                     data-nav-stage={stage.key}
+                    transitionTypes={stageTransitionTypes}
                     title={stage.key === "relic" ? glossary.Reliquary : undefined}
                     className={`${stageClasses} transition-colors`}
                   >
@@ -269,6 +282,7 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
           <Link
             href={routes.builtWithKiro()}
             data-nav-link="built-with-kiro"
+            transitionTypes={["ritual-forward"]}
             aria-current={activeStage === "built-with-kiro" ? "page" : undefined}
             className={`px-3.5 py-1.5 rounded-full border font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${
               activeStage === "built-with-kiro"
@@ -282,6 +296,7 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
           <Link
             href={routes.admin()}
             data-nav-link="admin"
+            transitionTypes={["ritual-forward"]}
             aria-current={activeStage === "admin" ? "page" : undefined}
             className={`px-3 py-1.5 rounded-xl border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${
               activeStage === "admin"
@@ -295,6 +310,7 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
           <Link
             href={routes.history()}
             data-nav-link="history"
+            transitionTypes={["ritual-forward"]}
             aria-current={activeStage === "history" ? "page" : undefined}
             className={`px-3 py-1.5 rounded-xl border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${
               activeStage === "history"
@@ -308,6 +324,7 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
           {showUiLab && (
             <Link
               href="/debug/ui"
+              transitionTypes={["ritual-forward"]}
               aria-current={activeStage === "debug" ? "page" : undefined}
               className={`px-2.5 py-1.5 rounded-xl border text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${
                 activeStage === "debug"

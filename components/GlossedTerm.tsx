@@ -87,18 +87,49 @@ export function GlossedTerm({
   }
   const isFirstAppearance = decisionRef.current.isFirst;
 
+  // Interactive popover state. Initial value is always `false`, so SSR renders
+  // no extra <span> — the first-appearance <abbr> and the repeat <span> counts
+  // stay exactly one each during renderToStaticMarkup.
+  const [open, setOpen] = React.useState(false);
+
   if (!isFirstAppearance) {
     return <span className={className}>{visible}</span>;
   }
+
+  const tooltipId = `gloss-tooltip-${term}`;
 
   return (
     <abbr
       title={definition}
       aria-label={`${typeof visible === "string" ? visible : term}: ${definition}`}
-      className={`underline decoration-dotted underline-offset-2 cursor-help ${className ?? ""}`.trim()}
+      className={`relative underline decoration-dotted underline-offset-2 cursor-help ${className ?? ""}`.trim()}
       data-glossed-term={term}
+      tabIndex={0}
+      aria-describedby={open ? tooltipId : undefined}
+      onMouseEnter={() => setOpen(true)}
+      onMouseLeave={() => setOpen(false)}
+      onFocus={() => setOpen(true)}
+      onBlur={() => setOpen(false)}
+      onClick={() => setOpen((prev) => !prev)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          setOpen((prev) => !prev);
+        } else if (event.key === "Escape") {
+          setOpen(false);
+        }
+      }}
     >
       {visible}
+      {open ? (
+        <span
+          role="tooltip"
+          id={tooltipId}
+          className="crypt-popover absolute left-0 top-full z-50 mt-1 w-max max-w-xs rounded-lg border border-[var(--border-control)] bg-[var(--bg-slab)] px-3 py-2 text-xs font-normal text-[var(--fg-parchment)] shadow-lg"
+        >
+          {definition}
+        </span>
+      ) : null}
     </abbr>
   );
 }
