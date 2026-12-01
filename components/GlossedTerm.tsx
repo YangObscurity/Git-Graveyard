@@ -157,6 +157,16 @@ export function GlossedTerm({
   const anchorRef = React.useRef<HTMLElement | null>(null);
   const tipRef = React.useRef<HTMLSpanElement | null>(null);
 
+  // Mirror of `open` that the pointer/keyboard handlers can read synchronously,
+  // before React has re-rendered, so a hover/focus that opened the popover is
+  // observable by the click that follows in the same gesture.
+  const openRef = React.useRef(open);
+  openRef.current = open;
+  // True when the current gesture (hover, focus, or the touch-synthesised
+  // mouseenter) opened the popover by itself; the gesture's first click must then
+  // keep it open instead of toggling it shut. Reset on every dismissal path.
+  const openedDuringGestureRef = React.useRef(false);
+
   // A unique id per instance so two showOnce={false} terms never share a tooltip id.
   const reactId = React.useId();
   const tooltipId = `gloss-tooltip-${reactId}`;
@@ -218,6 +228,7 @@ export function GlossedTerm({
     function handlePointerDown(event: PointerEvent) {
       const anchor = anchorRef.current;
       if (anchor && event.target instanceof Node && !anchor.contains(event.target)) {
+        openedDuringGestureRef.current = false;
         setOpen(false);
       }
     }
@@ -244,17 +255,42 @@ export function GlossedTerm({
       tabIndex={0}
       aria-describedby={open && mounted ? tooltipId : undefined}
       aria-controls={open && mounted ? tooltipId : undefined}
-      onMouseEnter={() => setOpen(true)}
-      onMouseLeave={() => setOpen(false)}
-      onFocus={() => setOpen(true)}
-      onBlur={() => setOpen(false)}
-      onClick={() => setOpen((v) => !v)}
+      onMouseEnter={() => {
+        // Mark the gesture so the click that some pointers fire right after a
+        // hover-opened tooltip (or the tap-synthesised mouseenter on touch)
+        // cannot immediately snap the popover shut.
+        if (!openRef.current) openedDuringGestureRef.current = true;
+        setOpen(true);
+      }}
+      onMouseLeave={() => {
+        openedDuringGestureRef.current = false;
+        setOpen(false);
+      }}
+      onFocus={() => {
+        if (!openRef.current) openedDuringGestureRef.current = true;
+        setOpen(true);
+      }}
+      onBlur={() => {
+        openedDuringGestureRef.current = false;
+        setOpen(false);
+      }}
+      onClick={() => {
+        if (openedDuringGestureRef.current) {
+          // Consume the flag: this click only confirms the popover the same
+          // gesture already opened, so stay open. The next explicit click toggles.
+          openedDuringGestureRef.current = false;
+          setOpen(true);
+          return;
+        }
+        setOpen((v) => !v);
+      }}
       onKeyDown={(event) => {
         const activation = resolveGlossActivation(event.key);
         if (activation === "toggle") {
           event.preventDefault();
           setOpen((v) => !v);
         } else if (activation === "close") {
+          openedDuringGestureRef.current = false;
           setOpen(false);
         }
       }}

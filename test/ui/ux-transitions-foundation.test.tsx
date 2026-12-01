@@ -326,3 +326,450 @@ describe("GlossedTerm interaction logic (behavioral)", () => {
     assert.ok(!html.includes('role="tooltip"'), "no tooltip while closed");
   });
 });
+
+// ---------------------------------------------------------------------------
+// Mounted React 19 DOM regression: a hover/focus-opened gloss popover must not
+// be snapped shut by the click that lands in the same pointer/touch gesture.
+// ---------------------------------------------------------------------------
+
+interface GlossFakeEvent {
+  type: string;
+  key?: string;
+  target: unknown;
+  currentTarget: unknown;
+  defaultPrevented: boolean;
+  propagationStopped: boolean;
+  preventDefault(): void;
+  stopPropagation(): void;
+}
+
+/**
+ * Minimal DOM good enough for react-dom/client's createRoot plus the
+ * mouseover/click/keydown/pointerdown events GlossedTerm reacts to. Mirrors the
+ * harness in test/ui/ux-gate-pact.test.tsx (no jsdom dependency).
+ */
+function createGlossDomEnv() {
+  type Listener = (ev: GlossFakeEvent) => void;
+
+  class FakeNode {
+    nodeType: number;
+    parentNode: FakeElement | null = null;
+    childNodes: FakeNode[] = [];
+    ownerDocument: FakeDocument;
+    constructor(nodeType: number, ownerDocument: FakeDocument) {
+      this.nodeType = nodeType;
+      this.ownerDocument = ownerDocument;
+    }
+    get firstChild(): FakeNode | null {
+      return this.childNodes[0] ?? null;
+    }
+    get lastChild(): FakeNode | null {
+      return this.childNodes[this.childNodes.length - 1] ?? null;
+    }
+    get nextSibling(): FakeNode | null {
+      if (!this.parentNode) return null;
+      const idx = this.parentNode.childNodes.indexOf(this);
+      return idx >= 0 ? this.parentNode.childNodes[idx + 1] ?? null : null;
+    }
+    get previousSibling(): FakeNode | null {
+      if (!this.parentNode) return null;
+      const idx = this.parentNode.childNodes.indexOf(this);
+      return idx > 0 ? this.parentNode.childNodes[idx - 1] ?? null : null;
+    }
+  }
+
+  class FakeText extends FakeNode {
+    nodeValue: string;
+    constructor(text: string, doc: FakeDocument) {
+      super(3, doc);
+      this.nodeValue = text;
+    }
+    set data(val: string) {
+      this.nodeValue = String(val);
+    }
+    get data(): string {
+      return this.nodeValue;
+    }
+    get textContent(): string {
+      return this.nodeValue;
+    }
+    set textContent(val: string) {
+      this.nodeValue = String(val);
+    }
+  }
+  class FakeElement extends FakeNode {
+    tagName: string;
+    localName: string;
+    style: Record<string, string> = {};
+    attributes = new Map<string, string>();
+    listeners = new Map<string, Set<Listener>>();
+    disabled = false;
+    tabIndex = 0;
+    constructor(tag: string, doc: FakeDocument) {
+      super(1, doc);
+      this.localName = tag.toLowerCase();
+      this.tagName = tag.toUpperCase();
+    }
+    get id(): string {
+      return this.attributes.get("id") ?? "";
+    }
+    set id(val: string) {
+      this.setAttribute("id", val);
+    }
+    get nodeName(): string {
+      return this.tagName;
+    }
+    get className(): string {
+      return this.attributes.get("class") ?? "";
+    }
+    set className(val: string) {
+      this.setAttribute("class", val);
+    }
+    set textContent(val: string) {
+      this.childNodes = val ? [new FakeText(String(val), this.ownerDocument)] : [];
+      if (this.childNodes[0]) this.childNodes[0].parentNode = this;
+    }
+    get textContent(): string {
+      return this.childNodes
+        .map((c) =>
+          "textContent" in c ? (c as { textContent: string }).textContent : ""
+        )
+        .join("");
+    }
+    appendChild<T extends FakeNode>(child: T): T {
+      if (child.parentNode) child.parentNode.removeChild(child);
+      child.parentNode = this;
+      this.childNodes.push(child);
+      return child;
+    }
+    insertBefore<T extends FakeNode>(child: T, ref: FakeNode | null): T {
+      if (!ref) return this.appendChild(child);
+      if (child.parentNode) child.parentNode.removeChild(child);
+      const idx = this.childNodes.indexOf(ref);
+      if (idx < 0) return this.appendChild(child);
+      child.parentNode = this;
+      this.childNodes.splice(idx, 0, child);
+      return child;
+    }
+    removeChild<T extends FakeNode>(child: T): T {
+      const idx = this.childNodes.indexOf(child);
+      if (idx >= 0) {
+        this.childNodes.splice(idx, 1);
+        child.parentNode = null;
+      }
+      return child;
+    }
+    setAttribute(name: string, value: string): void {
+      const str = String(value);
+      this.attributes.set(name, str);
+      if (name === "disabled") this.disabled = true;
+      if (name === "tabindex") this.tabIndex = Number(str);
+    }
+    getAttribute(name: string): string | null {
+      return this.attributes.get(name) ?? null;
+    }
+    removeAttribute(name: string): void {
+      this.attributes.delete(name);
+      if (name === "disabled") this.disabled = false;
+    }
+    hasAttribute(name: string): boolean {
+      return this.attributes.has(name);
+    }
+    addEventListener(type: string, fn: Listener): void {
+      let set = this.listeners.get(type);
+      if (!set) {
+        set = new Set();
+        this.listeners.set(type, set);
+      }
+      set.add(fn);
+    }
+    removeEventListener(type: string, fn: Listener): void {
+      this.listeners.get(type)?.delete(fn);
+    }
+    dispatchEvent(ev: GlossFakeEvent): boolean {
+      let cur: FakeElement | null = this;
+      while (cur) {
+        ev.currentTarget = cur;
+        const set = cur.listeners.get(ev.type);
+        if (set) {
+          for (const fn of [...set]) {
+            fn(ev);
+          }
+        }
+        if (ev.propagationStopped) break;
+        cur = cur.parentNode;
+      }
+      return !ev.defaultPrevented;
+    }
+    focus(): void {
+      this.ownerDocument.activeElement = this;
+    }
+    contains(other: unknown): boolean {
+      let cur: FakeNode | null = other instanceof FakeNode ? other : null;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    }
+    getBoundingClientRect() {
+      return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+    }
+    getElementById(id: string): FakeElement | null {
+      for (const child of this.childNodes) {
+        if (child instanceof FakeElement) {
+          if (child.id === id) return child;
+          const found = child.getElementById(id);
+          if (found) return found;
+        }
+      }
+      return null;
+    }
+    findByAttribute(name: string, value: string): FakeElement | null {
+      for (const child of this.childNodes) {
+        if (child instanceof FakeElement) {
+          if (child.getAttribute(name) === value) return child;
+          const found = child.findByAttribute(name, value);
+          if (found) return found;
+        }
+      }
+      return null;
+    }
+  }
+  class FakeDocument {
+    nodeType = 9;
+    activeElement: FakeElement | null = null;
+    body: FakeElement;
+    documentElement: FakeElement;
+    defaultView: unknown = null;
+    listeners = new Map<string, Set<Listener>>();
+    constructor() {
+      this.documentElement = new FakeElement("html", this);
+      this.body = new FakeElement("body", this);
+      this.documentElement.appendChild(this.body);
+      this.activeElement = this.body;
+    }
+    createElement(tag: string): FakeElement {
+      return new FakeElement(tag, this);
+    }
+    createElementNS(_ns: string, tag: string): FakeElement {
+      return new FakeElement(tag, this);
+    }
+    createTextNode(text: string): FakeText {
+      return new FakeText(text, this);
+    }
+    createComment(text: string): FakeNode {
+      const n = new FakeNode(8, this);
+      void text;
+      return n;
+    }
+    addEventListener(type: string, fn: Listener): void {
+      let set = this.listeners.get(type);
+      if (!set) {
+        set = new Set();
+        this.listeners.set(type, set);
+      }
+      set.add(fn);
+    }
+    removeEventListener(type: string, fn: Listener): void {
+      this.listeners.get(type)?.delete(fn);
+    }
+    getElementById(id: string): FakeElement | null {
+      return this.documentElement.getElementById(id);
+    }
+    dispatchEvent(ev: GlossFakeEvent): boolean {
+      for (const fn of [...(this.listeners.get(ev.type) ?? [])]) {
+        fn(ev);
+      }
+      return !ev.defaultPrevented;
+    }
+  }
+
+  interface FakeWindow {
+    document: FakeDocument;
+    HTMLElement: unknown;
+    HTMLIFrameElement: unknown;
+    location: { protocol: string };
+    innerWidth: number;
+    innerHeight: number;
+    getSelection: () => null;
+    top?: FakeWindow;
+    self?: FakeWindow;
+    addEventListener(type: string, fn: Listener): void;
+    removeEventListener(type: string, fn: Listener): void;
+  }
+
+  const doc = new FakeDocument();
+  const winListeners = new Map<string, Set<Listener>>();
+  const win: FakeWindow = {
+    document: doc,
+    HTMLElement: FakeElement,
+    HTMLIFrameElement: class {},
+    location: { protocol: "https:" },
+    innerWidth: 1024,
+    innerHeight: 768,
+    getSelection: () => null,
+    addEventListener(type: string, fn: Listener) {
+      let set = winListeners.get(type);
+      if (!set) {
+        set = new Set();
+        winListeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener(type: string, fn: Listener) {
+      winListeners.get(type)?.delete(fn);
+    },
+  };
+  win.top = win;
+  win.self = win;
+  doc.defaultView = win;
+
+  function makeEvent(
+    type: string,
+    target: unknown,
+    opts: { key?: string } = {}
+  ): GlossFakeEvent {
+    return {
+      type,
+      key: opts.key,
+      target,
+      currentTarget: target,
+      defaultPrevented: false,
+      propagationStopped: false,
+      preventDefault() {
+        this.defaultPrevented = true;
+      },
+      stopPropagation() {
+        this.propagationStopped = true;
+      },
+    };
+  }
+
+  return { doc, win, makeEvent };
+}
+
+describe("GlossedTerm mounted interaction (React 19 createRoot)", () => {
+  it("keeps the popover open when the click lands in the same gesture that hover/focus opened it, toggles on the next click, and closes on Escape", async () => {
+    const { doc, win, makeEvent } = createGlossDomEnv();
+    const prevWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+    const prevDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+    const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    const prevActEnv = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "IS_REACT_ACT_ENVIRONMENT"
+    );
+
+    Object.defineProperty(globalThis, "window", { configurable: true, value: win });
+    Object.defineProperty(globalThis, "document", { configurable: true, value: doc });
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: { userAgent: "node" },
+    });
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", {
+      configurable: true,
+      value: true,
+    });
+
+    let root: ReturnType<typeof import("react-dom/client").createRoot> | null = null;
+    let mounted = false;
+
+    try {
+      const { createRoot } = await import("react-dom/client");
+      const container = doc.createElement("div");
+      doc.body.appendChild(container);
+      root = createRoot(container as unknown as HTMLElement);
+
+      // Reduced motion keeps every dismissal synchronous: no exit-animation timer
+      // can fire outside act() and the aria-expanded assertions stay deterministic.
+      doc.documentElement.setAttribute("data-ui-reduced-motion", "true");
+
+      await React.act(async () => {
+        root!.render(<GlossedTerm term="Grimoire" />);
+      });
+      mounted = true;
+
+      const term = container.findByAttribute("data-glossed-term", "Grimoire");
+      assert.ok(term, "the glossed term must render");
+
+      // Closed to start.
+      assert.equal(term.getAttribute("aria-expanded"), "false");
+      assert.equal(term.findByAttribute("role", "tooltip"), null, "no popover while closed");
+
+      // 1. Entering the term (React drives onMouseEnter from the native mouseover
+      //    event) opens the popover; the click that follows in the same gesture
+      //    must NOT snap it shut.
+      await React.act(async () => {
+        term.dispatchEvent(makeEvent("mouseover", term));
+      });
+      assert.equal(term.getAttribute("aria-expanded"), "true", "hover opens the popover");
+
+      await React.act(async () => {
+        term.dispatchEvent(makeEvent("click", term));
+      });
+      assert.equal(
+        term.getAttribute("aria-expanded"),
+        "true",
+        "the first click after a hover-opened popover must keep it open"
+      );
+
+      // 2. A second, explicit click toggles it shut.
+      await React.act(async () => {
+        term.dispatchEvent(makeEvent("click", term));
+      });
+      assert.equal(
+        term.getAttribute("aria-expanded"),
+        "false",
+        "a second explicit click toggles the popover shut"
+      );
+
+      // 3. A click while closed opens it again, then Escape closes it cleanly.
+      await React.act(async () => {
+        term.dispatchEvent(makeEvent("click", term));
+      });
+      assert.equal(
+        term.getAttribute("aria-expanded"),
+        "true",
+        "a click on a closed term opens it"
+      );
+
+      await React.act(async () => {
+        term.dispatchEvent(makeEvent("keydown", term, { key: "Escape" }));
+      });
+      assert.equal(term.getAttribute("aria-expanded"), "false", "Escape closes the popover");
+      assert.equal(term.findByAttribute("role", "tooltip"), null, "Escape unmounts the tooltip");
+
+      // 4. The focus path (React drives onFocus from the native focusin event)
+      //    opens the popover, and a same-gesture click keeps it open too.
+      await React.act(async () => {
+        term.dispatchEvent(makeEvent("focusin", term));
+      });
+      assert.equal(term.getAttribute("aria-expanded"), "true", "focus opens the popover");
+      await React.act(async () => {
+        term.dispatchEvent(makeEvent("click", term));
+      });
+      assert.equal(
+        term.getAttribute("aria-expanded"),
+        "true",
+        "the first click after a focus-opened popover must keep it open"
+      );
+    } finally {
+      if (mounted && root) {
+        await React.act(async () => {
+          root!.unmount();
+        });
+      }
+      if (prevWindow) Object.defineProperty(globalThis, "window", prevWindow);
+      else Reflect.deleteProperty(globalThis, "window");
+      if (prevDocument) Object.defineProperty(globalThis, "document", prevDocument);
+      else Reflect.deleteProperty(globalThis, "document");
+      if (prevNavigator) Object.defineProperty(globalThis, "navigator", prevNavigator);
+      else Reflect.deleteProperty(globalThis, "navigator");
+      if (prevActEnv) {
+        Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", prevActEnv);
+      } else {
+        Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+      }
+    }
+  });
+});
