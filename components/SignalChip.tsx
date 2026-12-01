@@ -231,7 +231,11 @@ export function SignalChip({
           isLineVariant ? "inline-flex items-center gap-1 px-1.5 py-0.5" : "px-2 py-0.5"
         }`}
         title={`Copy ${clipboardPayload} to clipboard`}
-        aria-label={`Copy ${clipboardPayload} to clipboard`}
+        aria-label={
+          copyStatus === "idle"
+            ? `Copy ${clipboardPayload} to clipboard`
+            : `${COPY_LABELS[copyStatus]} — ${clipboardPayload}`
+        }
       >
         {isLineVariant && copyStatus === "idle" ? <CopyIcon /> : COPY_LABELS[copyStatus]}
       </button>

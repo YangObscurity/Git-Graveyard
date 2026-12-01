@@ -173,6 +173,12 @@ export function ReceiptViewer({
   const snippet = chip?.snippet ?? receipt?.snippet ?? "";
   const uiState = snippet ? "ready" : "empty";
   const copyValue = snippet || activeTarget;
+  const copyLabel =
+    copyStatus === "copied"
+      ? "Copied"
+      : copyStatus === "failed"
+      ? "Copy failed"
+      : "Copy snippet";
 
   async function handleCopy() {
     setCopyStatus(await copyReceiptValue(copyValue));
@@ -253,13 +259,9 @@ export function ReceiptViewer({
               className={`crypt-btn-ghost crypt-btn-sm text-xs transition-transform motion-reduce:transition-none ${
                 copyStatus === "copied" ? "crypt-stamp is-pressing" : ""
               }`}
-              aria-label={`Copy ${copyValue} to clipboard`}
+              aria-label={`${copyLabel} — ${copyValue}`}
             >
-              {copyStatus === "copied"
-                ? "Copied"
-                : copyStatus === "failed"
-                ? "Copy failed"
-                : "Copy snippet"}
+              {copyLabel}
             </button>
           </div>
           <span role="status" aria-live="polite" className="sr-only">

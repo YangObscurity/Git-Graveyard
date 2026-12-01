@@ -27,6 +27,7 @@ import {
 import { GateView, computeGateSealState } from "@/components/GateView";
 import { ExhumeView } from "@/components/ExhumeView";
 import { SignalRuleGroups } from "@/components/SignalRuleGroups";
+import { SignalChip } from "@/components/SignalChip";
 import { CommandRow, type CommandRowItem } from "@/components/CommandRow";
 import { PactDiff } from "@/components/PactDiff";
 import { PactEditor } from "@/components/PactEditor";
@@ -1625,6 +1626,7 @@ describe("PactEditor mounted DOM focus transfer & restoration (React 19 createRo
 
     let root: ReturnType<typeof import("react-dom/client").createRoot> | null = null;
     let mounted = false;
+    let ancestorEscapeCount = 0;
 
     try {
       const { createRoot } = await import("react-dom/client");
@@ -1634,16 +1636,22 @@ describe("PactEditor mounted DOM focus transfer & restoration (React 19 createRo
 
       await React.act(async () => {
         root!.render(
-          <PactEditor
-            runId="run-ux-escape"
-            initialData={{
-              pactVersion: 1,
-              phase: "pact_review",
-              status: "ready",
-              tasks: makeTasks(),
-              markdown: "# Tasks",
+          <div
+            onKeyDown={(e) => {
+              if (e.key === "Escape") ancestorEscapeCount += 1;
             }}
-          />
+          >
+            <PactEditor
+              runId="run-ux-escape"
+              initialData={{
+                pactVersion: 1,
+                phase: "pact_review",
+                status: "ready",
+                tasks: makeTasks(),
+                markdown: "# Tasks",
+              }}
+            />
+          </div>
         );
       });
       mounted = true;
@@ -1679,13 +1687,19 @@ describe("PactEditor mounted DOM focus transfer & restoration (React 19 createRo
         "defaultPrevented Escape must not close pact-new-task-form"
       );
       assert.equal(doc.activeElement, newTaskIdInput);
+      const ancestorCountBeforeNewEsc = ancestorEscapeCount;
 
-      // 3. Pressing Escape from #new-task-id closes pact-new-task-form and restores focus to #pact-btn-add-task-open.
+      // 3. Pressing Escape from #new-task-id closes pact-new-task-form, stops propagation, and restores focus to #pact-btn-add-task-open.
       const escNew = makeEvent("keydown", newTaskIdInput, { key: "Escape" });
       await React.act(async () => {
         newTaskIdInput.dispatchEvent(escNew);
       });
       assert.equal(escNew.defaultPrevented, true, "Escape handler calls preventDefault()");
+      assert.equal(
+        ancestorEscapeCount,
+        ancestorCountBeforeNewEsc,
+        "Escape dismissal must stop propagation to React ancestors"
+      );
       assert.equal(newTaskForm.getAttribute("data-open"), "false");
       await flushRafs();
       assert.equal(
@@ -1717,13 +1731,19 @@ describe("PactEditor mounted DOM focus transfer & restoration (React 19 createRo
         "defaultPrevented Escape must not close task-edit-form-T1"
       );
       assert.equal(doc.activeElement, editTitleInput);
+      const ancestorCountBeforeEditEsc = ancestorEscapeCount;
 
-      // 6. Pressing Escape from #edit-title-T1 closes task-edit-form-T1 and restores focus to #task-btn-edit-T1.
+      // 6. Pressing Escape from #edit-title-T1 closes task-edit-form-T1, stops propagation, and restores focus to #task-btn-edit-T1.
       const escEdit = makeEvent("keydown", editTitleInput, { key: "Escape" });
       await React.act(async () => {
         editTitleInput.dispatchEvent(escEdit);
       });
       assert.equal(escEdit.defaultPrevented, true, "Escape handler calls preventDefault()");
+      assert.equal(
+        ancestorEscapeCount,
+        ancestorCountBeforeEditEsc,
+        "Escape dismissal must stop propagation to React ancestors"
+      );
       assert.equal(editForm.getAttribute("data-open"), "false");
       await flushRafs();
       assert.equal(
@@ -1847,6 +1867,30 @@ describe("WCAG 2.5.3 aria-label consistency across Gate & Pact components", () =
         />
       )
     );
+    assertInteractiveAriaLabelsContainVisibleText(
+      "ReceiptViewer",
+      render(
+        <ReceiptViewer
+          chip={{
+            ruleId: "M3",
+            file: "index.js",
+            line: 3,
+            target: "index.js:3",
+            snippet: "const x = require('requests');",
+          }}
+          sha="abcdef1234567"
+          onClose={() => {}}
+        />
+      )
+    );
+    assertInteractiveAriaLabelsContainVisibleText(
+      "SignalChip(full)",
+      render(<SignalChip chip={chip()} variant="full" />)
+    );
+    assertInteractiveAriaLabelsContainVisibleText(
+      "SignalChip(line)",
+      render(<SignalChip chip={chip()} variant="line" />)
+    );
   });
 
   it("keeps GateView and ExhumeView invite-code toggle aria-labels aligned with both Show and Hide states", async () => {
@@ -1944,6 +1988,176 @@ describe("WCAG 2.5.3 aria-label consistency across Gate & Pact components", () =
       else Reflect.deleteProperty(globalThis, "document");
       if (prevFetch) Object.defineProperty(globalThis, "fetch", prevFetch);
       else Reflect.deleteProperty(globalThis, "fetch");
+      if (prevActEnv) {
+        Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", prevActEnv);
+      } else {
+        Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+      }
+    }
+  });
+
+  it("keeps ReceiptViewer and SignalChip (full & line) copy aria-labels aligned across idle, copied, failed, and reset states", async () => {
+    const { doc, win, makeEvent } = createMinimalDomEnv();
+    const prevWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+    const prevDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+    const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    const prevActEnv = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "IS_REACT_ACT_ENVIRONMENT"
+    );
+
+    let shouldRejectClipboard = false;
+    Object.defineProperty(globalThis, "window", { configurable: true, value: win });
+    Object.defineProperty(globalThis, "document", { configurable: true, value: doc });
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        userAgent: "node",
+        clipboard: {
+          writeText: async () => {
+            if (shouldRejectClipboard) throw new Error("clipboard denied");
+          },
+        },
+      },
+    });
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", {
+      configurable: true,
+      value: true,
+    });
+
+    let root: ReturnType<typeof import("react-dom/client").createRoot> | null = null;
+    let mounted = false;
+
+    try {
+      const { createRoot } = await import("react-dom/client");
+      const container = doc.createElement("div");
+      doc.body.appendChild(container);
+      root = createRoot(container as unknown as HTMLElement);
+
+      await React.act(async () => {
+        root!.render(
+          <div>
+            <ReceiptViewer
+              chip={{
+                ruleId: "M3",
+                file: "index.js",
+                line: 12,
+                target: "index.js:12",
+                snippet: "const req = require('requests');",
+              }}
+              sha="abcdef1234567"
+              onClose={() => {}}
+            />
+            <div data-testid="chip-full-host">
+              <SignalChip chip={chip()} variant="full" />
+            </div>
+            <div data-testid="chip-line-host">
+              <SignalChip chip={chip({ line: 7 })} variant="line" />
+            </div>
+          </div>
+        );
+      });
+      mounted = true;
+
+      const receiptCopyBtn = container.findByTestId("receipt-viewer-copy");
+      const fullChipHost = container.findByTestId("chip-full-host");
+      const lineChipHost = container.findByTestId("chip-line-host");
+      const fullCopyBtn = fullChipHost?.findByTestId("signal-chip-copy") ?? null;
+      const lineCopyBtn = lineChipHost?.findByTestId("signal-chip-copy") ?? null;
+      assert.ok(
+        receiptCopyBtn && fullCopyBtn && lineCopyBtn,
+        "all three copy buttons must exist"
+      );
+
+      // 1. Idle state
+      assert.equal(receiptCopyBtn.getAttribute("data-copy-status"), "idle");
+      assert.equal(receiptCopyBtn.textContent.trim(), "Copy snippet");
+      assert.ok(
+        receiptCopyBtn.getAttribute("aria-label")?.startsWith("Copy snippet"),
+        "ReceiptViewer idle aria-label must start with Copy snippet"
+      );
+
+      assert.equal(fullCopyBtn.getAttribute("data-copy-status"), "idle");
+      assert.equal(fullCopyBtn.textContent.trim(), "Copy");
+      assert.equal(
+        fullCopyBtn.getAttribute("aria-label"),
+        "Copy index.js:3 to clipboard"
+      );
+
+      assert.equal(lineCopyBtn.getAttribute("data-copy-status"), "idle");
+      assert.equal(lineCopyBtn.textContent.trim(), "");
+      assert.equal(
+        lineCopyBtn.getAttribute("aria-label"),
+        "Copy index.js:7 to clipboard"
+      );
+
+      // 2. Copied state
+      shouldRejectClipboard = false;
+      for (const btn of [receiptCopyBtn, fullCopyBtn, lineCopyBtn]) {
+        await React.act(async () => {
+          btn.dispatchEvent(makeEvent("click", btn));
+        });
+        assert.equal(btn.getAttribute("data-copy-status"), "copied");
+        assert.equal(btn.textContent.trim(), "Copied");
+        assert.ok(
+          btn.getAttribute("aria-label")?.startsWith("Copied"),
+          `copied aria-label must start with Copied (got ${btn.getAttribute("aria-label")})`
+        );
+      }
+
+      // 3. Reset back to idle after RECEIPT_COPY_RESET_MS (2000ms)
+      await React.act(async () => {
+        await new Promise((r) => setTimeout(r, RECEIPT_COPY_RESET_MS + 80));
+      });
+      assert.equal(receiptCopyBtn.getAttribute("data-copy-status"), "idle");
+      assert.equal(receiptCopyBtn.textContent.trim(), "Copy snippet");
+      assert.ok(receiptCopyBtn.getAttribute("aria-label")?.startsWith("Copy snippet"));
+      assert.equal(fullCopyBtn.getAttribute("data-copy-status"), "idle");
+      assert.equal(fullCopyBtn.textContent.trim(), "Copy");
+      assert.equal(
+        fullCopyBtn.getAttribute("aria-label"),
+        "Copy index.js:3 to clipboard"
+      );
+      assert.equal(lineCopyBtn.getAttribute("data-copy-status"), "idle");
+      assert.equal(lineCopyBtn.textContent.trim(), "");
+      assert.equal(
+        lineCopyBtn.getAttribute("aria-label"),
+        "Copy index.js:7 to clipboard"
+      );
+
+      // 4. Failed state (clipboard rejection)
+      shouldRejectClipboard = true;
+      for (const btn of [receiptCopyBtn, fullCopyBtn, lineCopyBtn]) {
+        await React.act(async () => {
+          btn.dispatchEvent(makeEvent("click", btn));
+        });
+        assert.equal(btn.getAttribute("data-copy-status"), "failed");
+        assert.equal(btn.textContent.trim(), "Copy failed");
+        assert.ok(
+          btn.getAttribute("aria-label")?.startsWith("Copy failed"),
+          `failed aria-label must start with Copy failed (got ${btn.getAttribute("aria-label")})`
+        );
+      }
+
+      // 5. Reset back to idle after failed state so no pending timer leaks
+      await React.act(async () => {
+        await new Promise((r) => setTimeout(r, RECEIPT_COPY_RESET_MS + 80));
+      });
+      assert.equal(receiptCopyBtn.getAttribute("data-copy-status"), "idle");
+      assert.equal(fullCopyBtn.getAttribute("data-copy-status"), "idle");
+      assert.equal(lineCopyBtn.getAttribute("data-copy-status"), "idle");
+    } finally {
+      if (mounted && root) {
+        await React.act(async () => {
+          root!.unmount();
+        });
+      }
+      if (prevWindow) Object.defineProperty(globalThis, "window", prevWindow);
+      else Reflect.deleteProperty(globalThis, "window");
+      if (prevDocument) Object.defineProperty(globalThis, "document", prevDocument);
+      else Reflect.deleteProperty(globalThis, "document");
+      if (prevNavigator) Object.defineProperty(globalThis, "navigator", prevNavigator);
+      else Reflect.deleteProperty(globalThis, "navigator");
       if (prevActEnv) {
         Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", prevActEnv);
       } else {
