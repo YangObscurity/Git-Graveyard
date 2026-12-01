@@ -228,8 +228,8 @@ export function CryptMap({
               aria-pressed={pinnedSkeletonId === "necromancer"}
               aria-label={
                 pinnedSkeletonId === "necromancer"
-                  ? "Unpin Necromancer Altar"
-                  : "Pin Necromancer Altar"
+                  ? "Unpin Altar (Necromancer)"
+                  : "Pin Altar (Necromancer)"
               }
               onFocus={() => onHoverSkeleton?.("necromancer")}
               onBlur={() => onHoverSkeleton?.(null)}

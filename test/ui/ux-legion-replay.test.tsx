@@ -509,6 +509,9 @@ describe("ReplayPlayer: interactive event seeking, seq order, and Req 46.17 scro
     assert.ok(html.includes('data-testid="event-jump-1"'));
     assert.ok(html.includes('data-testid="event-jump-4"'));
     assert.ok(html.includes('aria-current="step"'));
+    // WCAG 2.5.3 label-content-name-mismatch: aria-label must start with exact visible button text
+    assert.ok(html.includes('aria-label="Jump here — event 1"'));
+    assert.ok(html.includes('aria-label="At cursor — event 4"'));
     assert.ok(html.includes("crypt-meter__fill"));
     assert.ok(readSource("components/ReplayPlayer.tsx").includes('transitionTypes={["ritual-forward"]}'));
     assert.ok(html.includes("peer-focus-visible:outline-2"));
@@ -590,8 +593,12 @@ describe("ReplayStage, CryptMap, ChannelGraph & Roster: click-to-pin & Escape cl
     const cryptHtml = render(<CryptMap map={map} />);
     assert.ok(cryptHtml.includes('data-testid="crypt-needs-you-marker"'));
     assert.ok(cryptHtml.includes('data-testid="crypt-altar-pin-btn"'));
+    assert.ok(cryptHtml.includes('aria-label="Pin Altar (Necromancer)"'));
     assert.ok(!/data-testid="crypt-altar-slot"[^>]*role="button"/.test(cryptHtml));
     assert.ok(channelHtml.includes("crypt-btn-ghost"));
+
+    const cryptPinnedHtml = render(<CryptMap map={map} pinnedSkeletonId="necromancer" />);
+    assert.ok(cryptPinnedHtml.includes('aria-label="Unpin Altar (Necromancer)"'));
   });
 
   it("renders EventPanel .crypt-enter (omitted under reducedMotion) and Timeline GPU meter", () => {

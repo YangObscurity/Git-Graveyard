@@ -1056,7 +1056,7 @@ export function ReplayPlayer({
                   <button
                     type="button"
                     data-testid={`event-jump-${ev.seq}`}
-                    aria-label={`Jump replay to event ${ev.seq}`}
+                    aria-label={`${isCurrentCursor ? "At cursor" : "Jump here"} — event ${ev.seq}`}
                     aria-current={isCurrentCursor ? "step" : undefined}
                     onClick={(e) => {
                       e.stopPropagation();
