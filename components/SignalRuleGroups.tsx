@@ -100,7 +100,7 @@ function RuleSection({ group, sha, onOpenReceipt }: RuleSectionProps) {
       data-testid={`rule-group-${group.ruleId}`}
       data-signal-count={group.count}
       aria-labelledby={headingId}
-      className="crypt-panel p-4 space-y-3"
+      className="crypt-panel p-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--fg-ash)]">
         <h4 id={headingId} className="font-bold text-[var(--fg-bone)] inline-flex items-center gap-2">
@@ -116,7 +116,7 @@ function RuleSection({ group, sha, onOpenReceipt }: RuleSectionProps) {
             <span>Rule {group.ruleId}</span>
             <span
               aria-hidden="true"
-              className="crypt-chevron inline-block transition-transform duration-200 motion-reduce:transition-none"
+              className="crypt-chevron inline-block"
             >
               ▸
             </span>
@@ -135,17 +135,19 @@ function RuleSection({ group, sha, onOpenReceipt }: RuleSectionProps) {
         className="crypt-collapse"
       >
         <div className="crypt-collapse__inner">
-          <ul className="divide-y divide-[var(--border-hairline)]">
-            {group.files.map((fileGroup) => (
-              <FileRow
-                key={fileGroup.hasFile ? `file:${fileGroup.file}` : "no-file"}
-                ruleId={group.ruleId}
-                group={fileGroup}
-                sha={sha}
-                onOpenReceipt={onOpenReceipt}
-              />
-            ))}
-          </ul>
+          <div className="pt-3">
+            <ul className="divide-y divide-[var(--border-hairline)]">
+              {group.files.map((fileGroup) => (
+                <FileRow
+                  key={fileGroup.hasFile ? `file:${fileGroup.file}` : "no-file"}
+                  ruleId={group.ruleId}
+                  group={fileGroup}
+                  sha={sha}
+                  onOpenReceipt={onOpenReceipt}
+                />
+              ))}
+            </ul>
+          </div>
         </div>
       </div>
     </section>

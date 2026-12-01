@@ -1120,7 +1120,7 @@ h1.font-serif-ritual {
   }
 
   [aria-expanded="true"] .crypt-chevron {
-    transform: rotate(180deg);
+    transform: rotate(90deg);
   }
 
   /* Seal halves pivot around their own centre when unsealing / sealing */

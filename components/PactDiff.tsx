@@ -20,7 +20,7 @@ function classifyDiffLine(line: string): string {
     return "bg-rose-950/35 text-[var(--state-fail-fg)] border-l-2 border-l-rose-400/70";
   }
   if (line.startsWith("@@")) {
-    return "bg-violet-950/25 text-[var(--spectral-violet)]";
+    return "bg-[var(--kiro-purple-soft)] border-l-2 border-l-[var(--spectral-violet)] text-bone";
   }
   return "text-parchment";
 }

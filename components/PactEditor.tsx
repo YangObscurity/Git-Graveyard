@@ -288,11 +288,9 @@ export function PactEditor({
     }
     event.preventDefault();
     const nextFile = KIRO_SPEC_FILES[nextIndex];
-    React.startTransition(() => setActiveSpecFile(nextFile));
     const nextSlug = nextFile.replace(/\.md$/, "");
-    requestAnimationFrame(() => {
-      document.getElementById(`pact-spec-tab-${nextSlug}`)?.focus();
-    });
+    specTabFocusIdRef.current = `pact-spec-tab-${nextSlug}`;
+    React.startTransition(() => setActiveSpecFile(nextFile));
   }
 
   // Ceilings & Budget
@@ -354,9 +352,12 @@ export function PactEditor({
     ruleIds: "M1",
   });
 
-  // Focus target for the inline task editor, set when a task edit is opened so
-  // the first field receives focus after the collapse transition frame.
+  // Focus target for the inline task editor and keyboard spec tab selection,
+  // cleared and moved after the commit/transition frame with rAF cleanup.
   const editFocusIdRef = useRef<string | null>(null);
+  const prevEditingTaskIdRef = useRef<string | null>(null);
+  const wasNewTaskOpenRef = useRef<boolean>(false);
+  const specTabFocusIdRef = useRef<string | null>(null);
   const inFlightRef = useRef<boolean>(false);
   const hasLoadedInitialTasksRef = useRef<boolean>(tasks.length > 0);
   const hasLocalDraftEditsRef = useRef<boolean>(false);
@@ -379,17 +380,80 @@ export function PactEditor({
     newTaskOpen,
   };
 
-  // Move focus to the first field when the inline task editor opens, after the
-  // collapse transition frame so the field is visible and focusable.
+  // Move focus to the first field when the inline task editor opens, and restore
+  // focus to its Edit trigger when closed from inside the form (Save/Cancel),
+  // after the collapse transition frame so inert has settled cleanly.
   useEffect(() => {
-    if (!editFocusIdRef.current) return;
-    const targetId = editFocusIdRef.current;
-    editFocusIdRef.current = null;
+    const prevId = prevEditingTaskIdRef.current;
+    prevEditingTaskIdRef.current = editingTaskId;
+
+    if (editFocusIdRef.current) {
+      const targetId = editFocusIdRef.current;
+      editFocusIdRef.current = null;
+      const frame = requestAnimationFrame(() => {
+        document.getElementById(targetId)?.focus();
+      });
+      return () => cancelAnimationFrame(frame);
+    }
+
+    if (prevId !== null && editingTaskId === null) {
+      const active = document.activeElement;
+      const prevForm = document.getElementById(`task-edit-form-${prevId}`);
+      if (
+        !active ||
+        active === document.body ||
+        !document.body.contains(active) ||
+        prevForm?.contains(active)
+      ) {
+        const frame = requestAnimationFrame(() => {
+          document.getElementById(`task-btn-edit-${prevId}`)?.focus();
+        });
+        return () => cancelAnimationFrame(frame);
+      }
+    }
+  }, [editingTaskId]);
+
+  // Move focus to the Task ID field when the new-task collapse opens, and
+  // restore focus to the Add Task toggle when closed from inside the form,
+  // after inert settles.
+  useEffect(() => {
+    const wasOpen = wasNewTaskOpenRef.current;
+    wasNewTaskOpenRef.current = newTaskOpen;
+
+    if (newTaskOpen) {
+      const frame = requestAnimationFrame(() => {
+        document.getElementById("new-task-id")?.focus();
+      });
+      return () => cancelAnimationFrame(frame);
+    }
+
+    if (wasOpen) {
+      const active = document.activeElement;
+      const formEl = document.getElementById("pact-new-task-form");
+      if (
+        !active ||
+        active === document.body ||
+        !document.body.contains(active) ||
+        formEl?.contains(active)
+      ) {
+        const frame = requestAnimationFrame(() => {
+          document.getElementById("pact-btn-add-task-open")?.focus();
+        });
+        return () => cancelAnimationFrame(frame);
+      }
+    }
+  }, [newTaskOpen]);
+
+  // Move focus to the newly selected spec tab after keyboard roving navigation.
+  useEffect(() => {
+    if (!specTabFocusIdRef.current) return;
+    const targetId = specTabFocusIdRef.current;
+    specTabFocusIdRef.current = null;
     const frame = requestAnimationFrame(() => {
       document.getElementById(targetId)?.focus();
     });
     return () => cancelAnimationFrame(frame);
-  }, [editingTaskId]);
+  }, [activeSpecFile]);
 
   // Fetch Pact and Run state from existing routes
   const fetchPactData = useCallback(async (opts?: { background?: boolean }) => {
@@ -1909,7 +1973,7 @@ export function PactEditor({
           </div>
 
           {/* Task List (Requirement 15.3, 36.8, 36.14) */}
-          <div className="space-y-4" data-testid="pact-task-list">
+          <div data-testid="pact-task-list">
             <div className="flex items-center justify-between border-b border-white/[0.08] pb-2.5">
               <div>
                 <h3 className="text-sm font-semibold text-bone uppercase tracking-wide">
@@ -1920,18 +1984,12 @@ export function PactEditor({
                 </p>
               </div>
               <button
+                id="pact-btn-add-task-open"
                 type="button"
                 data-testid="pact-btn-add-task-open"
                 aria-expanded={newTaskOpen}
                 aria-controls="pact-new-task-form"
-                onClick={() => {
-                  if (!newTaskOpen) {
-                    requestAnimationFrame(() => {
-                      document.getElementById("new-task-id")?.focus();
-                    });
-                  }
-                  setNewTaskOpen(!newTaskOpen);
-                }}
+                onClick={() => setNewTaskOpen((prev) => !prev)}
                 disabled={mutationsLocked}
                 className="crypt-btn-ghost px-3 py-1.5 rounded text-xs font-semibold"
               >
@@ -1947,132 +2005,146 @@ export function PactEditor({
               data-open={newTaskOpen ? "true" : "false"}
               aria-hidden={!newTaskOpen}
               inert={!newTaskOpen}
-              className="crypt-collapse crypt-panel p-4 border-[var(--spectral-violet-border)]"
+              className="crypt-collapse"
             >
-              <div className="crypt-collapse__inner space-y-3">
-                <h4 className="font-bold text-bone text-xs uppercase tracking-wide">
-                  Add New Task
-                </h4>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                  <div>
-                    <label className="text-ash block mb-1">Task ID (e.g. T4)</label>
-                    <input
-                      type="text"
-                      data-testid="new-task-id"
-                      value={newTaskForm.id}
-                      onChange={(e) =>
-                        setNewTaskForm({ ...newTaskForm, id: e.target.value })
-                      }
-                      className="crypt-well w-full px-2.5 py-1.5 text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
-                    />
+              <div className="crypt-collapse__inner">
+                <div className="mt-4 crypt-panel p-4 border-[var(--spectral-violet-border)] space-y-3">
+                  <h4 className="font-bold text-bone text-xs uppercase tracking-wide">
+                    Add New Task
+                  </h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <label htmlFor="new-task-id" className="text-ash block mb-1">
+                        Task ID (e.g. T4)
+                      </label>
+                      <input
+                        id="new-task-id"
+                        type="text"
+                        data-testid="new-task-id"
+                        value={newTaskForm.id}
+                        onChange={(e) =>
+                          setNewTaskForm({ ...newTaskForm, id: e.target.value })
+                        }
+                        className="crypt-well w-full px-2.5 py-1.5 text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="new-task-title" className="text-ash block mb-1">
+                        Title
+                      </label>
+                      <input
+                        id="new-task-title"
+                        type="text"
+                        data-testid="new-task-title"
+                        value={newTaskForm.title}
+                        onChange={(e) =>
+                          setNewTaskForm({ ...newTaskForm, title: e.target.value })
+                        }
+                        className="crypt-well w-full px-2.5 py-1.5 text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="new-task-role" className="text-ash block mb-1">
+                        Role
+                      </label>
+                      <select
+                        id="new-task-role"
+                        data-testid="new-task-role"
+                        value={newTaskForm.role}
+                        onChange={(e) =>
+                          setNewTaskForm({
+                            ...newTaskForm,
+                            role: e.target.value as PactRole,
+                          })
+                        }
+                        className="crypt-well w-full px-2.5 py-1.5 text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
+                      >
+                        <option value="bonesetter">bonesetter</option>
+                        <option value="soul-stitcher">soul-stitcher</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="new-task-deps" className="text-ash block mb-1">
+                        Dependencies (comma separated)
+                      </label>
+                      <input
+                        id="new-task-deps"
+                        type="text"
+                        data-testid="new-task-deps"
+                        value={newTaskForm.dependencies}
+                        onChange={(e) =>
+                          setNewTaskForm({
+                            ...newTaskForm,
+                            dependencies: e.target.value,
+                          })
+                        }
+                        placeholder="T1, T2"
+                        className="crypt-well w-full px-2.5 py-1.5 text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="new-task-files" className="text-ash block mb-1">
+                        Files in Scope (comma separated)
+                      </label>
+                      <input
+                        id="new-task-files"
+                        type="text"
+                        data-testid="new-task-files"
+                        value={newTaskForm.files}
+                        onChange={(e) =>
+                          setNewTaskForm({ ...newTaskForm, files: e.target.value })
+                        }
+                        placeholder="package.json, src/index.js"
+                        className="crypt-well w-full px-2.5 py-1.5 text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="new-task-accept" className="text-ash block mb-1">
+                        Acceptance Command
+                      </label>
+                      <input
+                        id="new-task-accept"
+                        type="text"
+                        data-testid="new-task-accept"
+                        value={newTaskForm.acceptanceCommand}
+                        onChange={(e) =>
+                          setNewTaskForm({
+                            ...newTaskForm,
+                            acceptanceCommand: e.target.value,
+                          })
+                        }
+                        className="crypt-well w-full px-2.5 py-1.5 text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
+                      />
+                    </div>
                   </div>
-                  <div>
-                    <label className="text-ash block mb-1">Title</label>
-                    <input
-                      type="text"
-                      data-testid="new-task-title"
-                      value={newTaskForm.title}
-                      onChange={(e) =>
-                        setNewTaskForm({ ...newTaskForm, title: e.target.value })
-                      }
-                      className="crypt-well w-full px-2.5 py-1.5 text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-ash block mb-1">Role</label>
-                    <select
-                      data-testid="new-task-role"
-                      value={newTaskForm.role}
-                      onChange={(e) =>
-                        setNewTaskForm({
-                          ...newTaskForm,
-                          role: e.target.value as PactRole,
-                        })
-                      }
-                      className="crypt-well w-full px-2.5 py-1.5 text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
+                  <div className="flex items-center gap-4 pt-1">
+                    <label className="flex items-center gap-2 text-parchment cursor-pointer">
+                      <input
+                        type="checkbox"
+                        data-testid="new-task-hard"
+                        checked={newTaskForm.hard}
+                        onChange={(e) =>
+                          setNewTaskForm({ ...newTaskForm, hard: e.target.checked })
+                        }
+                        className="rounded border-white/20 bg-recessed"
+                      />
+                      <span>Hard task (requires Opus tier)</span>
+                    </label>
+                    <button
+                      type="button"
+                      data-testid="pact-btn-save-new-task"
+                      onClick={handleAddNewTask}
+                      className="crypt-btn-primary ml-auto px-4 py-1.5 rounded font-semibold text-xs"
                     >
-                      <option value="bonesetter">bonesetter</option>
-                      <option value="soul-stitcher">soul-stitcher</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="text-ash block mb-1">
-                      Dependencies (comma separated)
-                    </label>
-                    <input
-                      type="text"
-                      data-testid="new-task-deps"
-                      value={newTaskForm.dependencies}
-                      onChange={(e) =>
-                        setNewTaskForm({
-                          ...newTaskForm,
-                          dependencies: e.target.value,
-                        })
-                      }
-                      placeholder="T1, T2"
-                      className="crypt-well w-full px-2.5 py-1.5 text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-ash block mb-1">
-                      Files in Scope (comma separated)
-                    </label>
-                    <input
-                      type="text"
-                      data-testid="new-task-files"
-                      value={newTaskForm.files}
-                      onChange={(e) =>
-                        setNewTaskForm({ ...newTaskForm, files: e.target.value })
-                      }
-                      placeholder="package.json, src/index.js"
-                      className="crypt-well w-full px-2.5 py-1.5 text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-ash block mb-1">
-                      Acceptance Command
-                    </label>
-                    <input
-                      type="text"
-                      data-testid="new-task-accept"
-                      value={newTaskForm.acceptanceCommand}
-                      onChange={(e) =>
-                        setNewTaskForm({
-                          ...newTaskForm,
-                          acceptanceCommand: e.target.value,
-                        })
-                      }
-                      className="crypt-well w-full px-2.5 py-1.5 text-bone focus:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
-                    />
+                      Add Task
+                    </button>
                   </div>
                 </div>
-                <div className="flex items-center gap-4 pt-1">
-                  <label className="flex items-center gap-2 text-parchment cursor-pointer">
-                    <input
-                      type="checkbox"
-                      data-testid="new-task-hard"
-                      checked={newTaskForm.hard}
-                      onChange={(e) =>
-                        setNewTaskForm({ ...newTaskForm, hard: e.target.checked })
-                      }
-                      className="rounded border-white/20 bg-recessed"
-                    />
-                    <span>Hard task (requires Opus tier)</span>
-                  </label>
-                  <button
-                    type="button"
-                    data-testid="pact-btn-save-new-task"
-                    onClick={handleAddNewTask}
-                    className="crypt-btn-primary ml-auto px-4 py-1.5 rounded font-semibold text-xs"
-                  >
-                    Add Task
-                  </button>
-                </div>
-                </div>
+              </div>
             </div>
 
             {/* Tasks listing */}
-            <div className="space-y-3">
+            <div className="mt-4 space-y-3">
               {tasks.length === 0 ? (
                 <div className="crypt-well p-4 text-ash text-center">
                   No tasks currently in the Pact.
@@ -2188,6 +2260,7 @@ export function PactEditor({
                         {!lockInfo.locked && (
                           <div className="flex items-center gap-2">
                             <button
+                              id={`task-btn-edit-${task.id}`}
                               type="button"
                               data-testid={`task-btn-edit-${task.id}`}
                               aria-expanded={isEditing}
@@ -2227,15 +2300,19 @@ export function PactEditor({
                         data-open={isEditing ? "true" : "false"}
                         aria-hidden={!isEditing}
                         inert={!isEditing}
-                        className="crypt-collapse mt-3 pt-3 border-t border-white/[0.08]"
+                        className="crypt-collapse"
                       >
                         <div
                           key={`edit-${task.id}-${isEditing ? "open" : "closed"}`}
-                          className="crypt-collapse__inner space-y-3"
+                          className="crypt-collapse__inner"
                         >
+                          <div className="mt-3 pt-3 border-t border-white/[0.08] space-y-3">
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                             <div>
-                              <label className="text-ash block mb-1">
+                              <label
+                                htmlFor={`edit-title-${task.id}`}
+                                className="text-ash block mb-1"
+                              >
                                 Title
                               </label>
                               <input
@@ -2246,7 +2323,10 @@ export function PactEditor({
                               />
                             </div>
                             <div>
-                              <label className="text-ash block mb-1">
+                              <label
+                                htmlFor={`edit-role-${task.id}`}
+                                className="text-ash block mb-1"
+                              >
                                 Role
                               </label>
                               <select
@@ -2259,7 +2339,10 @@ export function PactEditor({
                               </select>
                             </div>
                             <div>
-                              <label className="text-ash block mb-1">
+                              <label
+                                htmlFor={`edit-deps-${task.id}`}
+                                className="text-ash block mb-1"
+                              >
                                 Dependencies
                               </label>
                               <input
@@ -2270,7 +2353,10 @@ export function PactEditor({
                               />
                             </div>
                             <div>
-                              <label className="text-ash block mb-1">
+                              <label
+                                htmlFor={`edit-files-${task.id}`}
+                                className="text-ash block mb-1"
+                              >
                                 Files in Scope
                               </label>
                               <input
@@ -2281,7 +2367,10 @@ export function PactEditor({
                               />
                             </div>
                             <div className="sm:col-span-2">
-                              <label className="text-ash block mb-1">
+                              <label
+                                htmlFor={`edit-accept-${task.id}`}
+                                className="text-ash block mb-1"
+                              >
                                 Acceptance Command
                               </label>
                               <input
@@ -2370,6 +2459,7 @@ export function PactEditor({
                           </div>
                           </div>
                         </div>
+                      </div>
                     </div>
                   );
                 })

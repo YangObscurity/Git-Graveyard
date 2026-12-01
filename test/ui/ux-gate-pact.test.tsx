@@ -25,8 +25,10 @@ import {
   RECEIPT_COPY_RESET_MS,
 } from "@/components/ReceiptViewer";
 import { GateView, computeGateSealState } from "@/components/GateView";
+import { ExhumeView } from "@/components/ExhumeView";
 import { SignalRuleGroups } from "@/components/SignalRuleGroups";
 import { CommandRow, type CommandRowItem } from "@/components/CommandRow";
+import { PactDiff } from "@/components/PactDiff";
 import { PactEditor } from "@/components/PactEditor";
 import type { SignalChip as SignalChipType } from "@/lib/grimoire/autopsy";
 import type { PactTask } from "@/lib/pact/pact-parser";
@@ -616,5 +618,964 @@ describe("PactEditor ARIA tabs pattern", () => {
       src.includes("key={activeSpecFile}"),
       "the tab panel is keyed by activeSpecFile to replay its entrance"
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 8. Gate & Pact regression guards (focus id, collapse leak, chevron, colors,
+//    ExhumeView & PactEditor done banner, and mounted ReceiptViewer behaviour)
+// ---------------------------------------------------------------------------
+
+describe("PactEditor new-task-id focus + done banner", () => {
+  it("renders id=\"new-task-id\" matching label htmlFor and cleans up rAF in useEffect", () => {
+    const html = render(
+      <PactEditor
+        runId="run-ux-focus"
+        initialData={{
+          pactVersion: 1,
+          phase: "pact_review",
+          status: "ready",
+          tasks: makeTasks(),
+          markdown: "# Tasks",
+        }}
+      />
+    );
+    const inputTag = html.match(/<input[^>]*data-testid="new-task-id"[^>]*>/);
+    assert.ok(inputTag, "new-task-id input must render");
+    assert.ok(
+      /\sid="new-task-id"/.test(inputTag[0]),
+      "new-task-id input must declare HTML id=\"new-task-id\" so getElementById resolves"
+    );
+    assert.ok(
+      html.includes('for="new-task-id"'),
+      "Task ID label must be associated with id=\"new-task-id\""
+    );
+
+    const src = readComponent("PactEditor");
+    assert.match(
+      src,
+      /useEffect\(\(\)\s*=>\s*\{[\s\S]*?if\s*\(newTaskOpen\)\s*\{[\s\S]*?requestAnimationFrame\([\s\S]*?getElementById\("new-task-id"\)\?\.focus\(\)[\s\S]*?return\s*\(\)\s*=>\s*cancelAnimationFrame\(/,
+      "new-task focus transfer must live in useEffect with cancelAnimationFrame cleanup"
+    );
+    assert.doesNotMatch(
+      src,
+      /data-testid="pact-btn-add-task-open"[\s\S]*?onClick=\{[^}]*requestAnimationFrame/,
+      "add-task button onClick must not fire an uncancelled requestAnimationFrame"
+    );
+  });
+
+  it("renders crypt-enter on pact-run-done-notice when phase is done", () => {
+    const html = render(
+      <PactEditor
+        runId="run-ux-done"
+        initialData={{
+          pactVersion: 1,
+          phase: "done",
+          status: "ready",
+          tasks: makeTasks(),
+          markdown: "# Tasks",
+        }}
+      />
+    );
+    const doneBanner = html.match(
+      /<div[^>]*data-testid="pact-run-done-notice"[^>]*>/
+    );
+    assert.ok(doneBanner, "pact-run-done-notice must render when phase is done");
+    assert.ok(
+      doneBanner[0].includes("crypt-enter"),
+      "pact-run-done-notice must carry crypt-enter"
+    );
+  });
+});
+
+describe("ExhumeView entrance and restartKey contract", () => {
+  it("renders the idle panel with crypt-enter and wires restartKey on Run Exhume again", () => {
+    const html = render(
+      <ExhumeView repoUrl="https://github.com/octocat/legacy" sha="abcdef1" />
+    );
+    assert.ok(html.includes('data-testid="exhume-section"'));
+    const idlePanel = html.match(
+      /<div[^>]*data-testid="exhume-idle-panel"[^>]*>/
+    );
+    assert.ok(idlePanel, "exhume-idle-panel must render in idle stage");
+    assert.ok(
+      idlePanel[0].includes("crypt-enter"),
+      "exhume-idle-panel must carry crypt-enter"
+    );
+
+    const src = readComponent("ExhumeView");
+    assert.match(
+      src,
+      /key=\{`exhume-idle-\$\{restartKey\}`\}/,
+      "idle panel must be keyed by restartKey so Run Exhume again replays entrance"
+    );
+    assert.match(
+      src,
+      /onClick=\{handleStartOver\}[\s\S]*?Run Exhume again/,
+      "Run Exhume again must invoke handleStartOver"
+    );
+  });
+});
+
+describe("PactDiff color redline", () => {
+  it("never renders purple text classes and styles @@ hunks with spectral-violet left border + text-bone", () => {
+    const html = render(
+      <PactDiff
+        currentVersion={2}
+        previousVersion={1}
+        diffText={"@@ -1,2 +1,2 @@\n-old line\n+new line"}
+      />
+    );
+    assert.ok(
+      !html.includes("text-[var(--spectral-violet)]") &&
+        !/text-(?:violet|purple)-/.test(html),
+      "PactDiff must not render purple text on dark surfaces"
+    );
+    const hunkSpan = html.match(/<span[^>]*>@@ -1,2 \+1,2 @@<\/span>/);
+    assert.ok(hunkSpan, "diff hunk line must render");
+    assert.ok(hunkSpan[0].includes("border-l-2"));
+    assert.ok(hunkSpan[0].includes("border-l-[var(--spectral-violet)]"));
+    assert.ok(hunkSpan[0].includes("text-bone"));
+  });
+});
+
+describe("Collapsed .crypt-collapse layout leak and .crypt-chevron rotation", () => {
+  it("keeps outer .crypt-collapse free of padding, margin, border and panel classes when collapsed", () => {
+    const pactHtml = render(
+      <PactEditor
+        runId="run-ux-collapse"
+        initialData={{
+          pactVersion: 1,
+          phase: "pact_review",
+          status: "ready",
+          tasks: makeTasks(),
+          markdown: "# Tasks",
+        }}
+      />
+    );
+    const cmdHtml = render(
+      <CommandRow
+        row={{
+          step: "test",
+          command: "npm test",
+          status: "failed",
+          exitCode: 1,
+          output: "boom",
+        }}
+      />
+    );
+
+    const collapsedTags = [
+      pactHtml.match(/<div[^>]*id="pact-new-task-form"[^>]*>/)?.[0],
+      pactHtml.match(/<div[^>]*id="task-edit-form-T1"[^>]*>/)?.[0],
+      cmdHtml.match(/<div[^>]*data-testid="command-row-output-box"[^>]*>/)?.[0],
+    ];
+
+    for (const tag of collapsedTags) {
+      assert.ok(tag, "collapsed wrapper tag must exist");
+      assert.ok(tag.includes('data-open="false"'));
+      const clsMatch = tag.match(/\sclass="([^"]*)"/);
+      assert.ok(clsMatch, "collapsed wrapper must declare class");
+      const classes = clsMatch[1].split(/\s+/).filter(Boolean);
+      assert.deepEqual(
+        classes,
+        ["crypt-collapse"],
+        `collapsed wrapper should only carry crypt-collapse (got: ${clsMatch[1]})`
+      );
+    }
+
+    // Direct parents of .crypt-collapse must not apply space-y-* margin to the collapsed wrapper.
+    const taskList = pactHtml.match(/<div[^>]*data-testid="pact-task-list"[^>]*>/);
+    assert.ok(taskList && !/space-y-/.test(taskList[0]), "pact-task-list must not apply space-y-* over collapsed new-task form");
+    const cmdRoot = cmdHtml.match(/<div[^>]*data-testid="command-row"[^>]*>/);
+    assert.ok(cmdRoot && !/space-y-/.test(cmdRoot[0]), "command-row must not apply space-y-* over collapsed output box");
+    const ruleGroupSrc = readComponent("SignalRuleGroups");
+    assert.doesNotMatch(
+      ruleGroupSrc,
+      /className="crypt-panel p-4 space-y-/,
+      "SignalRuleGroups section must not apply space-y-* over collapsed body"
+    );
+  });
+
+  it("rotates .crypt-chevron 90deg clockwise from right-pointing chevron when aria-expanded=\"true\"", () => {
+    assert.match(
+      GLOBALS_CSS,
+      /\[aria-expanded="true"\]\s*\.crypt-chevron\s*\{[^}]*transform:\s*rotate\(90deg\)/,
+      "expanded chevron must rotate 90deg to point down"
+    );
+    assert.doesNotMatch(
+      GLOBALS_CSS,
+      /\[aria-expanded="true"\]\s*\.crypt-chevron\s*\{[^}]*rotate\(180deg\)/,
+      "expanded chevron must not rotate 180deg"
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 9. Mounted ReceiptViewer behavioural test (Escape, backdrop, Tab trap, copy)
+// ---------------------------------------------------------------------------
+
+interface FakeEvent {
+  type: string;
+  key?: string;
+  shiftKey?: boolean;
+  target: unknown;
+  currentTarget: unknown;
+  defaultPrevented: boolean;
+  propagationStopped: boolean;
+  preventDefault(): void;
+  stopPropagation(): void;
+}
+
+function createMinimalDomEnv() {
+  type Listener = (ev: FakeEvent) => void;
+
+  class FakeNode {
+    nodeType: number;
+    parentNode: FakeElement | null = null;
+    childNodes: FakeNode[] = [];
+    ownerDocument: FakeDocument;
+    constructor(nodeType: number, ownerDocument: FakeDocument) {
+      this.nodeType = nodeType;
+      this.ownerDocument = ownerDocument;
+    }
+    get firstChild(): FakeNode | null {
+      return this.childNodes[0] ?? null;
+    }
+    get lastChild(): FakeNode | null {
+      return this.childNodes[this.childNodes.length - 1] ?? null;
+    }
+    get nextSibling(): FakeNode | null {
+      if (!this.parentNode) return null;
+      const idx = this.parentNode.childNodes.indexOf(this);
+      return idx >= 0 ? this.parentNode.childNodes[idx + 1] ?? null : null;
+    }
+    get previousSibling(): FakeNode | null {
+      if (!this.parentNode) return null;
+      const idx = this.parentNode.childNodes.indexOf(this);
+      return idx > 0 ? this.parentNode.childNodes[idx - 1] ?? null : null;
+    }
+  }
+
+  class FakeText extends FakeNode {
+    nodeValue: string;
+    constructor(text: string, doc: FakeDocument) {
+      super(3, doc);
+      this.nodeValue = text;
+    }
+    set data(val: string) {
+      this.nodeValue = String(val);
+    }
+    get data(): string {
+      return this.nodeValue;
+    }
+    get textContent(): string {
+      return this.nodeValue;
+    }
+    set textContent(val: string) {
+      this.nodeValue = String(val);
+    }
+  }
+
+  class FakeElement extends FakeNode {
+    tagName: string;
+    localName: string;
+    style: Record<string, string> = {};
+    attributes = new Map<string, string>();
+    listeners = new Map<string, Set<Listener>>();
+    disabled = false;
+    tabIndex = 0;
+    multiple = false;
+    selected = false;
+    defaultSelected = false;
+
+    constructor(tag: string, doc: FakeDocument) {
+      super(1, doc);
+      this.localName = tag.toLowerCase();
+      this.tagName = tag.toUpperCase();
+    }
+
+    get id(): string {
+      return this.attributes.get("id") ?? "";
+    }
+    set id(val: string) {
+      this.setAttribute("id", val);
+    }
+    get nodeName(): string {
+      return this.tagName;
+    }
+    get type(): string {
+      return (
+        this.attributes.get("type") ??
+        (this.localName === "input"
+          ? "text"
+          : this.localName === "select"
+          ? "select-one"
+          : "")
+      );
+    }
+    set type(val: string) {
+      this.attributes.set("type", String(val));
+    }
+    get className(): string {
+      return this.attributes.get("class") ?? "";
+    }
+    set className(val: string) {
+      this.setAttribute("class", val);
+    }
+    set textContent(val: string) {
+      this.childNodes = val ? [new FakeText(String(val), this.ownerDocument)] : [];
+      if (this.childNodes[0]) this.childNodes[0].parentNode = this;
+    }
+    get textContent(): string {
+      return this.childNodes
+        .map((c) => ("textContent" in c ? (c as { textContent: string }).textContent : ""))
+        .join("");
+    }
+    appendChild<T extends FakeNode>(child: T): T {
+      if (child.parentNode) child.parentNode.removeChild(child);
+      child.parentNode = this;
+      this.childNodes.push(child);
+      return child;
+    }
+    insertBefore<T extends FakeNode>(child: T, ref: FakeNode | null): T {
+      if (!ref) return this.appendChild(child);
+      if (child.parentNode) child.parentNode.removeChild(child);
+      const idx = this.childNodes.indexOf(ref);
+      if (idx < 0) return this.appendChild(child);
+      child.parentNode = this;
+      this.childNodes.splice(idx, 0, child);
+      return child;
+    }
+    removeChild<T extends FakeNode>(child: T): T {
+      const idx = this.childNodes.indexOf(child);
+      if (idx >= 0) {
+        const active = this.ownerDocument.activeElement;
+        if (
+          active &&
+          ((child as FakeNode) === active ||
+            (child instanceof FakeElement && child.contains(active)))
+        ) {
+          this.ownerDocument.activeElement = this.ownerDocument.body;
+        }
+        this.childNodes.splice(idx, 1);
+        child.parentNode = null;
+      }
+      return child;
+    }
+    setAttribute(name: string, value: string): void {
+      const str = String(value);
+      this.attributes.set(name, str);
+      if (name === "disabled") this.disabled = true;
+      if (name === "tabindex") this.tabIndex = Number(str);
+    }
+    getAttribute(name: string): string | null {
+      return this.attributes.get(name) ?? null;
+    }
+    removeAttribute(name: string): void {
+      this.attributes.delete(name);
+      if (name === "disabled") this.disabled = false;
+    }
+    hasAttribute(name: string): boolean {
+      return this.attributes.has(name);
+    }
+    addEventListener(type: string, fn: Listener): void {
+      let set = this.listeners.get(type);
+      if (!set) {
+        set = new Set();
+        this.listeners.set(type, set);
+      }
+      set.add(fn);
+    }
+    removeEventListener(type: string, fn: Listener): void {
+      this.listeners.get(type)?.delete(fn);
+    }
+    dispatchEvent(ev: FakeEvent): boolean {
+      let cur: FakeElement | null = this;
+      while (cur) {
+        ev.currentTarget = cur;
+        const set = cur.listeners.get(ev.type);
+        if (set) {
+          for (const fn of [...set]) {
+            fn(ev);
+          }
+        }
+        if (ev.propagationStopped) break;
+        cur = cur.parentNode;
+      }
+      return !ev.defaultPrevented;
+    }
+    focus(): void {
+      this.ownerDocument.activeElement = this;
+    }
+    contains(other: unknown): boolean {
+      let cur: FakeNode | null = other instanceof FakeNode ? other : null;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    }
+    get options(): FakeElement[] {
+      const opts: FakeElement[] = [];
+      const walk = (node: FakeElement) => {
+        for (const child of node.childNodes) {
+          if (child instanceof FakeElement) {
+            if (child.localName === "option") opts.push(child);
+            else walk(child);
+          }
+        }
+      };
+      walk(this);
+      return opts;
+    }
+    get value(): string {
+      if (this.localName === "select") {
+        const sel = this.options.find((o) => o.selected) ?? this.options[0];
+        return sel ? sel.value : "";
+      }
+      return this.attributes.get("value") ?? "";
+    }
+    set value(val: string) {
+      this.attributes.set("value", String(val));
+      if (this.localName === "select") {
+        for (const o of this.options) {
+          o.selected = o.value === String(val);
+        }
+      }
+    }
+    get defaultValue(): string {
+      return this.attributes.get("value") ?? "";
+    }
+    set defaultValue(val: string) {
+      if (!this.attributes.has("value")) {
+        this.attributes.set("value", String(val));
+      }
+    }
+    get checked(): boolean {
+      return this.attributes.has("checked");
+    }
+    set checked(val: boolean) {
+      if (val) this.attributes.set("checked", "");
+      else this.attributes.delete("checked");
+    }
+    getElementById(id: string): FakeElement | null {
+      for (const child of this.childNodes) {
+        if (child instanceof FakeElement) {
+          if (child.id === id) return child;
+          const found = child.getElementById(id);
+          if (found) return found;
+        }
+      }
+      return null;
+    }
+    querySelectorAll(selector: string): FakeElement[] {
+      const results: FakeElement[] = [];
+      const matchFocusable = selector === RECEIPT_VIEWER_FOCUSABLE_SELECTOR;
+      const walk = (node: FakeElement) => {
+        for (const child of node.childNodes) {
+          if (child instanceof FakeElement) {
+            if (matchFocusable) {
+              const tag = child.localName;
+              const isControl =
+                ((tag === "button" || tag === "input" || tag === "select" || tag === "textarea") &&
+                  !child.disabled) ||
+                (tag === "a" && child.hasAttribute("href")) ||
+                (child.hasAttribute("tabindex") && child.getAttribute("tabindex") !== "-1");
+              if (isControl) results.push(child);
+            }
+            walk(child);
+          }
+        }
+      };
+      walk(this);
+      return results;
+    }
+    findByTestId(testId: string): FakeElement | null {
+      for (const child of this.childNodes) {
+        if (child instanceof FakeElement) {
+          if (child.getAttribute("data-testid") === testId) return child;
+          const found = child.findByTestId(testId);
+          if (found) return found;
+        }
+      }
+      return null;
+    }
+  }
+
+  class FakeDocument {
+    nodeType = 9;
+    activeElement: FakeElement | null = null;
+    body: FakeElement;
+    documentElement: FakeElement;
+    defaultView: unknown = null;
+    oninput = null;
+    onchange = null;
+    listeners = new Map<string, Set<Listener>>();
+    constructor() {
+      this.documentElement = new FakeElement("html", this);
+      this.body = new FakeElement("body", this);
+      this.documentElement.appendChild(this.body);
+      this.activeElement = this.body;
+    }
+    createElement(tag: string): FakeElement {
+      return new FakeElement(tag, this);
+    }
+    createElementNS(_ns: string, tag: string): FakeElement {
+      return new FakeElement(tag, this);
+    }
+    createTextNode(text: string): FakeText {
+      return new FakeText(text, this);
+    }
+    createComment(text: string): FakeNode {
+      const n = new FakeNode(8, this);
+      void text;
+      return n;
+    }
+    addEventListener(type: string, fn: Listener): void {
+      let set = this.listeners.get(type);
+      if (!set) {
+        set = new Set();
+        this.listeners.set(type, set);
+      }
+      set.add(fn);
+    }
+    removeEventListener(type: string, fn: Listener): void {
+      this.listeners.get(type)?.delete(fn);
+    }
+    getElementById(id: string): FakeElement | null {
+      return this.documentElement.getElementById(id);
+    }
+  }
+
+  const doc = new FakeDocument();
+  const winListeners = new Map<string, Set<Listener>>();
+  const win: Record<string, unknown> & {
+    document: FakeDocument;
+    addEventListener(type: string, fn: Listener): void;
+    removeEventListener(type: string, fn: Listener): void;
+    dispatchEvent(ev: FakeEvent): boolean;
+  } = {
+    document: doc,
+    HTMLIFrameElement: class {},
+    HTMLElement: FakeElement,
+    location: { protocol: "https:" },
+    getSelection: () => null,
+    addEventListener(type: string, fn: Listener) {
+      let set = winListeners.get(type);
+      if (!set) {
+        set = new Set();
+        winListeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener(type: string, fn: Listener) {
+      winListeners.get(type)?.delete(fn);
+    },
+    dispatchEvent(ev: FakeEvent) {
+      ev.currentTarget = win;
+      for (const fn of [...(winListeners.get(ev.type) ?? [])]) {
+        fn(ev);
+      }
+      return !ev.defaultPrevented;
+    },
+  };
+  win.top = win;
+  win.self = win;
+  doc.defaultView = win;
+
+  function makeEvent(
+    type: string,
+    target: unknown,
+    opts: { key?: string; shiftKey?: boolean } = {}
+  ): FakeEvent {
+    return {
+      type,
+      key: opts.key,
+      shiftKey: opts.shiftKey ?? false,
+      target,
+      currentTarget: target,
+      defaultPrevented: false,
+      propagationStopped: false,
+      preventDefault() {
+        this.defaultPrevented = true;
+      },
+      stopPropagation() {
+        this.propagationStopped = true;
+      },
+    };
+  }
+
+  return { doc, win, winListeners, makeEvent };
+}
+
+describe("ReceiptViewer mounted DOM behaviour (React 19 createRoot)", () => {
+  it("moves focus in, traps Tab/Shift+Tab, dismisses on Escape and backdrop only, copies with timer reset, and restores focus", async () => {
+    const { doc, win, winListeners, makeEvent } = createMinimalDomEnv();
+    const prevWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+    const prevDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+    const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    const prevActEnv = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "IS_REACT_ACT_ENVIRONMENT"
+    );
+
+    const copiedTexts: string[] = [];
+    Object.defineProperty(globalThis, "window", { configurable: true, value: win });
+    Object.defineProperty(globalThis, "document", { configurable: true, value: doc });
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        userAgent: "node",
+        clipboard: { writeText: async (v: string) => void copiedTexts.push(v) },
+      },
+    });
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", {
+      configurable: true,
+      value: true,
+    });
+
+    let root: ReturnType<typeof import("react-dom/client").createRoot> | null = null;
+    let mounted = false;
+
+    try {
+      const { createRoot } = await import("react-dom/client");
+      const triggerBtn = doc.createElement("button");
+      doc.body.appendChild(triggerBtn);
+      triggerBtn.focus();
+      assert.equal(doc.activeElement, triggerBtn);
+
+      const container = doc.createElement("div");
+      doc.body.appendChild(container);
+
+      let closeCalls = 0;
+      root = createRoot(container as unknown as HTMLElement);
+
+      await React.act(async () => {
+        root!.render(
+          <ReceiptViewer
+            chip={{
+              ruleId: "M3",
+              file: "index.js",
+              line: 12,
+              target: "index.js:12",
+              snippet: "const req = require('requests');",
+            }}
+            sha="abcdef1234567"
+            onClose={() => {
+              closeCalls += 1;
+            }}
+          />
+        );
+      });
+      mounted = true;
+
+      const overlay = container.findByTestId("receipt-viewer-overlay");
+      const panel = container.findByTestId("receipt-viewer");
+      const closeBtn = container.findByTestId("receipt-viewer-close");
+      const copyBtn = container.findByTestId("receipt-viewer-copy");
+      assert.ok(overlay && panel && closeBtn && copyBtn, "mounted modal elements exist");
+
+      // 1. Focus moves into the dialog's Close button on open.
+      assert.equal(doc.activeElement, closeBtn, "initial focus moves to close button");
+
+      // 2. Tab cycles forward and wraps from last back to first; Shift+Tab wraps backward.
+      const focusables = panel.querySelectorAll(RECEIPT_VIEWER_FOCUSABLE_SELECTOR);
+      assert.equal(focusables.length, 3, "header Close, Copy snippet, footer Close");
+      assert.equal(focusables[0], closeBtn);
+      assert.equal(focusables[1], copyBtn);
+
+      const tab1 = makeEvent("keydown", closeBtn, { key: "Tab" });
+      win.dispatchEvent(tab1);
+      assert.equal(tab1.defaultPrevented, true);
+      assert.equal(doc.activeElement, copyBtn);
+
+      // Wrap backward from first back to last.
+      closeBtn.focus();
+      const shiftTab = makeEvent("keydown", closeBtn, { key: "Tab", shiftKey: true });
+      win.dispatchEvent(shiftTab);
+      assert.equal(shiftTab.defaultPrevented, true);
+      assert.equal(doc.activeElement, focusables[2]);
+
+      // 3. Backdrop mousedown closes; panel mousedown does not.
+      panel.dispatchEvent(makeEvent("mousedown", panel));
+      assert.equal(closeCalls, 0, "clicking inside panel must not close");
+      overlay.dispatchEvent(makeEvent("mousedown", overlay));
+      assert.equal(closeCalls, 1, "clicking scrim backdrop must close");
+
+      // 4. Escape key calls onClose and stops propagation.
+      const esc = makeEvent("keydown", panel, { key: "Escape" });
+      win.dispatchEvent(esc);
+      assert.equal(esc.propagationStopped, true);
+      assert.equal(closeCalls, 2, "Escape must invoke onClose");
+
+      // 5. Clicking Copy snippet writes to clipboard, updates status, and resets after RECEIPT_COPY_RESET_MS.
+      await React.act(async () => {
+        copyBtn.dispatchEvent(makeEvent("click", copyBtn));
+      });
+      assert.deepEqual(copiedTexts, ["const req = require('requests');"]);
+      assert.equal(copyBtn.getAttribute("data-copy-status"), "copied");
+
+      await React.act(async () => {
+        await new Promise((r) => setTimeout(r, RECEIPT_COPY_RESET_MS + 60));
+      });
+      assert.equal(copyBtn.getAttribute("data-copy-status"), "idle");
+
+      // 6. Unmounting cleans up keydown listener and restores focus to triggerBtn.
+      await React.act(async () => {
+        root!.unmount();
+      });
+      mounted = false;
+      assert.equal(
+        winListeners.get("keydown")?.size ?? 0,
+        0,
+        "keydown listener must be removed on unmount"
+      );
+      assert.equal(
+        doc.activeElement,
+        triggerBtn,
+        "unmounting ReceiptViewer must restore focus to previous activeElement"
+      );
+    } finally {
+      if (mounted && root) {
+        await React.act(async () => {
+          root!.unmount();
+        });
+      }
+      if (prevWindow) Object.defineProperty(globalThis, "window", prevWindow);
+      else Reflect.deleteProperty(globalThis, "window");
+      if (prevDocument) Object.defineProperty(globalThis, "document", prevDocument);
+      else Reflect.deleteProperty(globalThis, "document");
+      if (prevNavigator) Object.defineProperty(globalThis, "navigator", prevNavigator);
+      else Reflect.deleteProperty(globalThis, "navigator");
+      if (prevActEnv) {
+        Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", prevActEnv);
+      } else {
+        Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+      }
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 10. Mounted PactEditor focus transfer + inner-form collapse restore test
+// ---------------------------------------------------------------------------
+
+describe("PactEditor mounted DOM focus transfer & restoration (React 19 createRoot)", () => {
+  it("moves focus into new-task and inline-edit forms and restores focus to the trigger when closed from inside", async () => {
+    const { doc, win, makeEvent } = createMinimalDomEnv();
+    const prevWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+    const prevDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+    const prevFetch = Object.getOwnPropertyDescriptor(globalThis, "fetch");
+    const prevRaf = Object.getOwnPropertyDescriptor(globalThis, "requestAnimationFrame");
+    const prevCancelRaf = Object.getOwnPropertyDescriptor(globalThis, "cancelAnimationFrame");
+    const prevActEnv = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "IS_REACT_ACT_ENVIRONMENT"
+    );
+
+    let nextRafId = 1;
+    const rafQueue = new Map<number, (ts: number) => void>();
+    const flushRafs = async () => {
+      await React.act(async () => {
+        const pending = [...rafQueue.entries()];
+        rafQueue.clear();
+        for (const [, cb] of pending) {
+          cb(16);
+        }
+      });
+    };
+
+    const mockFetch = async (_url: string, init?: { body?: string }) => {
+      const parsed = init?.body ? (JSON.parse(init.body) as { tasks?: PactTask[] }) : {};
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          pactVersion: 2,
+          tasks: parsed.tasks ?? makeTasks(),
+          markdown: "# Tasks",
+        }),
+      };
+    };
+
+    Object.defineProperty(globalThis, "window", { configurable: true, value: win });
+    Object.defineProperty(globalThis, "document", { configurable: true, value: doc });
+    Object.defineProperty(globalThis, "fetch", { configurable: true, value: mockFetch });
+    Object.defineProperty(globalThis, "requestAnimationFrame", {
+      configurable: true,
+      value: (cb: (ts: number) => void) => {
+        const id = nextRafId++;
+        rafQueue.set(id, cb);
+        return id;
+      },
+    });
+    Object.defineProperty(globalThis, "cancelAnimationFrame", {
+      configurable: true,
+      value: (id: number) => {
+        rafQueue.delete(id);
+      },
+    });
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", {
+      configurable: true,
+      value: true,
+    });
+
+    let root: ReturnType<typeof import("react-dom/client").createRoot> | null = null;
+    let mounted = false;
+
+    try {
+      const { createRoot } = await import("react-dom/client");
+      const container = doc.createElement("div");
+      doc.body.appendChild(container);
+      root = createRoot(container as unknown as HTMLElement);
+
+      await React.act(async () => {
+        root!.render(
+          <PactEditor
+            runId="run-ux-mounted-focus"
+            initialData={{
+              pactVersion: 1,
+              phase: "pact_review",
+              status: "ready",
+              tasks: makeTasks(),
+              markdown: "# Tasks",
+            }}
+          />
+        );
+      });
+      mounted = true;
+
+      const addOpenBtn = container.findByTestId("pact-btn-add-task-open");
+      const newTaskForm = container.findByTestId("pact-new-task-form");
+      const newTaskIdInput = container.findByTestId("new-task-id");
+      const newTaskTitleInput = container.findByTestId("new-task-title");
+      const saveNewTaskBtn = container.findByTestId("pact-btn-save-new-task");
+      assert.ok(
+        addOpenBtn && newTaskForm && newTaskIdInput && newTaskTitleInput && saveNewTaskBtn,
+        "new-task form controls must exist"
+      );
+      assert.equal(addOpenBtn.id, "pact-btn-add-task-open");
+
+      // 1. Opening + Add Task opens collapse and moves focus to #new-task-id on rAF.
+      await React.act(async () => {
+        addOpenBtn.focus();
+        addOpenBtn.dispatchEvent(makeEvent("click", addOpenBtn));
+      });
+      assert.equal(newTaskForm.getAttribute("data-open"), "true");
+      await flushRafs();
+      assert.equal(
+        doc.activeElement,
+        newTaskIdInput,
+        "opening new-task form must move focus to #new-task-id"
+      );
+
+      // 2. Submitting Add Task from inside closes the form and restores focus to #pact-btn-add-task-open.
+      await React.act(async () => {
+        const protoSet = Object.getOwnPropertyDescriptor(
+          Object.getPrototypeOf(newTaskIdInput),
+          "value"
+        )?.set;
+        newTaskIdInput.focus();
+        protoSet?.call(newTaskIdInput, "T2");
+        newTaskIdInput.dispatchEvent(makeEvent("input", newTaskIdInput));
+
+        newTaskTitleInput.focus();
+        protoSet?.call(newTaskTitleInput, "Verify focus restore");
+        newTaskTitleInput.dispatchEvent(makeEvent("input", newTaskTitleInput));
+      });
+      await React.act(async () => {
+        saveNewTaskBtn.focus();
+        saveNewTaskBtn.dispatchEvent(makeEvent("click", saveNewTaskBtn));
+      });
+      assert.equal(newTaskForm.getAttribute("data-open"), "false");
+      await flushRafs();
+      assert.equal(
+        doc.activeElement,
+        addOpenBtn,
+        "closing new-task form via Add Task must restore focus to #pact-btn-add-task-open"
+      );
+
+      // 3. Opening inline Edit moves focus to #edit-title-T1; inner Cancel restores focus to #task-btn-edit-T1.
+      const editBtn = container.findByTestId("task-btn-edit-T1");
+      const editForm = container.findByTestId("task-edit-form-T1");
+      assert.ok(editBtn && editForm, "inline edit toggle and form must exist");
+      assert.equal(editBtn.id, "task-btn-edit-T1");
+
+      await React.act(async () => {
+        editBtn.focus();
+        editBtn.dispatchEvent(makeEvent("click", editBtn));
+      });
+      assert.equal(editForm.getAttribute("data-open"), "true");
+      await flushRafs();
+      const editTitleInput = doc.getElementById("edit-title-T1");
+      assert.ok(editTitleInput, "edit-title-T1 must exist");
+      assert.equal(
+        doc.activeElement,
+        editTitleInput,
+        "opening inline edit must move focus to #edit-title-T1"
+      );
+
+      const inlineCancelBtn = editForm
+        .querySelectorAll(RECEIPT_VIEWER_FOCUSABLE_SELECTOR)
+        .find((el) => el.localName === "button" && el.textContent.trim() === "Cancel");
+      assert.ok(inlineCancelBtn, "inline edit Cancel button must exist");
+      await React.act(async () => {
+        inlineCancelBtn.focus();
+        inlineCancelBtn.dispatchEvent(makeEvent("click", inlineCancelBtn));
+      });
+      assert.equal(editForm.getAttribute("data-open"), "false");
+      await flushRafs();
+      assert.equal(
+        doc.activeElement,
+        editBtn,
+        "closing inline edit via inner Cancel must restore focus to #task-btn-edit-T1"
+      );
+
+      // 4. Saving inline Edit via Save Task also closes the form and restores focus to #task-btn-edit-T1.
+      await React.act(async () => {
+        editBtn.focus();
+        editBtn.dispatchEvent(makeEvent("click", editBtn));
+      });
+      await flushRafs();
+      const inlineSaveBtn = container.findByTestId("task-btn-save-inline-T1");
+      assert.ok(inlineSaveBtn, "inline Save Task button must exist");
+      await React.act(async () => {
+        inlineSaveBtn.focus();
+        inlineSaveBtn.dispatchEvent(makeEvent("click", inlineSaveBtn));
+      });
+      assert.equal(editForm.getAttribute("data-open"), "false");
+      await flushRafs();
+      assert.equal(
+        doc.activeElement,
+        editBtn,
+        "closing inline edit via Save Task must restore focus to #task-btn-edit-T1"
+      );
+    } finally {
+      if (mounted && root) {
+        await React.act(async () => {
+          root!.unmount();
+        });
+      }
+      assert.equal(rafQueue.size, 0, "all scheduled rAF callbacks must be flushed or cancelled on unmount");
+      if (prevWindow) Object.defineProperty(globalThis, "window", prevWindow);
+      else Reflect.deleteProperty(globalThis, "window");
+      if (prevDocument) Object.defineProperty(globalThis, "document", prevDocument);
+      else Reflect.deleteProperty(globalThis, "document");
+      if (prevFetch) Object.defineProperty(globalThis, "fetch", prevFetch);
+      else Reflect.deleteProperty(globalThis, "fetch");
+      if (prevRaf) Object.defineProperty(globalThis, "requestAnimationFrame", prevRaf);
+      else Reflect.deleteProperty(globalThis, "requestAnimationFrame");
+      if (prevCancelRaf) {
+        Object.defineProperty(globalThis, "cancelAnimationFrame", prevCancelRaf);
+      } else {
+        Reflect.deleteProperty(globalThis, "cancelAnimationFrame");
+      }
+      if (prevActEnv) {
+        Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", prevActEnv);
+      } else {
+        Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+      }
+    }
   });
 });
