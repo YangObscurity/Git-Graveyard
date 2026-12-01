@@ -52,6 +52,7 @@ export function LegionRunControls({
   const [pendingAction, setPendingAction] = useState<PendingControlAction | null>(
     null
   );
+  const controlsRef = useRef<HTMLDivElement>(null);
   const stopBtnRef = useRef<HTMLButtonElement>(null);
   const killBtnRef = useRef<HTMLButtonElement>(null);
   const stopCancelBtnRef = useRef<HTMLButtonElement>(null);
@@ -67,16 +68,26 @@ export function LegionRunControls({
       return () => cancelAnimationFrame(frame);
     }
     if (restoreStopFocusRef.current) {
+      // Keep the restore intent armed while a Stop action is still in flight:
+      // the Stop button is disabled (`controlsDisabled = isBusy`) until the
+      // async onStop resolves, so focusing it mid-flight is not possible.
+      if (pendingAction !== null) {
+        return;
+      }
       restoreStopFocusRef.current = false;
       const frame = requestAnimationFrame(() => {
         const btn = stopBtnRef.current;
         if (btn && !btn.disabled) {
           btn.focus();
+        } else {
+          // Fall back to the controls container (tabIndex={-1}) so focus never
+          // drops to document.body when the Stop button stays disabled.
+          controlsRef.current?.focus();
         }
       });
       return () => cancelAnimationFrame(frame);
     }
-  }, [showStopConfirm]);
+  }, [showStopConfirm, pendingAction, disabled]);
 
   useEffect(() => {
     if (showKillConfirm) {
@@ -86,16 +97,23 @@ export function LegionRunControls({
       return () => cancelAnimationFrame(frame);
     }
     if (restoreKillFocusRef.current) {
+      // Mirror the Stop path: hold the Kill restore until any pending action
+      // settles so the re-enabled Kill button regains focus afterwards.
+      if (pendingAction !== null) {
+        return;
+      }
       restoreKillFocusRef.current = false;
       const frame = requestAnimationFrame(() => {
         const btn = killBtnRef.current;
         if (btn && !btn.disabled) {
           btn.focus();
+        } else {
+          controlsRef.current?.focus();
         }
       });
       return () => cancelAnimationFrame(frame);
     }
-  }, [showKillConfirm]);
+  }, [showKillConfirm, pendingAction, disabled]);
 
   const normalizedPhase = (phase || "").toLowerCase();
   const uiState =
@@ -125,6 +143,8 @@ export function LegionRunControls({
 
   return (
     <div
+      ref={controlsRef}
+      tabIndex={-1}
       data-ui-element="legion-controls"
       data-ui-state={uiState}
       data-ui-variant={isAdmin ? "admin" : "standard"}

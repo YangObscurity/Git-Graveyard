@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { describeOutcome, routes } from "@/lib/ui/run-routes";
 import { StateGlyph } from "@/components/ui/StateGlyph";
@@ -282,6 +282,33 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [appliedSearchQuery, setAppliedSearchQuery] = useState<string>("");
   const [outcomeFilter, setOutcomeFilter] = useState<OutcomeFilter>("all");
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const focusRafRef = useRef<number | null>(null);
+
+  /**
+   * Moves focus back to the search input on the next animation frame so a
+   * Clear / Reset Filters button can unmount without dropping focus onto
+   * `document.body`. Any frame still queued from a previous call is cancelled
+   * first, and the frame is cancelled again on unmount.
+   */
+  const focusSearchInput = () => {
+    if (focusRafRef.current !== null) {
+      cancelAnimationFrame(focusRafRef.current);
+    }
+    focusRafRef.current = requestAnimationFrame(() => {
+      focusRafRef.current = null;
+      searchInputRef.current?.focus();
+    });
+  };
+
+  useEffect(() => {
+    return () => {
+      if (focusRafRef.current !== null) {
+        cancelAnimationFrame(focusRafRef.current);
+        focusRafRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (initialRuns !== undefined) {
@@ -440,6 +467,7 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
     React.startTransition(() => {
       setAppliedSearchQuery("");
     });
+    focusSearchInput();
   };
 
   const handleResetFilters = () => {
@@ -448,6 +476,7 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
       setAppliedSearchQuery("");
       setOutcomeFilter("all");
     });
+    focusSearchInput();
   };
 
   // Display failed, partial and cancelled runs with the same weight as successful ones (Requirement 33.5)
@@ -463,7 +492,9 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
         <div className="crypt-well rounded-xl flex items-center gap-2 px-3.5 py-2 flex-1 max-w-md transition-colors duration-150 motion-reduce:transition-none focus-within:border-[var(--kiro-purple)]">
           <span className="text-xs text-dust select-none">vault://</span>
           <input
+            ref={searchInputRef}
             type="search"
+            data-testid="history-search"
             value={searchQuery}
             onChange={handleSearchChange}
             placeholder="Filter by owner/repo, runId, or SHA..."

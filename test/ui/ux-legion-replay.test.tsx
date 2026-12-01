@@ -1532,4 +1532,80 @@ describe("Mounted React 19 DOM behavior (createRoot + React.act)", () => {
     });
   });
 
+  it("LegionRunControls holds Stop focus armed across an async onStop and restores it when the promise resolves", async () => {
+    await withMountedEnv(async ({ doc, makeEvent, container, createRoot, flushRafs }) => {
+      const root = createRoot(container as unknown as HTMLElement);
+      let resolveStop: (() => void) | null = null;
+      const onStop = () =>
+        new Promise<void>((resolve) => {
+          resolveStop = resolve;
+        });
+      try {
+        await React.act(async () => {
+          root.render(
+            <LegionRunControls
+              runId="run-stop-async"
+              isPaused={false}
+              phase="legion"
+              onStop={onStop}
+            />
+          );
+        });
+
+        const stopBtn = container.findButtonByText("Stop run");
+        assert.ok(stopBtn, "Stop run button renders initially");
+        stopBtn.focus();
+        assert.equal(doc.activeElement, stopBtn, "Stop run button can hold focus");
+
+        await React.act(async () => {
+          stopBtn.dispatchEvent(makeEvent("click", stopBtn));
+        });
+        const confirmBtn = container.findButtonByText("Confirm stop");
+        assert.ok(confirmBtn, "Confirm stop button appears inside the confirmation strip");
+
+        await React.act(async () => {
+          confirmBtn.dispatchEvent(makeEvent("click", confirmBtn));
+        });
+        await flushRafs();
+
+        // While the async onStop is still pending the Stop button renders the
+        // busy "Stopping..." label and is disabled, so focus must stay armed
+        // rather than being forced onto a disabled button (or document.body).
+        const stoppingBtn = container.findButtonByText("Stopping...");
+        assert.ok(stoppingBtn, "Stop button shows the pending Stopping... label");
+        assert.equal(
+          stoppingBtn.disabled,
+          true,
+          "Stop button is disabled while the async onStop is in flight"
+        );
+        assert.notEqual(
+          doc.activeElement,
+          stoppingBtn,
+          "a disabled Stop button must not receive focus mid-flight"
+        );
+
+        // Resolve the async onStop: focus must now return cleanly to the Stop button.
+        await React.act(async () => {
+          resolveStop?.();
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+        await flushRafs();
+
+        const stopBtnAfter = container.findButtonByText("Stop run");
+        assert.ok(stopBtnAfter, "Stop run button re-renders once the action resolves");
+        assert.equal(stopBtnAfter.disabled, false, "Stop button is re-enabled after resolving");
+        assert.equal(
+          doc.activeElement,
+          stopBtnAfter,
+          "Focus returns cleanly to the Stop run button once the async onStop promise resolves"
+        );
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+
 });

@@ -451,6 +451,7 @@ async function withMountedDom<T>(
     setInputValue: (input: ReturnType<typeof createMinimalDomEnv>["doc"]["body"], val: string) => void;
     clickEl: (el: ReturnType<typeof createMinimalDomEnv>["doc"]["body"]) => Promise<void>;
     submitForm: (form: ReturnType<typeof createMinimalDomEnv>["doc"]["body"]) => Promise<void>;
+    flushRafs: () => Promise<void>;
   }) => Promise<T>
 ): Promise<T> {
   const env = createMinimalDomEnv();
@@ -460,12 +461,38 @@ async function withMountedDom<T>(
   const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
   const prevActEnv = Object.getOwnPropertyDescriptor(globalThis, "IS_REACT_ACT_ENVIRONMENT");
   const prevHTMLElement = Object.getOwnPropertyDescriptor(globalThis, "HTMLElement");
+  const prevRaf = Object.getOwnPropertyDescriptor(globalThis, "requestAnimationFrame");
+  const prevCancelRaf = Object.getOwnPropertyDescriptor(globalThis, "cancelAnimationFrame");
+
+  let nextRafId = 1;
+  const rafQueue = new Map<number, () => void>();
+  const flushRafs = async () => {
+    await React.act(async () => {
+      const pending = [...rafQueue.entries()];
+      rafQueue.clear();
+      for (const [, cb] of pending) cb();
+    });
+  };
 
   const copiedTexts: string[] = [];
   Object.defineProperty(globalThis, "window", { configurable: true, value: env.win });
   Object.defineProperty(globalThis, "self", { configurable: true, value: env.win });
   Object.defineProperty(globalThis, "document", { configurable: true, value: env.doc });
   Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: env.FakeElement });
+  Object.defineProperty(globalThis, "requestAnimationFrame", {
+    configurable: true,
+    value: (cb: () => void) => {
+      const id = nextRafId++;
+      rafQueue.set(id, cb);
+      return id;
+    },
+  });
+  Object.defineProperty(globalThis, "cancelAnimationFrame", {
+    configurable: true,
+    value: (id: number) => {
+      rafQueue.delete(id);
+    },
+  });
   Object.defineProperty(globalThis, "navigator", {
     configurable: true,
     value: {
@@ -516,7 +543,7 @@ async function withMountedDom<T>(
   };
 
   try {
-    return await fn({ ...env, copiedTexts, setInputValue, clickEl, submitForm });
+    return await fn({ ...env, copiedTexts, setInputValue, clickEl, submitForm, flushRafs });
   } finally {
     const restore = (key: string, desc: PropertyDescriptor | undefined) => {
       if (desc) Object.defineProperty(globalThis, key, desc);
@@ -528,6 +555,8 @@ async function withMountedDom<T>(
     restore("navigator", prevNavigator);
     restore("IS_REACT_ACT_ENVIRONMENT", prevActEnv);
     restore("HTMLElement", prevHTMLElement);
+    restore("requestAnimationFrame", prevRaf);
+    restore("cancelAnimationFrame", prevCancelRaf);
   }
 }
 
@@ -943,6 +972,85 @@ describe("HistoryList clear/reset controls and transitions", () => {
         await clickEl(resetBtn);
         assert.ok(container.findByTestId("history-run-run-hist-1"), "Reset filters restores runs");
         assert.equal(container.findByTestId("history-clear-search"), null);
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+
+  it("restores focus to the history search input after Clear search and Reset filters unmount", async () => {
+    await withMountedDom(async ({ doc, setInputValue, clickEl, flushRafs }) => {
+      const container = doc.createElement("div");
+      doc.body.appendChild(container);
+      const root = createRoot(container as unknown as HTMLElement);
+
+      try {
+        await React.act(async () => {
+          root.render(
+            <HistoryList
+              initialRuns={[
+                {
+                  runId: "run-hist-1",
+                  repository: "floatdrop/gulp-plumber",
+                  sha: "32afd5e",
+                  outcome: "resurrected",
+                  isPublished: true,
+                },
+              ]}
+            />
+          );
+        });
+
+        const searchInput = container.findByTestId("history-search");
+        assert.ok(searchInput, "search input renders with data-testid=\"history-search\"");
+
+        // Clear search: the Clear button unmounts, so focus must move back to the input.
+        await React.act(async () => {
+          setInputValue(searchInput, "nonexistent-repo");
+          await Promise.resolve();
+        });
+        const clearBtn = container.findByTestId("history-clear-search");
+        assert.ok(clearBtn, "Clear Search appears when the query is non-empty");
+        clearBtn.focus();
+        assert.equal(doc.activeElement, clearBtn, "Clear Search button can hold focus");
+
+        await clickEl(clearBtn);
+        await flushRafs();
+        assert.equal(
+          container.findByTestId("history-clear-search"),
+          null,
+          "Clear Search unmounts once the query clears"
+        );
+        assert.equal(
+          doc.activeElement,
+          searchInput,
+          "Clicking Clear Search restores document.activeElement to history-search"
+        );
+
+        // Reset filters from the filtered-empty state: the Reset button unmounts,
+        // so focus must again move back to the search input.
+        await React.act(async () => {
+          setInputValue(searchInput, "nonexistent-repo");
+          await Promise.resolve();
+        });
+        const resetBtn = container.findByTestId("history-reset-filters");
+        assert.ok(resetBtn, "Reset filters appears in the filtered-empty state");
+        resetBtn.focus();
+        assert.equal(doc.activeElement, resetBtn, "Reset filters button can hold focus");
+
+        await clickEl(resetBtn);
+        await flushRafs();
+        assert.ok(
+          container.findByTestId("history-run-run-hist-1"),
+          "Reset filters restores the run rows"
+        );
+        assert.equal(
+          doc.activeElement,
+          searchInput,
+          "Clicking Reset filters restores document.activeElement to history-search"
+        );
       } finally {
         await React.act(async () => {
           root.unmount();
