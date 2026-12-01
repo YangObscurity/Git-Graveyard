@@ -296,13 +296,19 @@ export function ReplayStage({
     [index, cursor]
   );
 
-  // Clear a pinned focus if the cursor moves to a point where that resident
-  // does not exist yet so backward scrubbing never dims every visible node.
+  // Clear a pinned focus if the cursor moves to a point (or events are replaced
+  // with a model) where that resident does not exist, so backward scrubbing or
+  // stream replacement never dims every visible node.
   const pinCursorRef = useRef<number>(cursor);
+  const pinIndexRef = useRef(index);
   useEffect(() => {
-    const prev = pinCursorRef.current;
+    const prevCursor = pinCursorRef.current;
+    const prevIndex = pinIndexRef.current;
     pinCursorRef.current = cursor;
-    if (prev === cursor || pinnedSkeletonId === null) return;
+    pinIndexRef.current = index;
+    if ((prevCursor === cursor && prevIndex === index) || pinnedSkeletonId === null) {
+      return;
+    }
     if (pinnedSkeletonId === "necromancer" || pinnedSkeletonId === "owner") return;
     const stillInRoster = [
       ...cryptMap.roster.groups.active,
@@ -315,7 +321,7 @@ export function ReplayStage({
     if (!stillInRoster && !stillInChannels) {
       setPinnedSkeletonId(null);
     }
-  }, [cursor, pinnedSkeletonId, cryptMap.roster.groups, channelGraph.nodes]);
+  }, [cursor, index, pinnedSkeletonId, cryptMap.roster.groups, channelGraph.nodes]);
 
   // Reset cursor bounds if events array shrinks/replaces
   useEffect(() => {

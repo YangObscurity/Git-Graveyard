@@ -212,6 +212,7 @@ export function KillSwitchModal({
   const [typed, setTyped] = useState<string>("");
   const [closing, setClosing] = useState<boolean>(false);
   const [confirming, setConfirming] = useState<boolean>(false);
+  const [confirmingLevel, setConfirmingLevel] = useState<KillSwitchModalLevel | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
@@ -249,6 +250,7 @@ export function KillSwitchModal({
       closingRef.current = false;
       setClosing(false);
       setConfirming(false);
+      setConfirmingLevel(null);
       setSelected("pause_new_runs");
       setTyped("");
     } else if (!open && wasOpenRef.current) {
@@ -260,6 +262,7 @@ export function KillSwitchModal({
       closingRef.current = false;
       setClosing(false);
       setConfirming(false);
+      setConfirmingLevel(null);
     }
     wasOpenRef.current = open;
   }, [open]);
@@ -339,11 +342,14 @@ export function KillSwitchModal({
     ? killSwitchConfirmationPhrase(selected, activeRunCount, queuedRunCount)
     : "";
   const armed = countsLoaded && typed.trim() === phrase;
+  const canExecute = armed && !confirming && !closing;
   const phraseProgress = countsLoaded
     ? computeKillSwitchPhraseProgress(typed, phrase)
     : null;
   const liveAnnouncement = confirming
-    ? `Executing ${KILL_SWITCH_LEVEL_COPY[selected].title}...`
+    ? `Executing ${KILL_SWITCH_LEVEL_COPY[confirmingLevel ?? selected].title}...`
+    : closing
+    ? ""
     : phraseProgress
     ? killSwitchPhraseLiveAnnouncement(
         phraseProgress.status,
@@ -352,8 +358,10 @@ export function KillSwitchModal({
     : "";
 
   const handleConfirm = async () => {
-    if (!armed || confirming || closingRef.current) return;
+    if (!canExecute || closingRef.current) return;
     if (!onConfirm) return;
+    const submittedLevel = selected;
+    setConfirmingLevel(submittedLevel);
     setConfirming(true);
     const generation = openGenerationRef.current;
     // `onConfirm` may resolve to void (legacy callers), a boolean, or throw.
@@ -361,20 +369,18 @@ export function KillSwitchModal({
     // is a clean execution that should play the exit animation and close.
     let succeeded = false;
     try {
-      const result = await Promise.resolve(onConfirm(selected, phrase));
+      const result = await Promise.resolve(onConfirm(submittedLevel, phrase));
       succeeded = result !== false;
     } catch {
       succeeded = false;
     }
-    if (generation !== openGenerationRef.current) {
-      // The dialog was closed or reopened while the request was in flight, so
-      // this completion is stale: do not reset `confirming` (the open-reset
-      // already did), mutate the newer dialog, or close anything.
+    if (!mountedRef.current || generation !== openGenerationRef.current) {
+      // The modal was unmounted, closed, or reopened while the request was in
+      // flight, so discard this stale completion completely.
       return;
     }
-    if (mountedRef.current) {
-      setConfirming(false);
-    }
+    setConfirming(false);
+    setConfirmingLevel(null);
     if (succeeded) {
       // Disarm the confirmation before closing so a parent that retains `open`
       // cannot let a repeat submit re-fire without re-reading the phrase.
@@ -451,13 +457,14 @@ export function KillSwitchModal({
                     type="button"
                     data-testid={`kill-switch-select-${level}`}
                     aria-pressed={isSelected}
+                    aria-label={`Select ${copy.title}`}
                     onClick={() => {
                       setSelected(level);
                       setTyped("");
                     }}
                     className="crypt-btn-ghost crypt-btn-sm rounded-xl"
                   >
-                    {isSelected ? "Selected" : "Select"}
+                    Select
                   </button>
                 </div>
                 <p className="text-xs text-ash">{copy.detail}</p>
@@ -543,7 +550,7 @@ export function KillSwitchModal({
             <button
               type="submit"
               data-testid="kill-switch-confirm"
-              disabled={!armed || confirming}
+              disabled={!canExecute}
               aria-busy={confirming}
               className="crypt-btn-danger crypt-btn-sm rounded-xl disabled:opacity-50 disabled:cursor-not-allowed"
             >

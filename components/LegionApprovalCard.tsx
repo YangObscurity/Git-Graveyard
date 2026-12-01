@@ -57,11 +57,13 @@ export function LegionApprovalCard({
   // (never a ref mutated during render) so an aborted concurrent render cannot
   // commit a window that pollutes the bar for the approval actually shown.
   const approvalId = approval.approvalId;
-  // Finite-guard the deadline before the render-time windowState comparison:
-  // `NaN !== NaN` is always true, so an unguarded NaN deadline would call
-  // setWindowState on every render and loop forever.
+  // Finite and Date-range guard (valid JS Date is within +/-8.64e15 ms):
+  // `NaN !== NaN` is always true, and huge finite numbers throw RangeError
+  // in `new Date(expiresAt).toISOString()` when formatting `expiryTimeText`.
   const expiresAt =
-    typeof approval.expiresAt === "number" && Number.isFinite(approval.expiresAt)
+    typeof approval.expiresAt === "number" &&
+    Number.isFinite(approval.expiresAt) &&
+    Math.abs(approval.expiresAt) <= 8.64e15
       ? approval.expiresAt
       : null;
   const [windowState, setWindowState] = useState<{

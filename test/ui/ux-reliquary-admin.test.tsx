@@ -50,7 +50,7 @@ import {
   AriaAnnouncer,
   AriaAnnouncerProvider,
   announcePolite,
-  useAriaAnnouncer,
+  subscribeAnnouncements,
 } from "@/components/a11y/AriaAnnouncer";
 import type { EvidenceBundle } from "@/lib/evidence/evidence-service";
 
@@ -1330,11 +1330,12 @@ describe("AdminDashboard and KillSwitchModal UX interactions", () => {
         const form = container.findByTag("form");
         assert.ok(input && toggle && form);
         assert.equal(input.getAttribute("type"), "password");
-        assert.equal(toggle.getAttribute("aria-pressed"), "false");
+        assert.equal(toggle.getAttribute("aria-pressed"), null);
+        assert.equal(toggle.getAttribute("aria-label"), "Show admin token");
 
         await clickEl(toggle);
         assert.equal(input.getAttribute("type"), "text");
-        assert.equal(toggle.getAttribute("aria-pressed"), "true");
+        assert.equal(toggle.getAttribute("aria-pressed"), null);
         assert.equal(toggle.getAttribute("aria-label"), "Hide admin token");
 
         // Submitting empty token sets aria-invalid + aria-describedby="admin-signin-error"
@@ -1861,27 +1862,20 @@ describe("AdminDashboard and KillSwitchModal UX interactions", () => {
         doc.body.appendChild(container);
         const root = createRoot(container as unknown as HTMLElement);
         const politeAnnouncements: string[] = [];
-
-        // Records every distinct polite message the provider publishes, so a stale
-        // failure that announces twice (or with the wrong text) is caught.
-        function AnnouncementProbe() {
-          const { politeMessage } = useAriaAnnouncer();
-          const lastRef = React.useRef("");
-          React.useEffect(() => {
-            if (politeMessage && politeMessage !== lastRef.current) {
-              lastRef.current = politeMessage;
-              politeAnnouncements.push(politeMessage);
-            }
-          }, [politeMessage]);
-          return null;
-        }
+        // Record every raw polite dispatch without deduplication so duplicate
+        // announcements with identical text are always caught.
+        let trackingAnnouncements = false;
+        const unsubscribe = subscribeAnnouncements((payload) => {
+          if (trackingAnnouncements && payload.politeness === "polite") {
+            politeAnnouncements.push(payload.message);
+          }
+        });
 
         try {
           await React.act(async () => {
             root.render(
               <AriaAnnouncerProvider>
                 <AriaAnnouncer />
-                <AnnouncementProbe />
                 <AdminDashboard
                   authenticated
                   actor={{ id: "owner", role: "owner" }}
@@ -1920,8 +1914,8 @@ describe("AdminDashboard and KillSwitchModal UX interactions", () => {
             "true"
           );
 
-          // Count only what the settle announces, not any form-opening chatter.
-          politeAnnouncements.length = 0;
+          // Count only what the settle dispatches, without any deduplication.
+          trackingAnnouncements = true;
 
           // Run A's redact fails while run B's form is the open one.
           const settleRedact = resolveRedact;
@@ -1954,9 +1948,10 @@ describe("AdminDashboard and KillSwitchModal UX interactions", () => {
           assert.deepEqual(
             politeAnnouncements,
             [scoped],
-            "the stale failure is announced exactly once with the run-scoped text"
+            "the stale failure is dispatched once with the run-scoped text"
           );
         } finally {
+          unsubscribe();
           await React.act(async () => {
             root.unmount();
           });
@@ -2043,6 +2038,14 @@ describe("AdminDashboard and KillSwitchModal UX interactions", () => {
           await Promise.resolve();
           await Promise.resolve();
           await React.act(async () => {});
+          const reviewCheckboxA = container.findByTestId(
+            "admin-review-confirm-run-adm-a"
+          ) as unknown as { checked?: boolean } | null;
+          assert.equal(
+            reviewCheckboxA?.checked,
+            true,
+            "run A's earlier redact success still marks run A as reviewed"
+          );
           assert.equal(
             panelA?.getAttribute("data-open"),
             "true",

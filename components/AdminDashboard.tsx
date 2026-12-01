@@ -156,6 +156,10 @@ export function AdminDashboard({
   // run) can tell it is stale and avoid closing the newer form.
   const redactSessionCounterRef = useRef(0);
   const redactSessionRef = useRef<{ sessionId: number; runId: string } | null>(null);
+  // Tracks the active kill-switch modal opening so a stale 409/error from a
+  // closed session cannot overwrite a reopened dialog's error or refresh previews.
+  const killSwitchSessionCounterRef = useRef(0);
+  const killSwitchSessionRef = useRef<number | null>(null);
 
   // Only the client fetches the session; an explicit prop (tests, SSR) wins.
   useEffect(() => {
@@ -319,10 +323,16 @@ export function AdminDashboard({
     level: KillSwitchModalLevel,
     phrase: string
   ): Promise<boolean> {
+    const sessionId = killSwitchSessionRef.current;
     setKillSwitchError(null);
     setKillSwitchResult(null);
     const result = await executeKillSwitch(level, phrase);
+    const stillSameSession =
+      sessionId !== null && killSwitchSessionRef.current === sessionId;
     if (!result.ok) {
+      if (!stillSameSession) {
+        return false;
+      }
       // A 409 means the affected runs changed after the Admin read the count, so the typed
       // phrase is now stale. Surface the new count and reload the previews; the modal keeps
       // Execute disabled until the operator types the new phrase.
@@ -370,6 +380,8 @@ export function AdminDashboard({
     // Drop the previously loaded previews so the modal cannot arm Execute against a stale
     // count; it stays disabled until the refresh below succeeds and the phrase is rebuilt from
     // the fresh count. Reset ringing state so a subsequent confirmation replays M10 cleanly.
+    killSwitchSessionCounterRef.current += 1;
+    killSwitchSessionRef.current = killSwitchSessionCounterRef.current;
     setKillSwitchError(null);
     setKillAlarmRinging(false);
     setFetchedKillPreviews(null);
@@ -518,7 +530,6 @@ export function AdminDashboard({
               <button
                 type="button"
                 data-testid="admin-token-toggle"
-                aria-pressed={showToken}
                 aria-controls="admin-token"
                 aria-label={showToken ? "Hide admin token" : "Show admin token"}
                 onClick={() => setShowToken((prev) => !prev)}
@@ -913,7 +924,10 @@ export function AdminDashboard({
         open={killSwitchOpen}
         activeRunCount={active ?? undefined}
         queuedRunCount={queued ?? undefined}
-        onClose={() => setKillSwitchOpen(false)}
+        onClose={() => {
+          killSwitchSessionRef.current = null;
+          setKillSwitchOpen(false);
+        }}
         onConfirm={handleKillSwitchConfirm}
         error={killSwitchError}
       />
