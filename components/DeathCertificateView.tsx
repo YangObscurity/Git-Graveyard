@@ -302,11 +302,7 @@ export function DeathCertificateView({
         {/* Seal Stamp & SHA-256 Fingerprint */}
         <div className="flex items-center gap-3.5 shrink-0">
           <span className="crypt-stamp is-pressing" aria-hidden="true">
-            <SealBadge
-              variant={isHealthy ? "check" : "shield"}
-              size={44}
-              stamp={!isHealthy}
-            />
+            <SealBadge variant={isHealthy ? "check" : "shield"} size={44} />
           </span>
           <div className="crypt-well px-3 py-2 text-left sm:text-right">
             <span className="text-xs text-[var(--fg-ash)] block">

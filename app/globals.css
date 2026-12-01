@@ -1085,19 +1085,6 @@ h1.font-serif-ritual {
       0 0 32px -6px rgba(144, 70, 255, 0.45),
       inset 0 1px 0 rgba(241, 236, 226, 0.12);
   }
-  /* ---------- Tactile press feedback ---------- */
-  .crypt-btn-primary:active:not(:disabled),
-  .crypt-btn-ghost:active:not(:disabled),
-  .crypt-btn-danger:active:not(:disabled) {
-    transform: translateY(1px) scale(0.985);
-  }
-
-  /* Interactive card lift (transition gated below). Only genuinely interactive
-     cards lift on hover — non-interactive plot cards never imply an affordance. */
-  .crypt-card-interactive:hover {
-    transform: translateY(-1px);
-  }
-
   /* ---------- Smooth grid collapse (auto height via 0fr / 1fr) ----------
      The closed state also sets visibility: hidden so collapsed content leaves the
      accessibility tree and the tab order once the collapse animation finishes. */
@@ -1163,6 +1150,21 @@ h1.font-serif-ritual {
       transition: transform var(--dur-quick) var(--ease-out),
         border-color var(--dur-quick) var(--ease-standard),
         background-color var(--dur-quick) var(--ease-standard);
+    }
+
+    /* Tactile press feedback + interactive card lift live strictly inside the
+       opt-in gate, so the OS preference or the app toggle disables every
+       lift/press transform (not just its transition). */
+    html:not([data-ui-reduced-motion="true"]) .crypt-btn-primary:active:not(:disabled),
+    html:not([data-ui-reduced-motion="true"]) .crypt-btn-ghost:active:not(:disabled),
+    html:not([data-ui-reduced-motion="true"]) .crypt-btn-danger:active:not(:disabled) {
+      transform: translateY(1px) scale(0.985);
+    }
+
+    /* Only genuinely interactive cards lift on hover — non-interactive plot
+       cards never imply an affordance. */
+    html:not([data-ui-reduced-motion="true"]) .crypt-card-interactive:hover {
+      transform: translateY(-1px);
     }
 
     html:not([data-ui-reduced-motion="true"]) .crypt-collapse {

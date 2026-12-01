@@ -154,17 +154,18 @@ test.describe("UX Transitions, Interactive Controls & Reduced Motion", () => {
       };
     });
 
-    if (viewTransitions.supported) {
-      expect(viewTransitions.calls.length).toBeGreaterThan(0);
-      const directionalTypes = viewTransitions.calls.flatMap(
-        (call) => call.types ?? []
-      );
-      expect(
-        directionalTypes.some(
-          (type) => type === "ritual-forward" || type === "ritual-back"
-        )
-      ).toBe(true);
-    }
+    // Chromium (the only engine we run) supports the View Transitions API, so an
+    // unsupported browser must fail loudly instead of passing vacuously.
+    expect(viewTransitions.supported).toBe(true);
+    expect(viewTransitions.calls.length).toBeGreaterThan(0);
+    const directionalTypes = viewTransitions.calls.flatMap(
+      (call) => call.types ?? []
+    );
+    expect(
+      directionalTypes.some(
+        (type) => type === "ritual-forward" || type === "ritual-back"
+      )
+    ).toBe(true);
 
     expect(pageErrors).toEqual([]);
     expect(consoleErrors).toEqual([]);

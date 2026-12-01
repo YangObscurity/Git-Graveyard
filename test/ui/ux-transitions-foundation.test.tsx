@@ -56,6 +56,20 @@ describe("RitualStageTransition stage wrapper", () => {
         /<\/RitualStageTransition>/.test(src),
         `${rel} must close </RitualStageTransition>`
       );
+      // Order matters: the wrapper opens before <main and closes after </main>,
+      // so the whole page is inside the View Transition boundary.
+      const openIdx = src.indexOf("<RitualStageTransition>");
+      const mainOpenIdx = src.indexOf("<main");
+      const mainCloseIdx = src.indexOf("</main>");
+      const closeIdx = src.indexOf("</RitualStageTransition>");
+      assert.ok(
+        openIdx >= 0 && mainOpenIdx > openIdx,
+        `${rel} must open <RitualStageTransition> before <main`
+      );
+      assert.ok(
+        mainCloseIdx > mainOpenIdx && closeIdx > mainCloseIdx,
+        `${rel} must close </main> before </RitualStageTransition>`
+      );
     }
   });
 
@@ -122,6 +136,22 @@ describe("CryptNav anchored sticky header + directional links", () => {
     assert.ok(src.includes("data-nav-stage"));
     assert.ok(src.includes("data-nav-link"));
   });
+
+  it("renders real stage + utility link markup for the active stage", () => {
+    const html = render(<CryptNav currentPath="/runs/run-1/pact" runId="run-1" />);
+    // The Gate stage is always reachable, so it renders as a real <a href>.
+    assert.ok(
+      /<a[^>]*data-nav-stage="gate"/.test(html),
+      "the Gate stage renders as a real anchor"
+    );
+    assert.ok(html.includes('data-nav-stage="pact"'), "the active Pact marker renders");
+    assert.ok(html.includes('aria-current="step"'), "the active stage is a step");
+    assert.ok(html.includes('data-nav-link="history"'), "History utility link renders");
+    assert.ok(
+      html.includes('data-nav-link="built-with-kiro"'),
+      "Built with Kiro utility link renders"
+    );
+  });
 });
 
 describe("RitualRibbon directional links preserve contract", () => {
@@ -147,6 +177,10 @@ describe("RitualRibbon directional links preserve contract", () => {
     }
     assert.ok(html.includes('aria-current="step"'), "current station is a step");
     assert.ok(html.includes('aria-disabled="true"'), "locked stations stay disabled");
+    assert.ok(
+      html.includes('href="/runs/run-1/pact"'),
+      "reachable stations render as real links with their href"
+    );
 
     const src = read("components/ui/RitualRibbon.tsx");
     assert.ok(src.includes("transitionTypes"), "reachable links carry transitionTypes");
@@ -219,9 +253,11 @@ describe("GlossedTerm SSR popover contract", () => {
     assert.ok(html.includes('role="tooltip"'), "the open state renders the tooltip");
     assert.ok(html.includes("<span"), "the tooltip is a <span>");
     assert.ok(!html.includes("<div"), "the popover must never render a <div>");
-    // The tooltip span is the only <span> in the open first-appearance render.
+    // The tooltip <span> is a *sibling* of the trigger abbr inside the shared
+    // hover wrapper <span>, so an open first-appearance render has two <span>s:
+    // the wrapper and the tooltip.
     const spanCount = (html.match(/<span/g) ?? []).length;
-    assert.equal(spanCount, 1, "exactly one tooltip <span> when open");
+    assert.equal(spanCount, 2, "the hover wrapper + the tooltip <span> when open");
 
     // Rendered ARIA wiring (asserted on markup, not a source grep): the term is an
     // expanded disclosure whose aria-describedby points at the tooltip's own id.
@@ -251,11 +287,20 @@ describe("GlossedTerm SSR popover contract", () => {
     assert.notEqual(ids[0], ids[1], "tooltip ids must be unique per instance");
   });
 
-  it("defaults to closed so SSR renders no tooltip span", () => {
+  it("defaults to closed so SSR renders the hover wrapper but never a tooltip", () => {
     const html = render(<GlossedTerm term="Grimoire" />);
     assert.ok(!html.includes('role="tooltip"'), "no tooltip during SSR by default");
     const spanCount = (html.match(/<span/g) ?? []).length;
-    assert.equal(spanCount, 0, "no extra <span> for a single closed term");
+    assert.equal(
+      spanCount,
+      1,
+      "a closed term renders just the shared hover wrapper <span>"
+    );
+    assert.equal(
+      (html.match(/<abbr/g) ?? []).length,
+      1,
+      "a closed term still renders the single <abbr> trigger"
+    );
   });
 });
 
@@ -752,6 +797,97 @@ describe("GlossedTerm mounted interaction (React 19 createRoot)", () => {
         term.getAttribute("aria-expanded"),
         "true",
         "the first click after a focus-opened popover must keep it open"
+      );
+    } finally {
+      if (mounted && root) {
+        await React.act(async () => {
+          root!.unmount();
+        });
+      }
+      if (prevWindow) Object.defineProperty(globalThis, "window", prevWindow);
+      else Reflect.deleteProperty(globalThis, "window");
+      if (prevDocument) Object.defineProperty(globalThis, "document", prevDocument);
+      else Reflect.deleteProperty(globalThis, "document");
+      if (prevNavigator) Object.defineProperty(globalThis, "navigator", prevNavigator);
+      else Reflect.deleteProperty(globalThis, "navigator");
+      if (prevActEnv) {
+        Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", prevActEnv);
+      } else {
+        Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+      }
+    }
+  });
+
+  it("separates hover from focus: a trigger mouseleave keeps a focused popover open and blur closes it only once hover is gone", async () => {
+    const { doc, win, makeEvent } = createGlossDomEnv();
+    const prevWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+    const prevDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+    const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    const prevActEnv = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "IS_REACT_ACT_ENVIRONMENT"
+    );
+
+    Object.defineProperty(globalThis, "window", { configurable: true, value: win });
+    Object.defineProperty(globalThis, "document", { configurable: true, value: doc });
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: { userAgent: "node" },
+    });
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", {
+      configurable: true,
+      value: true,
+    });
+
+    let root: ReturnType<typeof import("react-dom/client").createRoot> | null = null;
+    let mounted = false;
+
+    try {
+      const { createRoot } = await import("react-dom/client");
+      const container = doc.createElement("div");
+      doc.body.appendChild(container);
+      root = createRoot(container as unknown as HTMLElement);
+
+      // Reduced motion keeps every dismissal synchronous so the assertions stay
+      // deterministic (no exit-animation timer fires outside act()).
+      doc.documentElement.setAttribute("data-ui-reduced-motion", "true");
+
+      await React.act(async () => {
+        root!.render(<GlossedTerm term="Necromancer" />);
+      });
+      mounted = true;
+
+      const term = container.findByAttribute("data-glossed-term", "Necromancer");
+      assert.ok(term, "the glossed term must render");
+      assert.equal(term.getAttribute("aria-expanded"), "false");
+
+      // Focus opens the popover.
+      await React.act(async () => {
+        term.dispatchEvent(makeEvent("focusin", term));
+      });
+      assert.equal(term.getAttribute("aria-expanded"), "true", "focus opens the popover");
+
+      // Hover, then leave the trigger: focus is still held, so it must stay open.
+      await React.act(async () => {
+        term.dispatchEvent(makeEvent("mouseover", term));
+      });
+      await React.act(async () => {
+        term.dispatchEvent(makeEvent("mouseout", term));
+      });
+      assert.equal(
+        term.getAttribute("aria-expanded"),
+        "true",
+        "a trigger mouseleave must not close a focused popover"
+      );
+
+      // Blurring while no longer hovered closes it.
+      await React.act(async () => {
+        term.dispatchEvent(makeEvent("focusout", term));
+      });
+      assert.equal(
+        term.getAttribute("aria-expanded"),
+        "false",
+        "blur closes the popover once hover is also gone"
       );
     } finally {
       if (mounted && root) {

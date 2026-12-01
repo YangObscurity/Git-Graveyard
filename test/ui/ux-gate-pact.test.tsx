@@ -102,6 +102,36 @@ describe("ReceiptViewer modal: scrim, panel and dialog semantics", () => {
     assert.ok(html.includes('data-copy-status="idle"'));
   });
 
+  it("labels the copy control \"Copy location\" and names the file:line when there is no snippet", () => {
+    const html = render(
+      <ReceiptViewer
+        chip={{
+          ruleId: "M2",
+          file: "app.py",
+          line: 42,
+          target: "app.py:42",
+        }}
+        onClose={() => {}}
+      />
+    );
+    assert.ok(
+      html.includes('data-testid="receipt-viewer-copy"'),
+      "the copy control still renders without a snippet"
+    );
+    assert.ok(
+      html.includes("Copy location"),
+      "the visible label names the location that is copied"
+    );
+    assert.ok(
+      !html.includes("Copy snippet"),
+      "with no snippet the label must not claim to copy a snippet"
+    );
+    assert.ok(
+      html.includes('aria-label="Copy location — app.py:42"'),
+      "the aria-label must also say Copy location and name the copied value"
+    );
+  });
+
   it("renders nothing when there is no chip and no receipt", () => {
     assert.equal(render(<ReceiptViewer />), "");
   });
@@ -252,17 +282,23 @@ describe("GateView seal lifecycle", () => {
 });
 
 describe("GateView suggested repository state", () => {
-  it("renders each suggestion card with an aria-pressed attribute", () => {
+  it("renders each suggestion button individually with aria-pressed=\"false\"", () => {
     const html = render(<GateView />);
-    const cards =
-      html.match(
-        /data-testid="gate-suggestion-[^"]+"[^>]*aria-pressed="(true|false)"/g
-      ) ?? [];
-    assert.equal(cards.length, 4, "all four suggestion cards carry aria-pressed");
-    assert.ok(
-      !html.includes('aria-pressed="true" data-testid="gate-suggestion'),
-      "no suggestion is pre-selected"
-    );
+    // Inspect each suggestion button's own opening tag so the assertion is not
+    // sensitive to attribute order or to another button's neighbouring markup.
+    const buttons =
+      html.match(/<button[^>]*data-testid="gate-suggestion-[^"]*"[^>]*>/g) ?? [];
+    assert.equal(buttons.length, 4, "all four suggestion cards render as buttons");
+    for (const button of buttons) {
+      assert.ok(
+        button.includes('aria-pressed="false"'),
+        `each suggestion button must start unpressed: ${button}`
+      );
+      assert.ok(
+        !button.includes('aria-pressed="true"'),
+        `no suggestion button may start pressed: ${button}`
+      );
+    }
   });
 });
 // ---------------------------------------------------------------------------
@@ -590,15 +626,20 @@ describe("PactEditor ARIA tabs pattern", () => {
       html.includes('aria-labelledby="pact-spec-tab-tasks"'),
       "panel is labelled by the active (tasks) tab"
     );
-    // Every tab controls the panel and has a stable id.
+    // Every tab controls the panel and has a stable id, checked on the exact tab
+    // button element so each slug is verified individually.
     for (const slug of ["requirements", "design", "tasks"]) {
+      const tab = html.match(
+        new RegExp(`<button[^>]*data-testid="pact-spec-tab-${slug}"[^>]*>`)
+      );
+      assert.ok(tab, `tab ${slug} must render`);
       assert.ok(
-        html.includes(`id="pact-spec-tab-${slug}"`),
-        `tab ${slug} has an id`
+        tab[0].includes('aria-controls="pact-spec-panel"'),
+        `tab ${slug} must control the labelled panel`
       );
       assert.ok(
-        html.includes('aria-controls="pact-spec-panel"'),
-        `tab ${slug} is wired to the panel`
+        tab[0].includes(`id="pact-spec-tab-${slug}"`),
+        `tab ${slug} must carry its own id`
       );
     }
     // Roving tabindex: only the active tab is in the tab order.
@@ -1272,10 +1313,12 @@ describe("ReceiptViewer mounted DOM behaviour (React 19 createRoot)", () => {
       });
       mounted = true;
 
-      const overlay = container.findByTestId("receipt-viewer-overlay");
-      const panel = container.findByTestId("receipt-viewer");
-      const closeBtn = container.findByTestId("receipt-viewer-close");
-      const copyBtn = container.findByTestId("receipt-viewer-copy");
+      // ReceiptViewer renders its fixed overlay through a portal into <body>, so
+      // the mounted dialog is a sibling of `container`, not a descendant.
+      const overlay = doc.body.findByTestId("receipt-viewer-overlay");
+      const panel = doc.body.findByTestId("receipt-viewer");
+      const closeBtn = doc.body.findByTestId("receipt-viewer-close");
+      const copyBtn = doc.body.findByTestId("receipt-viewer-copy");
       assert.ok(overlay && panel && closeBtn && copyBtn, "mounted modal elements exist");
 
       // 1. Focus moves into the dialog's Close button on open.
@@ -2114,7 +2157,7 @@ describe("WCAG 2.5.3 aria-label consistency across Gate & Pact components", () =
       });
       mounted = true;
 
-      const receiptCopyBtn = container.findByTestId("receipt-viewer-copy");
+      const receiptCopyBtn = doc.body.findByTestId("receipt-viewer-copy");
       const fullChipHost = container.findByTestId("chip-full-host");
       const lineChipHost = container.findByTestId("chip-line-host");
       const fullCopyBtn = fullChipHost?.findByTestId("signal-chip-copy") ?? null;

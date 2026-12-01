@@ -102,10 +102,12 @@ export function prefersReducedMotion(
  *
  * The first appearance is an interactive disclosure: hover, focus, click/tap, or
  * Enter/Space opens an inline tooltip (a <span role="tooltip">, never a <div>,
- * because GlossedTerm is used inside headings); mouse-leave, blur, or Escape
- * dismisses it. The tooltip id is unique per instance (React.useId) so repeated
- * showOnce={false} terms never collide, and the popover flips placement to stay
- * inside the viewport.
+ * because GlossedTerm is used inside headings). The trigger and the tooltip live
+ * in one relatively-positioned hover wrapper; a mouse-leave clears only hover and
+ * a blur clears only focus, so the popover closes once both are gone (or on
+ * Escape / an outside tap). The tooltip id is unique per instance (React.useId)
+ * so repeated showOnce={false} terms never collide, and the popover flips
+ * placement and clamps its width to stay inside the viewport.
  */
 export function GlossedTerm({
   term,
@@ -144,9 +146,10 @@ export function GlossedTerm({
 
   // Interactive popover state. `open` is the logical state; `mounted` keeps the
   // tooltip in the DOM through its exit animation; `closing` drives that exit.
-  // Initial values are always `false` (unless defaultOpen), so SSR renders no
-  // extra <span> — the first-appearance <abbr> and the repeat <span> counts stay
-  // exactly one each during renderToStaticMarkup.
+  // Initial values are always `false` (unless defaultOpen), so SSR never renders
+  // the tooltip: a first appearance renders one hover-wrapper <span> + one
+  // <abbr>, and a repeat occurrence renders bare text, keeping the SSR
+  // <abbr>/<span> counts at exactly one each.
   const [open, setOpen] = React.useState(defaultOpen);
   const [mounted, setMounted] = React.useState(defaultOpen);
   const [closing, setClosing] = React.useState(false);
@@ -154,8 +157,24 @@ export function GlossedTerm({
     right: false,
     up: false,
   });
-  const anchorRef = React.useRef<HTMLElement | null>(null);
+  const anchorRef = React.useRef<HTMLSpanElement | null>(null);
   const tipRef = React.useRef<HTMLSpanElement | null>(null);
+
+  // Focus, hover and an explicit dismissal are tracked separately: a pointer that
+  // leaves the trigger but stays inside the shared hover wrapper (term → tooltip)
+  // must not close the popover, and neither must a blur while the pointer still
+  // hovers. `explicitlyClosed` records a deliberate Escape / outside dismissal so
+  // it survives until the next re-hover, re-focus or click clears it.
+  const [hasFocus, setHasFocus] = React.useState(false);
+  const [isHovered, setIsHovered] = React.useState(false);
+  const hasFocusRef = React.useRef(hasFocus);
+  hasFocusRef.current = hasFocus;
+  const isHoveredRef = React.useRef(isHovered);
+  isHoveredRef.current = isHovered;
+  const explicitlyClosedRef = React.useRef(false);
+  // Clamped tooltip width (px), recomputed on open + resize so a long definition
+  // never spills past a narrow (e.g. 320px) viewport.
+  const [maxWidth, setMaxWidth] = React.useState<number | null>(null);
 
   // Mirror of `open` that the pointer/keyboard handlers can read synchronously,
   // before React has re-rendered, so a hover/focus that opened the popover is
@@ -201,23 +220,39 @@ export function GlossedTerm({
   }, [open, mounted]);
 
   // Flip the popover to the left / above the term when it would overflow the
-  // viewport, so the tooltip always stays on screen. Measured in a layout
-  // effect (before paint) so the first visible frame is already correctly
-  // placed instead of jumping after the browser paints the default side.
-  useIsomorphicLayoutEffect(() => {
-    if (!open || !mounted) return;
+  // viewport and clamp its width so a long definition stays inside a narrow
+  // (e.g. 320px) viewport. Measured in a layout effect (before paint) so the
+  // first visible frame is already correctly placed, and re-measured on resize.
+  const measure = React.useCallback(() => {
+    if (typeof window === "undefined") return;
     const anchor = anchorRef.current;
     const tip = tipRef.current;
-    if (!anchor || !tip || typeof window === "undefined") return;
+    if (!anchor || !tip) return;
     const a = anchor.getBoundingClientRect();
     const t = tip.getBoundingClientRect();
     const margin = 8;
-    const right = a.left + t.width + margin > window.innerWidth;
+    const viewportWidth = window.innerWidth;
+    const clampedMax = Math.max(0, Math.min(320, viewportWidth - margin * 2));
+    const right = a.left + t.width + margin > viewportWidth;
     const up = a.bottom + t.height + margin > window.innerHeight;
+    setMaxWidth((prev) => (prev === clampedMax ? prev : clampedMax));
     setPlacement((prev) =>
       prev.right === right && prev.up === up ? prev : { right, up }
     );
-  }, [open, mounted]);
+  }, []);
+
+  useIsomorphicLayoutEffect(() => {
+    if (!open || !mounted) return;
+    measure();
+  }, [open, mounted, measure]);
+
+  // Keep the clamped coordinates valid while the viewport is resized open.
+  React.useEffect(() => {
+    if (!open || !mounted || typeof window === "undefined") return;
+    const onResize = () => measure();
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [open, mounted, measure]);
 
   // Dismiss on an outside tap/click anywhere in the document. Touch devices never
   // fire a reliable mouseleave/blur, so without this a tapped tooltip could stick
@@ -229,6 +264,8 @@ export function GlossedTerm({
       const anchor = anchorRef.current;
       if (anchor && event.target instanceof Node && !anchor.contains(event.target)) {
         openedDuringGestureRef.current = false;
+        explicitlyClosedRef.current = true;
+        setIsHovered(false);
         setOpen(false);
       }
     }
@@ -236,71 +273,114 @@ export function GlossedTerm({
     return () => document.removeEventListener("pointerdown", handlePointerDown, true);
   }, [open]);
 
-  if (!isFirstAppearance) {
-    return <span className={className}>{visible}</span>;
+  // Pointer leaving the trigger only clears hover; a blur only clears focus. The
+  // popover closes only when both are gone, so moving from the term into the
+  // tooltip (both inside the wrapper) or tabbing away while still hovering never
+  // closes it prematurely.
+  function handleMouseEnter() {
+    if (!openRef.current) openedDuringGestureRef.current = true;
+    explicitlyClosedRef.current = false;
+    setIsHovered(true);
+    setOpen(true);
   }
 
+  function handleMouseLeave(event: React.MouseEvent<HTMLElement>) {
+    const next = event.relatedTarget as Node | null;
+    if (next && anchorRef.current?.contains(next)) return;
+    setIsHovered(false);
+    // An explicit dismissal (Escape / outside tap) wins; otherwise close only
+    // once neither hover nor focus is holding the popover open.
+    if (explicitlyClosedRef.current || hasFocusRef.current) return;
+    openedDuringGestureRef.current = false;
+    setOpen(false);
+  }
+
+  function handleFocus() {
+    if (!openRef.current) openedDuringGestureRef.current = true;
+    explicitlyClosedRef.current = false;
+    setHasFocus(true);
+    setOpen(true);
+  }
+
+  function handleBlur() {
+    setHasFocus(false);
+    if (explicitlyClosedRef.current || isHoveredRef.current) return;
+    openedDuringGestureRef.current = false;
+    setOpen(false);
+  }
+
+  function handleClick() {
+    if (openedDuringGestureRef.current) {
+      // Consume the flag: this click only confirms the popover the same gesture
+      // already opened, so stay open. The next explicit click toggles.
+      openedDuringGestureRef.current = false;
+      explicitlyClosedRef.current = false;
+      setOpen(true);
+      return;
+    }
+    explicitlyClosedRef.current = false;
+    setOpen((v) => !v);
+  }
+
+  function handleKeyDown(event: React.KeyboardEvent<HTMLElement>) {
+    const activation = resolveGlossActivation(event.key);
+    if (activation === "toggle") {
+      event.preventDefault();
+      explicitlyClosedRef.current = false;
+      setOpen((v) => !v);
+    } else if (activation === "close") {
+      openedDuringGestureRef.current = false;
+      explicitlyClosedRef.current = true;
+      setOpen(false);
+    }
+  }
+
+  if (!isFirstAppearance) {
+    // A repeat occurrence renders as bare text (no wrapper <span>) so a repeated
+    // term never adds a second <span>: the first appearance already owns the
+    // single wrapper span that carries the gloss.
+    return <>{visible}</>;
+  }
+
+  // The tooltip is a sibling *after* the trigger inside a shared, relatively-
+  // positioned hover wrapper — never nested inside the abbr (where ARIA makes the
+  // abbr presentational and would hide the tooltip). The wrapper bridges the
+  // visual gap with pt-1/pb-1 so the pointer never crosses an un-hoverable strip
+  // on its way from the term into the tooltip.
+  const bridgeClass = mounted ? (placement.up ? "pt-1" : "pb-1") : "";
   const alignClass = placement.right ? "right-0" : "left-0";
-  const verticalClass = placement.up ? "bottom-full mb-1" : "top-full mt-1";
+  const verticalClass = placement.up ? "bottom-full" : "top-full";
 
   return (
-    <abbr
+    <span
       ref={anchorRef}
-      title={mounted ? undefined : definition}
-      aria-label={`${typeof visible === "string" ? visible : term}: ${definition}`}
-      role="button"
-      aria-expanded={open}
-      className={`relative underline decoration-dotted underline-offset-2 cursor-help rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] active:opacity-80 ${className ?? ""}`.trim()}
-      data-glossed-term={term}
-      tabIndex={0}
-      aria-describedby={open && mounted ? tooltipId : undefined}
-      aria-controls={open && mounted ? tooltipId : undefined}
-      onMouseEnter={() => {
-        // Mark the gesture so the click that some pointers fire right after a
-        // hover-opened tooltip (or the tap-synthesised mouseenter on touch)
-        // cannot immediately snap the popover shut.
-        if (!openRef.current) openedDuringGestureRef.current = true;
-        setOpen(true);
-      }}
-      onMouseLeave={() => {
-        openedDuringGestureRef.current = false;
-        setOpen(false);
-      }}
-      onFocus={() => {
-        if (!openRef.current) openedDuringGestureRef.current = true;
-        setOpen(true);
-      }}
-      onBlur={() => {
-        openedDuringGestureRef.current = false;
-        setOpen(false);
-      }}
-      onClick={() => {
-        if (openedDuringGestureRef.current) {
-          // Consume the flag: this click only confirms the popover the same
-          // gesture already opened, so stay open. The next explicit click toggles.
-          openedDuringGestureRef.current = false;
-          setOpen(true);
-          return;
-        }
-        setOpen((v) => !v);
-      }}
-      onKeyDown={(event) => {
-        const activation = resolveGlossActivation(event.key);
-        if (activation === "toggle") {
-          event.preventDefault();
-          setOpen((v) => !v);
-        } else if (activation === "close") {
-          openedDuringGestureRef.current = false;
-          setOpen(false);
-        }
-      }}
+      className={`relative inline-block ${bridgeClass} ${className ?? ""}`.trim()}
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
     >
-      {visible}
+      <abbr
+        title={mounted ? undefined : definition}
+        aria-label={`${typeof visible === "string" ? visible : term}: ${definition}`}
+        role="button"
+        aria-expanded={open}
+        className="underline decoration-dotted underline-offset-2 cursor-help rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] active:opacity-80"
+        data-glossed-term={term}
+        tabIndex={0}
+        aria-describedby={open && mounted ? tooltipId : undefined}
+        aria-controls={open && mounted ? tooltipId : undefined}
+        onFocus={handleFocus}
+        onBlur={handleBlur}
+        onClick={handleClick}
+        onKeyDown={handleKeyDown}
+      >
+        {visible}
+      </abbr>
       {mounted ? (
         <span
           ref={tipRef}
           role="tooltip"
           id={tooltipId}
+          style={maxWidth === null ? undefined : { maxWidth }}
           className={`crypt-popover absolute ${alignClass} ${verticalClass} z-50 w-max max-w-xs rounded-lg border border-[var(--border-control)] bg-[var(--bg-slab)] px-3 py-2 text-xs font-normal text-[var(--fg-parchment)] shadow-lg${
             closing ? " is-closing" : ""
           }`}
@@ -308,6 +388,6 @@ export function GlossedTerm({
           {definition}
         </span>
       ) : null}
-    </abbr>
+    </span>
   );
 }

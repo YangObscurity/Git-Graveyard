@@ -393,9 +393,13 @@
      Selectors also cover markup that already ships — the parchment sheet body,
      the kill-switch .modal-scrim + engraved panel, and any ARIA tabpanel — so
      the primitives animate without per-consumer edits. */
+  /* `backwards` (not `both`): the keyframe `to` stop lands on `transform: none;
+     opacity: 1`, so there is nothing to retain after entry. `both` would keep a
+     filled forward frame after the animation ends, which created a transformed
+     containing block that trapped `position: fixed; inset: 0` child modals. */
   html:not([data-ui-reduced-motion="true"]) .crypt-enter,
   html:not([data-ui-reduced-motion="true"]) .crypt-sheet__body {
-    animation: crypt-enter-in var(--dur-base) var(--ease-out) both;
+    animation: crypt-enter-in var(--dur-base) var(--ease-out) backwards;
   }
 
   html:not([data-ui-reduced-motion="true"]) .crypt-modal-scrim,

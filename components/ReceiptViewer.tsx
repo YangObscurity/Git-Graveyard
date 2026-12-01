@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type {
   SignalChip as SignalChipType,
   Receipt,
@@ -235,19 +236,24 @@ export function ReceiptViewer({
   const activeSha = sha || "(default branch head)";
   const snippet = chip?.snippet ?? receipt?.snippet ?? "";
   const uiState = snippet ? "ready" : "empty";
+  // When there is no snippet the copy control falls back to copying the location
+  // (`file:line`), so the visible label and aria-label must say "Copy location".
+  const copyKind: "snippet" | "location" = snippet ? "snippet" : "location";
   const copyValue = snippet || activeTarget;
   const copyLabel =
     copyStatus === "copied"
       ? "Copied"
       : copyStatus === "failed"
       ? "Copy failed"
-      : "Copy snippet";
+      : copyKind === "snippet"
+      ? "Copy snippet"
+      : "Copy location";
 
   async function handleCopy() {
     setCopyStatus(await copyReceiptValue(copyValue));
   }
 
-  return (
+  const overlay = (
     <div
       data-testid="receipt-viewer-overlay"
       className={`crypt-modal-scrim${
@@ -379,4 +385,13 @@ export function ReceiptViewer({
       </div>
     </div>
   );
+
+  // The overlay is `position: fixed; inset: 0`, so render it against <body> to
+  // escape any animated ancestor's containing block (e.g. a `.crypt-enter`
+  // panel). During SSR (`document` undefined) fall back to inline rendering so
+  // `renderToStaticMarkup` keeps emitting the full dialog markup.
+  if (typeof document !== "undefined" && document.body) {
+    return createPortal(overlay, document.body);
+  }
+  return overlay;
 }

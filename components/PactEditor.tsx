@@ -302,6 +302,10 @@ export function PactEditor({
     }
     event.preventDefault();
     const nextFile = KIRO_SPEC_FILES[nextIndex];
+    // If the roving move lands back on the current file there is nothing to
+    // focus; bail before queueing a focus id so a later mouse click can never be
+    // yanked back to an earlier keyboard target.
+    if (nextFile === activeSpecFile) return;
     const nextSlug = nextFile.replace(/\.md$/, "");
     specTabFocusIdRef.current = `pact-spec-tab-${nextSlug}`;
     React.startTransition(() => setActiveSpecFile(nextFile));
@@ -1872,9 +1876,13 @@ export function PactEditor({
                     aria-controls="pact-spec-panel"
                     tabIndex={selected ? 0 : -1}
                     data-testid={`pact-spec-tab-${slug}`}
-                    onClick={() =>
-                      React.startTransition(() => setActiveSpecFile(file))
-                    }
+                    onClick={() => {
+                      // A direct tab click is an explicit pointer choice: drop any
+                      // queued keyboard focus move so focus is not restored to an
+                      // earlier keyed tab after this selection renders.
+                      specTabFocusIdRef.current = null;
+                      React.startTransition(() => setActiveSpecFile(file));
+                    }}
                     onKeyDown={(event) => handleSpecTabKeyDown(event, file)}
                     className={`inline-flex items-center gap-2 px-3 py-1.5 rounded font-mono text-xs font-bold border transition-colors ${
                       selected
@@ -1894,6 +1902,7 @@ export function PactEditor({
             key={activeSpecFile}
             id="pact-spec-panel"
             role="tabpanel"
+            tabIndex={0}
             aria-labelledby={`pact-spec-tab-${activeSpecFile.replace(/\.md$/, "")}`}
             className="crypt-tab-panel crypt-sheet__body space-y-6"
           >

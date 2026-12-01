@@ -586,13 +586,14 @@ export function ExhumeView({
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-3">
-            <Link
+            {/* The kept event log is a JSON API endpoint, not an App Router page:
+                a plain anchor avoids hijacking it through the client router. */}
+            <a
               href={routes.eventLog(runId)}
-              transitionTypes={["ritual-forward"]}
               className="underline text-[var(--fg-bone)] hover:text-[var(--state-risen-fg)] transition-colors"
             >
               View the kept event log
-            </Link>
+            </a>
             <button
               type="button"
               onClick={handleStartOver}
