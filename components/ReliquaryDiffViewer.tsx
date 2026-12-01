@@ -305,6 +305,13 @@ export function ReliquaryDiffViewer({
       })
       .join("\n\n");
 
+  const copyDiffLabel =
+    copyStatus === "copied"
+      ? "Copied"
+      : copyStatus === "failed"
+      ? "Copy failed"
+      : "Copy diff";
+
   return (
     <div
       className="crypt-panel rounded-2xl overflow-hidden font-mono"
@@ -347,13 +354,9 @@ export function ReliquaryDiffViewer({
             }`}
             data-testid="copy-diff-button"
             data-copy-status={copyStatus}
-            aria-label="Copy unified diff to clipboard"
+            aria-label={`${copyDiffLabel} (unified diff)`}
           >
-            {copyStatus === "copied"
-              ? "Copied"
-              : copyStatus === "failed"
-              ? "Copy failed"
-              : "Copy diff"}
+            {copyDiffLabel}
           </button>
           <span role="status" aria-live="polite" className="sr-only">
             {statusMessage}

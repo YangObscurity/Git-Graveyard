@@ -322,6 +322,12 @@ export function ReliquaryArtifactDownloads({
           const displaySize = servedSize ?? recordedSize;
           const copyableSha = servedSha ?? recordedSha;
           const shaStatus = shaCopyStatus[art.id];
+          const shaBtnLabel =
+            shaStatus === "copied"
+              ? "Copied"
+              : shaStatus === "failed"
+              ? "Copy failed"
+              : "Copy SHA-256";
 
           return (
             <div
@@ -469,16 +475,12 @@ export function ReliquaryArtifactDownloads({
                     onClick={() => void handleCopySha(art.id, art.fileName, copyableSha)}
                     data-testid={`copy-sha-${art.id}`}
                     data-copy-status={shaStatus ?? "idle"}
-                    aria-label={`Copy SHA-256 for ${art.fileName}`}
+                    aria-label={`${shaBtnLabel} — ${art.fileName}`}
                     className={`crypt-btn-ghost crypt-btn-sm rounded-xl shrink-0 ${
                       shaStatus === "copied" ? "crypt-stamp is-pressing" : ""
                     }`}
                   >
-                    {shaStatus === "copied"
-                      ? "Copied"
-                      : shaStatus === "failed"
-                      ? "Copy failed"
-                      : "Copy SHA-256"}
+                    {shaBtnLabel}
                   </button>
                 )}
               </div>

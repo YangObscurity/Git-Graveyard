@@ -548,6 +548,7 @@ export function ReliquaryBeforeAfterTable({
           <button
             type="button"
             data-testid={`view-output-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${phase.toLowerCase()}`}
+            aria-label={`View output — ${label} (${phase})`}
             onClick={() => openOutputModal({ label, phase, cell })}
             className="text-xs text-[var(--state-risen-fg)] hover:text-bone underline underline-offset-2 cursor-pointer font-mono transition-colors"
           >
@@ -557,6 +558,13 @@ export function ReliquaryBeforeAfterTable({
       </div>
     );
   }
+
+  const copyOutputLabel =
+    copyStatus === "copied"
+      ? "Copied"
+      : copyStatus === "failed"
+      ? "Copy failed"
+      : "Copy output";
 
   return (
     <div
@@ -640,16 +648,12 @@ export function ReliquaryBeforeAfterTable({
                   }}
                   data-testid="copy-output-button"
                   data-copy-status={copyStatus}
-                  aria-label={`Copy output for ${activeOutput.label} (${activeOutput.phase})`}
+                  aria-label={`${copyOutputLabel} — ${activeOutput.label} (${activeOutput.phase})`}
                   className={`crypt-btn-ghost crypt-btn-sm rounded-xl ${
                     copyStatus === "copied" ? "crypt-stamp is-pressing" : ""
                   }`}
                 >
-                  {copyStatus === "copied"
-                    ? "Copied"
-                    : copyStatus === "failed"
-                    ? "Copy failed"
-                    : "Copy output"}
+                  {copyOutputLabel}
                 </button>
                 <button
                   ref={closeButtonRef}

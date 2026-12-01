@@ -141,21 +141,28 @@ export function OpenInKiroHandoff({
             <span>Kiro CLI</span>
           </span>
         </div>
-        <button
-          type="button"
-          onClick={() => void handleCopy()}
-          className={`crypt-btn-primary crypt-btn-sm rounded-xl ${
-            copyStatus === "copied" ? "crypt-stamp is-pressing" : ""
-          }`}
-          data-testid="open-in-kiro-copy"
-          data-copy-status={copyStatus}
-        >
-          {copyStatus === "copied"
-            ? "Copied"
-            : copyStatus === "failed"
-            ? "Copy failed"
-            : "Copy commands"}
-        </button>
+        {(() => {
+          const copyAllLabel =
+            copyStatus === "copied"
+              ? "Copied"
+              : copyStatus === "failed"
+              ? "Copy failed"
+              : "Copy commands";
+          return (
+            <button
+              type="button"
+              onClick={() => void handleCopy()}
+              className={`crypt-btn-primary crypt-btn-sm rounded-xl ${
+                copyStatus === "copied" ? "crypt-stamp is-pressing" : ""
+              }`}
+              data-testid="open-in-kiro-copy"
+              data-copy-status={copyStatus}
+              aria-label={`${copyAllLabel} (all handoff commands)`}
+            >
+              {copyAllLabel}
+            </button>
+          );
+        })()}
       </div>
 
       <span role="status" aria-live="polite" className="sr-only">
@@ -171,6 +178,12 @@ export function OpenInKiroHandoff({
         {plan.steps.map((step, i) => {
           const stepStatus = stepCopyStatus[i];
           const stepCommands = step.commands.join("\n");
+          const stepLabel =
+            stepStatus === "copied"
+              ? "Copied"
+              : stepStatus === "failed"
+              ? "Copy failed"
+              : "Copy step";
           return (
             <li key={step.title} data-testid="open-in-kiro-step">
               <div className="font-semibold text-bone inline">{step.title}</div>
@@ -185,13 +198,9 @@ export function OpenInKiroHandoff({
                     }`}
                     data-testid={`open-in-kiro-copy-step-${i}`}
                     data-copy-status={stepStatus ?? "idle"}
-                    aria-label={`Copy commands for step ${i + 1}: ${step.title}`}
+                    aria-label={`${stepLabel} — ${i + 1}: ${step.title}`}
                   >
-                    {stepStatus === "copied"
-                      ? "Copied"
-                      : stepStatus === "failed"
-                      ? "Copy failed"
-                      : "Copy step"}
+                    {stepLabel}
                   </button>
                 </div>
                 <pre className="crypt-well rounded-xl p-3 overflow-x-auto text-xs text-[var(--state-risen-fg)]">

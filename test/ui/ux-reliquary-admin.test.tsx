@@ -1279,3 +1279,146 @@ describe("Owned components comply with redline policies", () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// 10. WCAG 2.5.3 Label in Name: aria-label includes visible text in all states
+// ---------------------------------------------------------------------------
+
+describe("WCAG 2.5.3 label-content-name-mismatch across UX4 copy and action buttons", () => {
+  function assertVisibleLabelContainedInAriaLabel(
+    btn: { textContent: string; getAttribute(name: string): string | null },
+    context: string
+  ) {
+    const aria = btn.getAttribute("aria-label");
+    if (!aria) return;
+    const visible = btn.textContent.trim().toLowerCase();
+    assert.ok(visible.length > 0, `${context}: visible text should be non-empty`);
+    assert.ok(
+      aria.toLowerCase().includes(visible),
+      `${context}: aria-label "${aria}" must contain visible text "${btn.textContent.trim()}"`
+    );
+  }
+
+  it("SSR markup satisfies WCAG 2.5.3 on all buttons with aria-label", () => {
+    const htmlSnippets = [
+      render(<ReliquaryBeforeAfterTable />),
+      render(<ReliquaryDiffViewer diff={"diff --git a/a.js b/a.js\n@@ -1 +1 @@\n-x\n+y"} />),
+      render(
+        <ReliquaryArtifactDownloads
+          runId="r1"
+          artifacts={[{ id: "p", name: "Patch", fileName: "all.patch", kind: "patch", sha256: "abc123" }]}
+        />
+      ),
+      render(<OpenInKiroHandoff owner="o" repo="r" baseSha="abc" runId="r1" />),
+      render(
+        <BuiltWithKiroEvidence
+          build={{
+            schemaVersion: "v1",
+            generatedFromSha: "abc",
+            specs: [],
+            steering: [],
+            hooks: [],
+            agents: [],
+            commitLinks: [{ sha: "abcdef123456", shortSha: "abcdef1", subject: "fix", refs: "" }],
+          }}
+          recentRuns={[]}
+        />
+      ),
+      render(<AdminDashboard authenticated={false} />),
+    ];
+
+    const buttonRe = /<button\b([^>]*)>([\s\S]*?)<\/button>/g;
+    let checked = 0;
+    for (const html of htmlSnippets) {
+      for (const match of html.matchAll(buttonRe)) {
+        const attrs = match[1];
+        const ariaMatch = attrs.match(/aria-label="([^"]*)"/);
+        if (!ariaMatch) continue;
+        const visible = match[2].replace(/<[^>]+>/g, "").trim();
+        checked += 1;
+        assert.ok(
+          ariaMatch[1].toLowerCase().includes(visible.toLowerCase()),
+          `Button aria-label "${ariaMatch[1]}" must include visible text "${visible}"`
+        );
+      }
+    }
+    assert.ok(checked >= 15, `expected at least 15 aria-labeled buttons checked, got ${checked}`);
+  });
+
+  it("dynamic Copied and Copy failed states keep aria-label aligned with visible text", async () => {
+    await withMountedDom(async ({ doc, clickEl }) => {
+      const container = doc.createElement("div");
+      doc.body.appendChild(container);
+      const root = createRoot(container as unknown as HTMLElement);
+
+      try {
+        await React.act(async () => {
+          root.render(
+            <div>
+              <ReliquaryDiffViewer diff={"diff --git a/a.js b/a.js\n@@ -1 +1 @@\n-x\n+y"} />
+              <ReliquaryArtifactDownloads
+                runId="r1"
+                artifacts={[{ id: "p", name: "Patch", fileName: "all.patch", kind: "patch", sha256: "abc123" }]}
+              />
+              <OpenInKiroHandoff owner="o" repo="r" baseSha="abc" runId="r1" />
+              <BuiltWithKiroEvidence
+                build={{
+                  schemaVersion: "v1",
+                  generatedFromSha: "abc",
+                  specs: [],
+                  steering: [],
+                  hooks: [],
+                  agents: [],
+                  commitLinks: [{ sha: "abcdef123456", shortSha: "abcdef1", subject: "fix", refs: "" }],
+                }}
+                recentRuns={[]}
+              />
+            </div>
+          );
+        });
+
+        const buttonIds = [
+          "copy-diff-button",
+          "copy-sha-p",
+          "open-in-kiro-copy",
+          "open-in-kiro-copy-step-0",
+          "copy-commit-sha-abcdef1",
+        ];
+
+        // Idle + Copied states
+        for (const id of buttonIds) {
+          const btn = container.findByTestId(id);
+          assert.ok(btn, `button ${id} should render`);
+          assertVisibleLabelContainedInAriaLabel(btn, `${id} (idle)`);
+          await clickEl(btn);
+          assert.equal(btn.getAttribute("data-copy-status"), "copied");
+          assertVisibleLabelContainedInAriaLabel(btn, `${id} (copied)`);
+        }
+
+        // Copy failed state when clipboard rejects
+        Object.defineProperty(globalThis, "navigator", {
+          configurable: true,
+          value: {
+            clipboard: {
+              writeText: async () => {
+                throw new Error("denied");
+              },
+            },
+          },
+        });
+
+        for (const id of buttonIds) {
+          const btn = container.findByTestId(id);
+          assert.ok(btn);
+          await clickEl(btn);
+          assert.equal(btn.getAttribute("data-copy-status"), "failed");
+          assertVisibleLabelContainedInAriaLabel(btn, `${id} (failed)`);
+        }
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+});

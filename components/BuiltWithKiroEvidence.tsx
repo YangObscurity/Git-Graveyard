@@ -351,6 +351,12 @@ function CommitLinksSection({ commits }: { commits: EvidenceCommitLink[] }): Rea
             const shaToCopy = c.sha || c.shortSha;
             const shaKey = c.sha || c.shortSha;
             const status = copyStatusBySha[shaKey];
+            const shaBtnLabel =
+              status === "copied"
+                ? "Copied"
+                : status === "failed"
+                ? "Copy failed"
+                : "Copy SHA";
             return (
               <li
                 key={c.sha}
@@ -368,16 +374,12 @@ function CommitLinksSection({ commits }: { commits: EvidenceCommitLink[] }): Rea
                   data-testid={`copy-commit-sha-${c.shortSha}`}
                   data-copy-status={status ?? "idle"}
                   onClick={() => void handleCopyCommitSha(shaKey, shaToCopy)}
-                  aria-label={`Copy commit SHA ${shaToCopy}`}
+                  aria-label={`${shaBtnLabel} — commit ${shaToCopy}`}
                   className={`crypt-btn-ghost crypt-btn-sm rounded-lg shrink-0 ${
                     status === "copied" ? "crypt-stamp is-pressing" : ""
                   }`}
                 >
-                  {status === "copied"
-                    ? "Copied"
-                    : status === "failed"
-                    ? "Copy failed"
-                    : "Copy SHA"}
+                  {shaBtnLabel}
                 </button>
               </li>
             );
