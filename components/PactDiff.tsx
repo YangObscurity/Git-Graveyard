@@ -46,7 +46,7 @@ export function PactDiff({
       data-testid="pact-diff"
       data-ui-element="pact-diff"
       data-ui-state={uiState}
-      className="crypt-panel p-5 font-mono text-xs space-y-4"
+      className="crypt-enter crypt-panel p-5 font-mono text-xs space-y-4"
     >
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/[0.08] pb-3">
         <div>
@@ -74,7 +74,7 @@ export function PactDiff({
       {!hasChanges ? (
         <div
           data-testid="pact-diff-empty"
-          className="crypt-well p-4 text-ash text-center"
+          className="crypt-enter crypt-well p-4 text-ash text-center"
         >
           No changes between versions.
         </div>

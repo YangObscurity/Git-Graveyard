@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import type {
   DeathCertificate,
@@ -87,8 +87,28 @@ export function DeathCertificateView({
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState<string | null>(null);
   const [downloadNotice, setDownloadNotice] = useState<string | null>(null);
+  const downloadNoticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [selectedFailureReceipt, setSelectedFailureReceipt] =
     useState<SignalChipData | null>(null);
+
+  // Clear the download-notice timer on unmount.
+  useEffect(() => {
+    return () => {
+      if (downloadNoticeTimer.current) {
+        clearTimeout(downloadNoticeTimer.current);
+      }
+    };
+  }, []);
+
+  function showDownloadNotice(message: string) {
+    setDownloadNotice(message);
+    if (downloadNoticeTimer.current) {
+      clearTimeout(downloadNoticeTimer.current);
+    }
+    downloadNoticeTimer.current = setTimeout(() => {
+      setDownloadNotice(null);
+    }, 3000);
+  }
 
   const isHealthy = Boolean(certificate.healthy);
   const failureClasses = certificate.failureClasses || [];
@@ -169,7 +189,15 @@ export function DeathCertificateView({
     if (!runId) return;
     const target = routes.pact(runId);
     if (router) {
-      router.push(target);
+      try {
+        (
+          router as unknown as {
+            push(url: string, opts?: { transitionTypes?: string[] }): void;
+          }
+        ).push(target, { transitionTypes: ["ritual-forward"] });
+      } catch {
+        router.push(target);
+      }
     } else if (typeof window !== "undefined") {
       window.location.href = target;
     }
@@ -210,8 +238,7 @@ export function DeathCertificateView({
       document.body.appendChild(downloadAnchor);
       downloadAnchor.click();
       downloadAnchor.remove();
-      setDownloadNotice("Death Certificate downloaded as JSON.");
-      setTimeout(() => setDownloadNotice(null), 3000);
+      showDownloadNotice("Death Certificate downloaded as JSON.");
     } catch {
       // Ignore
     }
@@ -231,8 +258,7 @@ export function DeathCertificateView({
       document.body.appendChild(downloadAnchor);
       downloadAnchor.click();
       downloadAnchor.remove();
-      setDownloadNotice("Death Certificate table downloaded as Markdown.");
-      setTimeout(() => setDownloadNotice(null), 3000);
+      showDownloadNotice("Death Certificate table downloaded as Markdown.");
     } catch {
       // Ignore
     }
@@ -276,7 +302,11 @@ export function DeathCertificateView({
         {/* Seal Stamp & SHA-256 Fingerprint */}
         <div className="flex items-center gap-3.5 shrink-0">
           <span className="crypt-stamp is-pressing" aria-hidden="true">
-            <SealBadge variant={isHealthy ? "check" : "shield"} size={44} />
+            <SealBadge
+              variant={isHealthy ? "check" : "shield"}
+              size={44}
+              stamp={!isHealthy}
+            />
           </span>
           <div className="crypt-well px-3 py-2 text-left sm:text-right">
             <span className="text-xs text-[var(--fg-ash)] block">
@@ -589,7 +619,7 @@ export function DeathCertificateView({
               </div>
             )}
             {stopError && (
-              <p className="text-xs text-[var(--state-fail-fg)]" role="alert">
+              <p className="crypt-enter text-xs text-[var(--state-fail-fg)]" role="alert">
                 {stopError}
               </p>
             )}
@@ -640,7 +670,7 @@ export function DeathCertificateView({
         )}
 
         {downloadNotice && (
-          <div className="text-xs text-[var(--state-risen-fg)] font-mono">
+          <div className="crypt-enter text-xs text-[var(--state-risen-fg)] font-mono">
             {downloadNotice}
           </div>
         )}

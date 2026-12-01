@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import type { SignalChip as SignalChipType } from "@/lib/grimoire/autopsy";
 import {
   groupSignalsByRule,
@@ -92,6 +92,9 @@ interface RuleSectionProps {
 
 function RuleSection({ group, sha, onOpenReceipt }: RuleSectionProps) {
   const headingId = `rule-group-heading-${group.ruleId}`;
+  const bodyId = `rule-group-body-${group.ruleId}`;
+  // Rule groups default to expanded so every chip stays visible on load.
+  const [expanded, setExpanded] = useState(true);
   return (
     <section
       data-testid={`rule-group-${group.ruleId}`}
@@ -101,25 +104,50 @@ function RuleSection({ group, sha, onOpenReceipt }: RuleSectionProps) {
     >
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--fg-ash)]">
         <h4 id={headingId} className="font-bold text-[var(--fg-bone)] inline-flex items-center gap-2">
-          <StateGlyph family="fail" />
-          <span>Rule {group.ruleId}</span>
+          <button
+            type="button"
+            data-testid={`rule-group-toggle-${group.ruleId}`}
+            aria-expanded={expanded}
+            aria-controls={bodyId}
+            onClick={() => setExpanded((prev) => !prev)}
+            className="inline-flex items-center gap-2 font-bold text-[var(--fg-bone)] cursor-pointer rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+          >
+            <StateGlyph family="fail" />
+            <span>Rule {group.ruleId}</span>
+            <span
+              aria-hidden="true"
+              className="crypt-chevron inline-block transition-transform duration-200 motion-reduce:transition-none"
+            >
+              ▸
+            </span>
+          </button>
         </h4>
         <span className="text-xs text-[var(--fg-ash)] tabular-nums">
           {countLabel(group.count, "signal")} in{" "}
           {countLabel(group.files.length, "file")}
         </span>
       </div>
-      <ul className="divide-y divide-[var(--border-hairline)]">
-        {group.files.map((fileGroup) => (
-          <FileRow
-            key={fileGroup.hasFile ? `file:${fileGroup.file}` : "no-file"}
-            ruleId={group.ruleId}
-            group={fileGroup}
-            sha={sha}
-            onOpenReceipt={onOpenReceipt}
-          />
-        ))}
-      </ul>
+      <div
+        id={bodyId}
+        data-open={expanded ? "true" : "false"}
+        aria-hidden={!expanded}
+        inert={!expanded}
+        className="crypt-collapse"
+      >
+        <div className="crypt-collapse__inner">
+          <ul className="divide-y divide-[var(--border-hairline)]">
+            {group.files.map((fileGroup) => (
+              <FileRow
+                key={fileGroup.hasFile ? `file:${fileGroup.file}` : "no-file"}
+                ruleId={group.ruleId}
+                group={fileGroup}
+                sha={sha}
+                onOpenReceipt={onOpenReceipt}
+              />
+            ))}
+          </ul>
+        </div>
+      </div>
     </section>
   );
 }

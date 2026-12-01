@@ -8,6 +8,7 @@ import { buildRunView } from "@/lib/ui/run-model";
 import { announceRunPhase } from "@/lib/ui/run-phase-bus";
 import { routes } from "@/lib/ui/run-routes";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import type { PactTask, RuleId, PactRole } from "@/lib/pact/pact-parser";
 import type { PactBudget, BudgetCeiling } from "@/lib/pact/pact-review";
 import type {
@@ -264,6 +265,36 @@ export function PactEditor({
   const [activeSpecFile, setActiveSpecFile] =
     useState<KiroSpecFileName>(initialData?.spec?.activeFile ?? "tasks.md");
 
+  // Roving tabindex keyboard support for the Kiro spec tablist (Arrow keys,
+  // Home/End). Selection follows focus so the tab panel always matches the
+  // active tab, and focus moves to the newly selected tab after render.
+  function handleSpecTabKeyDown(
+    event: React.KeyboardEvent<HTMLButtonElement>,
+    file: KiroSpecFileName
+  ) {
+    const current = KIRO_SPEC_FILES.indexOf(file);
+    let nextIndex = current;
+    if (event.key === "ArrowRight") {
+      nextIndex = (current + 1) % KIRO_SPEC_FILES.length;
+    } else if (event.key === "ArrowLeft") {
+      nextIndex =
+        (current - 1 + KIRO_SPEC_FILES.length) % KIRO_SPEC_FILES.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = KIRO_SPEC_FILES.length - 1;
+    } else {
+      return;
+    }
+    event.preventDefault();
+    const nextFile = KIRO_SPEC_FILES[nextIndex];
+    React.startTransition(() => setActiveSpecFile(nextFile));
+    const nextSlug = nextFile.replace(/\.md$/, "");
+    requestAnimationFrame(() => {
+      document.getElementById(`pact-spec-tab-${nextSlug}`)?.focus();
+    });
+  }
+
   // Ceilings & Budget
   const [ceiling, setCeiling] = useState<BudgetCeiling>(
     initialData?.ceiling ?? { maxMinutes: 60, maxParallel: 2, maxCredits: null }
@@ -323,6 +354,9 @@ export function PactEditor({
     ruleIds: "M1",
   });
 
+  // Focus target for the inline task editor, set when a task edit is opened so
+  // the first field receives focus after the collapse transition frame.
+  const editFocusIdRef = useRef<string | null>(null);
   const inFlightRef = useRef<boolean>(false);
   const hasLoadedInitialTasksRef = useRef<boolean>(tasks.length > 0);
   const hasLocalDraftEditsRef = useRef<boolean>(false);
@@ -344,6 +378,18 @@ export function PactEditor({
     showMarkdownEditor,
     newTaskOpen,
   };
+
+  // Move focus to the first field when the inline task editor opens, after the
+  // collapse transition frame so the field is visible and focusable.
+  useEffect(() => {
+    if (!editFocusIdRef.current) return;
+    const targetId = editFocusIdRef.current;
+    editFocusIdRef.current = null;
+    const frame = requestAnimationFrame(() => {
+      document.getElementById(targetId)?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [editingTaskId]);
 
   // Fetch Pact and Run state from existing routes
   const fetchPactData = useCallback(async (opts?: { background?: boolean }) => {
@@ -654,7 +700,15 @@ export function PactEditor({
     }
     const target = `/runs/${encodeURIComponent(runId)}/legion`;
     if (router) {
-      router.push(target);
+      try {
+        (
+          router as unknown as {
+            push(url: string, opts?: { transitionTypes?: string[] }): void;
+          }
+        ).push(target, { transitionTypes: ["ritual-forward"] });
+      } catch {
+        router.push(target);
+      }
     } else if (typeof window !== "undefined") {
       window.location.href = target;
     }
@@ -1438,32 +1492,37 @@ export function PactEditor({
       {(phase === "legion" || phase === "final_check" || phase === "report") && (
         <div
           data-testid="pact-moved-on-notice"
-          className="crypt-panel p-4 border-l-2 border-l-[var(--state-risen)] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-parchment"
+          className="crypt-enter crypt-panel p-4 border-l-2 border-l-[var(--state-risen)] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-parchment"
         >
-          <p>
-            The Legion is carrying out this Pact; changes are no longer accepted.
-          </p>
-          <a
+          <div className="flex items-center gap-3 min-w-0">
+            <SealBadge variant="check" size={28} stamp />
+            <p>
+              The Legion is carrying out this Pact; changes are no longer accepted.
+            </p>
+          </div>
+          <Link
             href={routes.legion(runId)}
+            transitionTypes={["ritual-forward"]}
             data-testid="pact-continue-to-legion"
             className="crypt-btn-primary px-4 py-2 rounded font-semibold shrink-0"
           >
             The Pact was approved. Continue to Legion
-          </a>
+          </Link>
         </div>
       )}
       {phase === "done" && (
         <div
           data-testid="pact-run-done-notice"
-          className="crypt-panel p-4 border-l-2 border-l-neutral-500 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-parchment"
+          className="crypt-enter crypt-panel p-4 border-l-2 border-l-neutral-500 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-parchment"
         >
           <p>This run has ended. The Pact is shown as it stood.</p>
-          <a
+          <Link
             href={routes.relic(runId)}
+            transitionTypes={["ritual-forward"]}
             className="crypt-btn-ghost px-4 py-2 rounded font-semibold shrink-0"
           >
             Open the Reliquary
-          </a>
+          </Link>
         </div>
       )}
 
@@ -1516,7 +1575,11 @@ export function PactEditor({
             <button
               type="button"
               data-testid="pact-btn-toggle-markdown"
-              onClick={() => setShowMarkdownEditor(!showMarkdownEditor)}
+              onClick={() =>
+                React.startTransition(() =>
+                  setShowMarkdownEditor(!showMarkdownEditor)
+                )
+              }
               className="crypt-btn-ghost px-3 py-1.5 rounded text-xs"
             >
               {showMarkdownEditor ? "Task List View" : "Raw Markdown"}
@@ -1726,9 +1789,15 @@ export function PactEditor({
                     key={file}
                     type="button"
                     role="tab"
+                    id={`pact-spec-tab-${slug}`}
                     aria-selected={selected}
+                    aria-controls="pact-spec-panel"
+                    tabIndex={selected ? 0 : -1}
                     data-testid={`pact-spec-tab-${slug}`}
-                    onClick={() => setActiveSpecFile(file)}
+                    onClick={() =>
+                      React.startTransition(() => setActiveSpecFile(file))
+                    }
+                    onKeyDown={(event) => handleSpecTabKeyDown(event, file)}
                     className={`inline-flex items-center gap-2 px-3 py-1.5 rounded font-mono text-xs font-bold border transition-colors ${
                       selected
                         ? "bg-[var(--kiro-purple-soft)] text-bone border-[var(--spectral-violet-border)]"
@@ -1743,14 +1812,21 @@ export function PactEditor({
             </div>
           </div>
 
-          <div className="crypt-sheet__body space-y-6">
+          <div
+            key={activeSpecFile}
+            id="pact-spec-panel"
+            role="tabpanel"
+            aria-labelledby={`pact-spec-tab-${activeSpecFile.replace(/\.md$/, "")}`}
+            className="crypt-tab-panel crypt-sheet__body space-y-6"
+          >
             {activeSpecFile === "tasks.md" ? (
               <>
                 {/* Markdown View or Structured Tasks View */}
                 {showMarkdownEditor ? (
         <div
+          key="pact-tasks-raw"
           data-testid="pact-raw-markdown-editor"
-          className="crypt-panel p-5 space-y-3"
+          className="crypt-enter crypt-panel p-5 space-y-3"
         >
           <label htmlFor="pact-markdown-text" className="font-semibold text-parchment block">
             Raw tasks.md Markdown:
@@ -1777,7 +1853,7 @@ export function PactEditor({
           </div>
         </div>
       ) : (
-        <div className="space-y-6">
+        <div key="pact-tasks-structured" className="crypt-enter space-y-6">
           {/* Locked Requirements Banner / List (Requirement 36.8) */}
           <div
             data-testid="pact-locked-requirements-panel"
@@ -1846,7 +1922,16 @@ export function PactEditor({
               <button
                 type="button"
                 data-testid="pact-btn-add-task-open"
-                onClick={() => setNewTaskOpen(!newTaskOpen)}
+                aria-expanded={newTaskOpen}
+                aria-controls="pact-new-task-form"
+                onClick={() => {
+                  if (!newTaskOpen) {
+                    requestAnimationFrame(() => {
+                      document.getElementById("new-task-id")?.focus();
+                    });
+                  }
+                  setNewTaskOpen(!newTaskOpen);
+                }}
                 disabled={mutationsLocked}
                 className="crypt-btn-ghost px-3 py-1.5 rounded text-xs font-semibold"
               >
@@ -1854,12 +1939,17 @@ export function PactEditor({
               </button>
             </div>
 
-            {/* New Task Form */}
-            {newTaskOpen && (
-              <div
-                data-testid="pact-new-task-form"
-                className="crypt-panel p-4 border-[var(--spectral-violet-border)] space-y-3"
-              >
+            {/* New Task Form. Kept mounted (toggled via data-open) so the
+                crypt-collapse height transition plays and aria-controls resolves. */}
+            <div
+              id="pact-new-task-form"
+              data-testid="pact-new-task-form"
+              data-open={newTaskOpen ? "true" : "false"}
+              aria-hidden={!newTaskOpen}
+              inert={!newTaskOpen}
+              className="crypt-collapse crypt-panel p-4 border-[var(--spectral-violet-border)]"
+            >
+              <div className="crypt-collapse__inner space-y-3">
                 <h4 className="font-bold text-bone text-xs uppercase tracking-wide">
                   Add New Task
                 </h4>
@@ -1978,8 +2068,8 @@ export function PactEditor({
                     Add Task
                   </button>
                 </div>
-              </div>
-            )}
+                </div>
+            </div>
 
             {/* Tasks listing */}
             <div className="space-y-3">
@@ -2100,9 +2190,16 @@ export function PactEditor({
                             <button
                               type="button"
                               data-testid={`task-btn-edit-${task.id}`}
-                              onClick={() =>
-                                setEditingTaskId(isEditing ? null : task.id)
-                              }
+                              aria-expanded={isEditing}
+                              aria-controls={`task-edit-form-${task.id}`}
+                              onClick={() => {
+                                if (isEditing) {
+                                  setEditingTaskId(null);
+                                } else {
+                                  editFocusIdRef.current = `edit-title-${task.id}`;
+                                  setEditingTaskId(task.id);
+                                }
+                              }}
                               disabled={mutationsLocked}
                               className="crypt-btn-ghost px-2.5 py-1 rounded text-xs"
                             >
@@ -2121,11 +2218,20 @@ export function PactEditor({
                         )}
                       </div>
 
-                      {/* Inline edit form */}
-                      {isEditing && (
+                      {/* Inline edit form. Kept mounted (toggled via data-open) so
+                          the crypt-collapse transition plays; the inner key remounts
+                          the uncontrolled inputs so defaultValue stays fresh. */}
+                      <div
+                        id={`task-edit-form-${task.id}`}
+                        data-testid={`task-edit-form-${task.id}`}
+                        data-open={isEditing ? "true" : "false"}
+                        aria-hidden={!isEditing}
+                        inert={!isEditing}
+                        className="crypt-collapse mt-3 pt-3 border-t border-white/[0.08]"
+                      >
                         <div
-                          data-testid={`task-edit-form-${task.id}`}
-                          className="mt-3 pt-3 border-t border-white/[0.08] space-y-3"
+                          key={`edit-${task.id}-${isEditing ? "open" : "closed"}`}
+                          className="crypt-collapse__inner space-y-3"
                         >
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                             <div>
@@ -2262,8 +2368,8 @@ export function PactEditor({
                               Save Task
                             </button>
                           </div>
+                          </div>
                         </div>
-                      )}
                     </div>
                   );
                 })

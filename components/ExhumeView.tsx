@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import Link from "next/link";
 import type { DeathCertificate } from "@/lib/exhume/death-certificate";
 import { postControl, startRun } from "@/lib/ui/api";
 import { certificateFromRun } from "@/lib/ui/certificate";
@@ -66,6 +67,9 @@ export function ExhumeView({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isCancelling, setIsCancelling] = useState(false);
   const [now, setNow] = useState<number>(() => Date.now());
+  // Bumped on "Run Exhume again" so the idle panel remounts and its crypt-enter
+  // entrance replays instead of cutting abruptly from the ended/cancelled notice.
+  const [restartKey, setRestartKey] = useState(0);
 
   // The run's own event log is the only source for queue position, command
   // rows and the certificate.
@@ -183,6 +187,7 @@ export function ExhumeView({
     setRunId(null);
     setAdmittedPosition(null);
     setExhumeError(null);
+    setRestartKey((key) => key + 1);
   }
 
   const endedOutcome = describeOutcome(view.outcome);
@@ -246,7 +251,7 @@ export function ExhumeView({
     (stage === "queued" || stage === "running") && (
       <div
         data-testid="exhume-stream-notice"
-        className="crypt-notice crypt-notice--wait text-xs text-[var(--state-wait-fg)]"
+        className="crypt-enter crypt-notice crypt-notice--wait text-xs text-[var(--state-wait-fg)]"
       >
         <StateGlyph family="wait" />
         <div className="space-y-1 min-w-0">
@@ -313,7 +318,11 @@ export function ExhumeView({
 
       {/* Stage 1: IDLE - Requirement 35.9 & 35.10 */}
       {stage === "idle" && (
-        <div className="space-y-5" data-testid="exhume-idle-panel">
+        <div
+          key={`exhume-idle-${restartKey}`}
+          className="crypt-enter space-y-5"
+          data-testid="exhume-idle-panel"
+        >
           {/* What will run */}
           <div className="crypt-well p-4 space-y-2 text-[var(--fg-parchment)]">
             <h3 className="font-semibold text-[var(--fg-bone)] text-xs">
@@ -406,7 +415,7 @@ export function ExhumeView({
               <div
                 role="alert"
                 data-testid="exhume-error-notice"
-                className="crypt-notice crypt-notice--fail text-[var(--state-fail-fg)] text-xs"
+                className="crypt-enter crypt-notice crypt-notice--fail text-[var(--state-fail-fg)] text-xs"
               >
                 <StateGlyph family="fail" />
                 <span>{exhumeError}</span>
@@ -441,13 +450,14 @@ export function ExhumeView({
                   </p>
                   <p>
                     No invite code?{" "}
-                    <a
+                    <Link
                       href="/replay"
+                      transitionTypes={["ritual-forward"]}
                       data-testid="no-code-replay-link"
                       className="underline text-[var(--fg-bone)] hover:text-[var(--state-risen-fg)] transition-colors"
                     >
                       Watch the Replay of a recorded run
-                    </a>
+                    </Link>
                     .
                   </p>
                 </div>
@@ -461,7 +471,7 @@ export function ExhumeView({
       {stage === "queued" && (
         <div
           data-testid="waiting-room-strip"
-          className="crypt-notice crypt-notice--wait text-[var(--fg-parchment)] text-xs justify-between items-center"
+          className="crypt-enter crypt-notice crypt-notice--wait text-[var(--fg-parchment)] text-xs justify-between items-center"
         >
           <div className="flex items-start gap-3 min-w-0">
             <StateGlyph family="wait" variant="queue" className="mt-0.5" />
@@ -501,7 +511,7 @@ export function ExhumeView({
 
       {/* Stage 3: RUNNING - Requirement 35.12 Row per command as it starts */}
       {stage === "running" && (
-        <div className="space-y-4" data-testid="exhume-running-panel">
+        <div className="crypt-enter space-y-4" data-testid="exhume-running-panel">
           <div className="flex items-center justify-between gap-3 pb-3 border-b border-[var(--border-hairline)]">
             <div className="flex items-center gap-2.5">
               <StateGlyph family="wait" variant="flame" />
@@ -537,7 +547,7 @@ export function ExhumeView({
 
       {/* Stage 4: CERTIFICATE READY - Requirement 35.13 */}
       {stage === "certificate_ready" && certificate && (
-        <div className="space-y-6">
+        <div className="crypt-enter space-y-6">
           {commandRows.length > 0 && (
             <div
               data-testid="exhume-recorded-commands"
@@ -559,7 +569,7 @@ export function ExhumeView({
       {stage === "ended" && runId && (
         <div
           data-testid="exhume-ended-notice"
-          className="crypt-notice crypt-notice--fail text-xs flex-col space-y-3"
+          className="crypt-enter crypt-notice crypt-notice--fail text-xs flex-col space-y-3"
         >
           <div className="flex items-start gap-2.5">
             <StateGlyph family="fail" />
@@ -576,12 +586,13 @@ export function ExhumeView({
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-3">
-            <a
+            <Link
               href={routes.eventLog(runId)}
+              transitionTypes={["ritual-forward"]}
               className="underline text-[var(--fg-bone)] hover:text-[var(--state-risen-fg)] transition-colors"
             >
               View the kept event log
-            </a>
+            </Link>
             <button
               type="button"
               onClick={handleStartOver}
@@ -597,7 +608,7 @@ export function ExhumeView({
       {stage === "cancelled" && (
         <div
           data-testid="exhume-cancelled-notice"
-          className="crypt-well p-4 text-[var(--fg-ash)] text-xs space-y-3"
+          className="crypt-enter crypt-well p-4 text-[var(--fg-ash)] text-xs space-y-3"
         >
           <p className="font-semibold text-[var(--fg-bone)] flex items-center gap-2">
             <StateGlyph family="idle" variant="coffin" />

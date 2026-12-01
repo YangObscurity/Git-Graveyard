@@ -35,6 +35,11 @@ export interface CommandRowProps {
 
 export function CommandRow({ row, onViewOutput }: CommandRowProps) {
   const [outputOpen, setOutputOpen] = useState(false);
+  // Every row owns a unique output-box id so aria-controls always resolves to
+  // the region it controls, even when many rows render on one page. useId is
+  // SSR-safe and stable across renders, so hydration stays consistent.
+  const reactId = React.useId();
+  const outputBoxId = `command-row-output-box-${reactId}`;
 
   const statusLower = String(row.status || "").toLowerCase();
   const isRunning = statusLower === "running";
@@ -195,9 +200,17 @@ export function CommandRow({ row, onViewOutput }: CommandRowProps) {
             type="button"
             onClick={handleToggleOutput}
             data-testid="command-row-view-output"
-            className="crypt-btn-ghost crypt-btn-sm text-xs"
+            aria-expanded={outputOpen}
+            aria-controls={outputBoxId}
+            className="crypt-btn-ghost crypt-btn-sm text-xs inline-flex items-center gap-1.5"
           >
-            {outputOpen ? "Hide output" : "View output"}
+            <span
+              aria-hidden="true"
+              className="crypt-chevron inline-block transition-transform duration-200 motion-reduce:transition-none"
+            >
+              ▸
+            </span>
+            <span>{outputOpen ? "Hide output" : "View output"}</span>
           </button>
         </div>
       </div>
@@ -232,12 +245,18 @@ export function CommandRow({ row, onViewOutput }: CommandRowProps) {
         </div>
       )}
 
-      {/* Collapsible output display */}
-      {outputOpen && (
-        <div
-          data-testid="command-row-output-box"
-          className="pt-2 border-t border-[var(--border-hairline)] space-y-1.5"
-        >
+      {/* Collapsible output display. Kept mounted (toggled via data-open) so the
+          crypt-collapse height transition actually plays and aria-controls always
+          resolves to a real element. */}
+      <div
+        id={outputBoxId}
+        data-testid="command-row-output-box"
+        data-open={outputOpen ? "true" : "false"}
+        aria-hidden={!outputOpen}
+        inert={!outputOpen}
+        className="crypt-collapse pt-2 border-t border-[var(--border-hairline)]"
+      >
+        <div className="crypt-collapse__inner space-y-1.5">
           <div className="text-xs font-semibold text-[var(--fg-ash)]">
             Command Output / Log
           </div>
@@ -248,7 +267,7 @@ export function CommandRow({ row, onViewOutput }: CommandRowProps) {
             {row.output || row.errorExcerpt || "No output recorded for this command."}
           </pre>
         </div>
-      )}
+      </div>
     </div>
   );
 }

@@ -214,7 +214,7 @@ export function RecentRuns({ limit = 5, initialRuns }: RecentRunsProps) {
           <li
             key={run.runId}
             data-testid={`recent-run-${run.runId}`}
-            className="p-4 sm:px-5 sm:py-4 space-y-2.5 hover:bg-[var(--bg-slab-hover)] transition-colors"
+            className="p-4 sm:px-5 sm:py-4 space-y-2.5 hover:bg-[var(--bg-slab-hover)] transition-colors duration-200 motion-reduce:transition-none"
           >
             {/* Row 1: mascot inline with repo name + Recorded run badge */}
             <div className="flex items-center justify-between gap-2.5 min-w-0">
@@ -266,13 +266,15 @@ export function RecentRuns({ limit = 5, initialRuns }: RecentRunsProps) {
               <div className="flex items-center gap-2 shrink-0">
                 <Link
                   href={`/replay/${encodeURIComponent(run.runId)}`}
-                  className="crypt-btn-ghost crypt-btn-sm text-xs"
+                  transitionTypes={["ritual-forward"]}
+                  className="crypt-card-interactive crypt-btn-ghost crypt-btn-sm text-xs"
                 >
                   Replay
                 </Link>
                 <Link
                   href={`/runs/${encodeURIComponent(run.runId)}/relic`}
-                  className="crypt-btn-ghost crypt-btn-sm text-xs"
+                  transitionTypes={["ritual-forward"]}
+                  className="crypt-card-interactive crypt-btn-ghost crypt-btn-sm text-xs"
                 >
                   Relics
                 </Link>

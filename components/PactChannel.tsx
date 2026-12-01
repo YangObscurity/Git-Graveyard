@@ -114,7 +114,7 @@ export function PactChannel({
         {filteredMessages.length === 0 ? (
           <div
             data-testid="pact-channel-empty"
-            className="text-ash text-xs py-6 text-center"
+            className="crypt-enter text-ash text-xs py-6 text-center"
           >
             No messages in the Necromancer channel yet.
           </div>
@@ -125,7 +125,7 @@ export function PactChannel({
               <div
                 key={msg.id}
                 data-testid={`pact-channel-msg-${msg.id}`}
-                className={`p-3 rounded-md border space-y-1.5 ${
+                className={`crypt-enter p-3 rounded-md border space-y-1.5 transition-colors duration-200 motion-reduce:transition-none ${
                   isPrompt
                     ? "bg-neutral-800/70 border-white/10 border-r-2 border-r-amber-400/70 text-parchment"
                     : "bg-[var(--bg-slab)] border-[var(--border-hairline)] border-l-2 border-l-[var(--kiro-purple)] text-parchment"
