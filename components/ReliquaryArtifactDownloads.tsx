@@ -106,7 +106,7 @@ function RelicFileIcon({ kind }: { kind: string }) {
       : k === "patch"
       ? "text-[var(--state-risen-fg)]"
       : k === "spec"
-      ? "text-[var(--bone)]"
+      ? "text-[var(--fg-bone)]"
       : k === "report"
       ? "text-[var(--arcane-amber-bright)]"
       : "text-ash";

@@ -676,7 +676,7 @@ export function GateView() {
                   {submitting && (
                     <span
                       aria-hidden="true"
-                      className="crypt-spinner inline-block w-3.5 h-3.5 rounded-full border-2 border-current border-t-transparent animate-spin motion-reduce:animate-none"
+                      className="inline-block w-3.5 h-3.5 rounded-full border-2 border-current border-t-transparent animate-spin motion-reduce:animate-none"
                     />
                   )}
                   <span>{submitting ? "Submitting..." : "Start Live Run"}</span>

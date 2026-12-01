@@ -69,7 +69,10 @@ export function LegionRunControls({
     if (restoreStopFocusRef.current) {
       restoreStopFocusRef.current = false;
       const frame = requestAnimationFrame(() => {
-        stopBtnRef.current?.focus();
+        const btn = stopBtnRef.current;
+        if (btn && !btn.disabled) {
+          btn.focus();
+        }
       });
       return () => cancelAnimationFrame(frame);
     }
@@ -85,7 +88,10 @@ export function LegionRunControls({
     if (restoreKillFocusRef.current) {
       restoreKillFocusRef.current = false;
       const frame = requestAnimationFrame(() => {
-        killBtnRef.current?.focus();
+        const btn = killBtnRef.current;
+        if (btn && !btn.disabled) {
+          btn.focus();
+        }
       });
       return () => cancelAnimationFrame(frame);
     }
@@ -200,7 +206,7 @@ export function LegionRunControls({
               <button
                 type="button"
                 onClick={() => {
-                  restoreStopFocusRef.current = false;
+                  restoreStopFocusRef.current = true;
                   setShowStopConfirm(false);
                   void triggerControl("stop", onStop);
                 }}
@@ -257,7 +263,7 @@ export function LegionRunControls({
                 <button
                   type="button"
                   onClick={() => {
-                    restoreKillFocusRef.current = false;
+                    restoreKillFocusRef.current = true;
                     setShowKillConfirm(false);
                     void triggerControl("kill", onKill);
                   }}

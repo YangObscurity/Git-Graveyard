@@ -1487,4 +1487,49 @@ describe("Mounted React 19 DOM behavior (createRoot + React.act)", () => {
       }
     });
   });
+  it("LegionRunControls restores focus to the Stop run button after Confirm stop", async () => {
+    await withMountedEnv(async ({ doc, makeEvent, container, createRoot, flushRafs }) => {
+      const root = createRoot(container as unknown as HTMLElement);
+      try {
+        await React.act(async () => {
+          root.render(
+            <LegionRunControls
+              runId="run-stop-focus"
+              isPaused={false}
+              phase="legion"
+              onStop={() => {}}
+            />
+          );
+        });
+        const stopBtn = container.findButtonByText("Stop run");
+        assert.ok(stopBtn, "Stop run button renders initially");
+        stopBtn.focus();
+        assert.equal(doc.activeElement, stopBtn, "Stop run button can hold focus");
+
+        await React.act(async () => {
+          stopBtn.dispatchEvent(makeEvent("click", stopBtn));
+        });
+        const confirmBtn = container.findButtonByText("Confirm stop");
+        assert.ok(confirmBtn, "Confirm stop button appears inside the confirmation strip");
+
+        await React.act(async () => {
+          confirmBtn.dispatchEvent(makeEvent("click", confirmBtn));
+        });
+        await flushRafs();
+
+        const stopBtnAfter = container.findButtonByText("Stop run");
+        assert.ok(stopBtnAfter, "Stop run button re-renders after confirming");
+        assert.equal(
+          doc.activeElement,
+          stopBtnAfter,
+          "Focus returns to the Stop run button instead of dropping to document.body"
+        );
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+
 });
