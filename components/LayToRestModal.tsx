@@ -74,10 +74,14 @@ export function LayToRestModal({
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
 
-  const requestClose = useCallback(() => {
+  const requestClose = useCallback((afterClose?: () => void) => {
     if (closingRef.current) return;
+    // Keep/Discard pass their own outcome; Cancel, Escape, and backdrop fall
+    // back to onCancel. Resolving the callback here keeps the exit animation
+    // identical no matter which control started it.
+    const finalize = afterClose ?? cancelRef.current;
     if (isReducedMotionPreferred()) {
-      cancelRef.current();
+      finalize();
       return;
     }
     closingRef.current = true;
@@ -85,7 +89,7 @@ export function LayToRestModal({
     closeTimerRef.current = setTimeout(() => {
       closeTimerRef.current = null;
       if (mountedRef.current) {
-        cancelRef.current();
+        finalize();
       }
     }, LAY_TO_REST_CLOSE_MS);
   }, []);
@@ -203,7 +207,7 @@ export function LayToRestModal({
           <button
             type="button"
             data-testid="lay-to-rest-keep"
-            onClick={onKeep}
+            onClick={() => requestClose(onKeep)}
             disabled={closing}
             className="crypt-btn-ghost crypt-btn-sm"
           >
@@ -212,7 +216,7 @@ export function LayToRestModal({
           <button
             type="button"
             data-testid="lay-to-rest-discard"
-            onClick={onDiscard}
+            onClick={() => requestClose(onDiscard)}
             disabled={closing}
             className="crypt-btn-danger crypt-btn-sm"
           >
@@ -221,7 +225,7 @@ export function LayToRestModal({
           <button
             type="button"
             data-testid="lay-to-rest-cancel"
-            onClick={requestClose}
+            onClick={() => requestClose()}
             disabled={closing}
             className="crypt-btn-ghost crypt-btn-sm"
           >

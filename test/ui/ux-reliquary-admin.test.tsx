@@ -1225,6 +1225,160 @@ describe("AdminDashboard and KillSwitchModal UX interactions", () => {
       }
     });
   });
+
+  it("KillSwitchModal plays .is-closing on a clean confirm and calls onClose after the 240ms exit", async () => {
+    await withMountedDom(async ({ doc, FakeElement, clickEl, setInputValue, submitForm }) => {
+      const container = doc.createElement("div");
+      doc.body.appendChild(container);
+      const root = createRoot(container as unknown as HTMLElement);
+      let closeCount = 0;
+      const confirmed: string[] = [];
+      try {
+        await React.act(async () => {
+          root.render(
+            <KillSwitchModal
+              open
+              activeRunCount={1}
+              queuedRunCount={2}
+              onClose={() => {
+                closeCount += 1;
+              }}
+              onConfirm={async (level) => {
+                confirmed.push(level);
+                return true;
+              }}
+            />
+          );
+        });
+
+        const scrim = container.findByTestId("kill-switch-modal")!;
+        const selectHard = container.findByTestId("kill-switch-select-hard_kill")!;
+        const input = container.findByTestId("kill-switch-confirmation-input")!;
+        const form = container.findByTag("form")!;
+        assert.ok(scrim && selectHard && input && form);
+
+        await clickEl(selectHard);
+        await React.act(async () => {
+          setInputValue(input, "KILL 1 ACTIVE 2 QUEUED");
+          await Promise.resolve();
+        });
+        await submitForm(form);
+
+        assert.deepEqual(confirmed, ["hard_kill"]);
+        assert.ok(scrim.className.includes("is-closing"), "scrim plays .is-closing on success");
+        const panel = scrim.childNodes.find(
+          (child) => child instanceof FakeElement && child.className.includes("crypt-modal-panel")
+        ) as { className: string } | undefined;
+        assert.ok(panel?.className.includes("is-closing"), "panel plays .is-closing on success");
+        assert.equal(closeCount, 0, "onClose waits for the exit animation");
+
+        // A second submit while the exit animation runs is ignored.
+        await submitForm(form);
+        assert.deepEqual(confirmed, ["hard_kill"], "confirm does not re-fire while closing");
+        assert.equal(closeCount, 0);
+
+        await waitMs(KILL_SWITCH_CLOSE_MS + 40);
+        assert.equal(closeCount, 1, "onClose fires once after the exit animation");
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+
+  it("KillSwitchModal closes immediately under reduced motion without playing .is-closing", async () => {
+    await withMountedDom(async ({ doc, setInputValue, submitForm }) => {
+      const container = doc.createElement("div");
+      doc.body.appendChild(container);
+      const root = createRoot(container as unknown as HTMLElement);
+      let closeCount = 0;
+      try {
+        doc.documentElement.setAttribute("data-ui-reduced-motion", "true");
+        await React.act(async () => {
+          root.render(
+            <KillSwitchModal
+              open
+              activeRunCount={1}
+              queuedRunCount={2}
+              onClose={() => {
+                closeCount += 1;
+              }}
+              onConfirm={async () => true}
+            />
+          );
+        });
+        const input = container.findByTestId("kill-switch-confirmation-input")!;
+        const form = container.findByTag("form")!;
+        await React.act(async () => {
+          setInputValue(input, "PAUSE 2 QUEUED");
+          await Promise.resolve();
+        });
+        await submitForm(form);
+        assert.equal(closeCount, 1, "onClose fires immediately under reduced motion");
+        assert.ok(
+          !container.findByTestId("kill-switch-modal")?.className.includes("is-closing"),
+          "reduced motion skips the exit animation"
+        );
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+
+  it("KillSwitchModal stays open without .is-closing when the confirm is rejected or throws", async () => {
+    await withMountedDom(async ({ doc, setInputValue, submitForm }) => {
+      const container = doc.createElement("div");
+      doc.body.appendChild(container);
+      const root = createRoot(container as unknown as HTMLElement);
+      let closeCount = 0;
+      let mode: "false" | "throw" = "false";
+      try {
+        await React.act(async () => {
+          root.render(
+            <KillSwitchModal
+              open
+              activeRunCount={1}
+              queuedRunCount={2}
+              onClose={() => {
+                closeCount += 1;
+              }}
+              onConfirm={async () => {
+                if (mode === "throw") throw new Error("kill switch failed");
+                return false;
+              }}
+            />
+          );
+        });
+        const scrim = container.findByTestId("kill-switch-modal")!;
+        const input = container.findByTestId("kill-switch-confirmation-input")!;
+        const form = container.findByTag("form")!;
+
+        await React.act(async () => {
+          setInputValue(input, "PAUSE 2 QUEUED");
+          await Promise.resolve();
+        });
+        await submitForm(form);
+        assert.ok(!scrim.className.includes("is-closing"), "no .is-closing on a rejected confirm");
+        assert.equal(closeCount, 0, "onClose must not fire on a rejected confirm");
+
+        mode = "throw";
+        await React.act(async () => {
+          setInputValue(input, "PAUSE 2 QUEUED");
+          await Promise.resolve();
+        });
+        await submitForm(form);
+        assert.ok(!scrim.className.includes("is-closing"), "no .is-closing on a thrown confirm");
+        assert.equal(closeCount, 0, "onClose must not fire on a thrown confirm");
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------

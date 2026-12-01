@@ -49,16 +49,21 @@ export function LegionAskCard({
 }: LegionAskCardProps) {
   const [draft, setDraft] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const [liveNowMs, setLiveNowMs] = useState<number>(() =>
-    typeof referenceTimeMs === "number" ? referenceTimeMs : Date.now()
+  const [liveNowMs, setLiveNowMs] = useState<number | null>(() =>
+    typeof referenceTimeMs === "number" ? referenceTimeMs : null
   );
   const windowMsRef = useRef<number>(60_000);
 
   useEffect(() => {
-    if (typeof referenceTimeMs === "number" || !ask.expiresAt) {
+    if (typeof referenceTimeMs === "number") {
       return;
     }
+    // Seed the wall clock only after mount so SSR never calls Date.now() during
+    // the initial render, which would make the markup non-deterministic.
     setLiveNowMs(Date.now());
+    if (!ask.expiresAt) {
+      return;
+    }
     const interval = setInterval(() => setLiveNowMs(Date.now()), 1000);
     return () => clearInterval(interval);
   }, [ask.expiresAt, referenceTimeMs]);
@@ -67,7 +72,9 @@ export function LegionAskCard({
   const effectiveNow =
     typeof referenceTimeMs === "number" ? referenceTimeMs : liveNowMs;
   const diffMs =
-    typeof ask.expiresAt === "number" ? ask.expiresAt - effectiveNow : null;
+    typeof ask.expiresAt === "number" && effectiveNow !== null
+      ? ask.expiresAt - effectiveNow
+      : null;
   if (diffMs !== null && diffMs > windowMsRef.current) {
     windowMsRef.current = diffMs;
   }

@@ -188,7 +188,15 @@ export interface KillSwitchModalProps {
   activeRunCount?: number;
   queuedRunCount?: number;
   onClose?: () => void;
-  onConfirm?: (level: KillSwitchModalLevel, phrase: string) => void | Promise<void>;
+  /**
+   * Executes the kill switch. Resolve with `false` (or throw) to signal a
+   * failure that must keep the modal open; resolve with any other value (or
+   * nothing) to signal success and let the modal play its exit animation.
+   */
+  onConfirm?: (
+    level: KillSwitchModalLevel,
+    phrase: string
+  ) => void | boolean | Promise<void | boolean>;
   error?: string | null;
 }
 
@@ -339,12 +347,22 @@ export function KillSwitchModal({
     if (!armed || confirming || closingRef.current) return;
     if (!onConfirm) return;
     setConfirming(true);
+    // `onConfirm` may resolve to void (legacy callers), a boolean, or throw.
+    // Only a literal `false` or a thrown error means failure; everything else
+    // is a clean execution that should play the exit animation and close.
+    let succeeded = false;
     try {
-      await Promise.resolve(onConfirm(selected, phrase));
+      const result = await Promise.resolve(onConfirm(selected, phrase));
+      succeeded = result !== false;
+    } catch {
+      succeeded = false;
     } finally {
       if (mountedRef.current) {
         setConfirming(false);
       }
+    }
+    if (succeeded) {
+      requestClose();
     }
   };
 

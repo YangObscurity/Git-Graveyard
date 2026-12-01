@@ -312,7 +312,7 @@ export function AdminDashboard({
   async function handleKillSwitchConfirm(
     level: KillSwitchModalLevel,
     phrase: string
-  ): Promise<void> {
+  ): Promise<boolean> {
     setKillSwitchError(null);
     setKillSwitchResult(null);
     const result = await executeKillSwitch(level, phrase);
@@ -331,13 +331,16 @@ export function AdminDashboard({
         setKillSwitchError(result.message);
         announcePolite(`Kill switch failed: ${result.message}`);
       }
-      return;
+      return false;
     }
     const successMessage = `Kill switch executed: ${level}.`;
     setKillSwitchResult(successMessage);
     setKillAlarmRinging(true);
     announceAssertive(successMessage);
-    setKillSwitchOpen(false);
+    // Signal success without snapping the modal shut: KillSwitchModal plays its
+    // `.is-closing` exit animation and then calls onClose, which sets `killSwitchOpen`
+    // to false cleanly after the 240ms transition (or immediately under reduced motion).
+    return true;
   }
 
   /** Records the kill-switch previews, or marks them unavailable so the UI never shows 0. */

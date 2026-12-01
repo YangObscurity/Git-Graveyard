@@ -1276,6 +1276,97 @@ describe("Mounted React 19 DOM behavior (createRoot + React.act)", () => {
     });
   });
 
+  it("LayToRestModal plays .is-closing on Keep & Discard, blocks double-clicks, and fires callbacks after 240ms", async () => {
+    await withMountedEnv(async ({ doc, makeEvent, container, createRoot }) => {
+      const root = createRoot(container as unknown as HTMLElement);
+      const keepCalls: number[] = [];
+      const discardCalls: number[] = [];
+      try {
+        await React.act(async () => {
+          root.render(
+            <LayToRestModal
+              skeletonId="sk-dom-keep"
+              role="soul-stitcher"
+              onKeep={() => keepCalls.push(1)}
+              onDiscard={() => discardCalls.push(1)}
+              onCancel={() => {}}
+            />
+          );
+        });
+
+        const scrim = container.findByTestId("lay-to-rest-scrim")!;
+        const modal = container.findByTestId("lay-to-rest-modal")!;
+        const keepBtn = container.findByTestId("lay-to-rest-keep")!;
+        const discardBtn = container.findByTestId("lay-to-rest-discard")!;
+        const cancelBtn = container.findByTestId("lay-to-rest-cancel")!;
+        assert.ok(scrim && modal && keepBtn && discardBtn && cancelBtn);
+        assert.equal(keepBtn.disabled, false);
+        assert.equal(cancelBtn.disabled, false);
+
+        // Clicking Keep applies .is-closing immediately and disables every action.
+        await React.act(async () => {
+          keepBtn.dispatchEvent(makeEvent("click", keepBtn));
+        });
+        assert.ok(scrim.className.includes("is-closing"), "scrim enters .is-closing on Keep");
+        assert.ok(modal.className.includes("is-closing"), "panel enters .is-closing on Keep");
+        assert.equal(keepBtn.disabled, true, "Keep disabled while closing");
+        assert.equal(discardBtn.disabled, true, "Discard disabled while closing");
+        assert.equal(cancelBtn.disabled, true, "Cancel disabled while closing");
+
+        // Double-clicks during the exit animation must not fire a second callback.
+        await React.act(async () => {
+          keepBtn.dispatchEvent(makeEvent("click", keepBtn));
+          discardBtn.dispatchEvent(makeEvent("click", discardBtn));
+        });
+        assert.equal(keepCalls.length, 0, "onKeep waits for the exit animation");
+        assert.equal(discardCalls.length, 0, "a second click is ignored while closing");
+
+        await React.act(async () => {
+          await new Promise((r) => setTimeout(r, LAY_TO_REST_CLOSE_MS + 40));
+        });
+        assert.equal(keepCalls.length, 1, "onKeep fires exactly once after the animation");
+        assert.equal(discardCalls.length, 0, "the discarded path never fires");
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+
+  it("LayToRestModal fires Keep/Discard immediately under reduced motion without .is-closing", async () => {
+    await withMountedEnv(async ({ doc, makeEvent, container, createRoot }) => {
+      const root = createRoot(container as unknown as HTMLElement);
+      const discardCalls: number[] = [];
+      try {
+        doc.documentElement.setAttribute("data-ui-reduced-motion", "true");
+        await React.act(async () => {
+          root.render(
+            <LayToRestModal
+              skeletonId="sk-dom-discard"
+              onKeep={() => {}}
+              onDiscard={() => discardCalls.push(1)}
+              onCancel={() => {}}
+            />
+          );
+        });
+        const discardBtn = container.findByTestId("lay-to-rest-discard")!;
+        await React.act(async () => {
+          discardBtn.dispatchEvent(makeEvent("click", discardBtn));
+        });
+        assert.equal(discardCalls.length, 1, "onDiscard fires immediately under reduced motion");
+        assert.ok(
+          !container.findByTestId("lay-to-rest-scrim")?.className.includes("is-closing"),
+          "reduced motion skips the exit animation"
+        );
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+
   it("LegionSkeletonCard composer submit restores focus and opening Interrupt closes composer", async () => {
     await withMountedEnv(async ({ doc, makeEvent, container, createRoot, flushRafs }) => {
       const root = createRoot(container as unknown as HTMLElement);
