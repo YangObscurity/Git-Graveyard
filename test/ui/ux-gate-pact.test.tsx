@@ -23,6 +23,7 @@ import {
   copyReceiptValue,
   RECEIPT_VIEWER_FOCUSABLE_SELECTOR,
   RECEIPT_COPY_RESET_MS,
+  RECEIPT_VIEWER_CLOSE_MS,
 } from "@/components/ReceiptViewer";
 import { GateView, computeGateSealState } from "@/components/GateView";
 import { ExhumeView } from "@/components/ExhumeView";
@@ -1211,7 +1212,7 @@ function createMinimalDomEnv() {
 }
 
 describe("ReceiptViewer mounted DOM behaviour (React 19 createRoot)", () => {
-  it("moves focus in, traps Tab/Shift+Tab, dismisses on Escape and backdrop only, copies with timer reset, and restores focus", async () => {
+  it("moves focus in, traps Tab/Shift+Tab, closes via Escape/backdrop with the .is-closing animation (immediate under reduced motion), copies with timer reset, and cleans up on unmount", async () => {
     const { doc, win, winListeners, makeEvent } = createMinimalDomEnv();
     const prevWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
     const prevDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
@@ -1298,17 +1299,44 @@ describe("ReceiptViewer mounted DOM behaviour (React 19 createRoot)", () => {
       assert.equal(shiftTab.defaultPrevented, true);
       assert.equal(doc.activeElement, focusables[2]);
 
-      // 3. Backdrop mousedown closes; panel mousedown does not.
+      // 3. Backdrop mousedown plays the `.is-closing` exit animation on both the
+      //    scrim and the panel, then closes after RECEIPT_VIEWER_CLOSE_MS.
+      //    A mousedown inside the panel must never close.
       panel.dispatchEvent(makeEvent("mousedown", panel));
       assert.equal(closeCalls, 0, "clicking inside panel must not close");
-      overlay.dispatchEvent(makeEvent("mousedown", overlay));
-      assert.equal(closeCalls, 1, "clicking scrim backdrop must close");
+      await React.act(async () => {
+        overlay.dispatchEvent(makeEvent("mousedown", overlay));
+      });
+      assert.equal(closeCalls, 0, "backdrop close waits for the exit animation");
+      assert.ok(
+        overlay.className.includes("is-closing"),
+        "scrim enters .is-closing before unmount"
+      );
+      assert.ok(
+        panel.className.includes("is-closing"),
+        "panel enters .is-closing before unmount"
+      );
+      await React.act(async () => {
+        await new Promise((r) => setTimeout(r, RECEIPT_VIEWER_CLOSE_MS + 40));
+      });
+      assert.equal(closeCalls, 1, "backdrop mousedown must close after the animation");
+      assert.ok(
+        !overlay.className.includes("is-closing"),
+        "is-closing is cleared once the close resolves"
+      );
 
-      // 4. Escape key calls onClose and stops propagation.
+      // 4. Escape stops propagation and closes through the same animated path.
       const esc = makeEvent("keydown", panel, { key: "Escape" });
-      win.dispatchEvent(esc);
+      await React.act(async () => {
+        win.dispatchEvent(esc);
+      });
       assert.equal(esc.propagationStopped, true);
-      assert.equal(closeCalls, 2, "Escape must invoke onClose");
+      assert.ok(panel.className.includes("is-closing"), "Escape enters .is-closing");
+      assert.equal(closeCalls, 1, "Escape close waits for the exit animation");
+      await React.act(async () => {
+        await new Promise((r) => setTimeout(r, RECEIPT_VIEWER_CLOSE_MS + 40));
+      });
+      assert.equal(closeCalls, 2, "Escape must invoke onClose after the animation");
 
       // 5. Clicking Copy snippet writes to clipboard, updates status, and resets after RECEIPT_COPY_RESET_MS.
       await React.act(async () => {
@@ -1322,11 +1350,38 @@ describe("ReceiptViewer mounted DOM behaviour (React 19 createRoot)", () => {
       });
       assert.equal(copyBtn.getAttribute("data-copy-status"), "idle");
 
-      // 6. Unmounting cleans up keydown listener and restores focus to triggerBtn.
+      // 6. Under data-ui-reduced-motion="true" every close path resolves
+      //    immediately and never applies `.is-closing`.
+      doc.documentElement.setAttribute("data-ui-reduced-motion", "true");
+      await React.act(async () => {
+        win.dispatchEvent(makeEvent("keydown", panel, { key: "Escape" }));
+      });
+      assert.equal(closeCalls, 3, "reduced motion closes immediately");
+      assert.ok(
+        !panel.className.includes("is-closing"),
+        "no exit animation under reduced motion"
+      );
+      doc.documentElement.removeAttribute("data-ui-reduced-motion");
+
+      // 7. Unmounting mid-animation clears the pending close timer, so no late
+      //    onClose fires, the keydown listener is removed, and focus restores.
+      await React.act(async () => {
+        win.dispatchEvent(makeEvent("keydown", panel, { key: "Escape" }));
+      });
+      assert.equal(closeCalls, 3, "animated close is pending, not yet resolved");
+      assert.ok(panel.className.includes("is-closing"));
       await React.act(async () => {
         root!.unmount();
       });
       mounted = false;
+      await React.act(async () => {
+        await new Promise((r) => setTimeout(r, RECEIPT_VIEWER_CLOSE_MS + 40));
+      });
+      assert.equal(
+        closeCalls,
+        3,
+        "pending close timer must be cleared on unmount (no late onClose)"
+      );
       assert.equal(
         winListeners.get("keydown")?.size ?? 0,
         0,

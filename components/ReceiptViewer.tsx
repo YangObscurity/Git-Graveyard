@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import type {
   SignalChip as SignalChipType,
   Receipt,
@@ -15,6 +15,28 @@ export const RECEIPT_VIEWER_FOCUSABLE_SELECTOR =
 
 /** How long the "Copied" confirmation stays before resetting (ms). */
 export const RECEIPT_COPY_RESET_MS = 2000;
+
+/** Duration of the modal exit animation in `styles/motion.css` (ms). */
+export const RECEIPT_VIEWER_CLOSE_MS = 240;
+
+/** True when reduced motion is active from the OS or the app toggle. SSR-safe. */
+function prefersReceiptReducedMotion(): boolean {
+  if (typeof document !== "undefined") {
+    if (
+      document.documentElement?.getAttribute("data-ui-reduced-motion") === "true"
+    ) {
+      return true;
+    }
+  }
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    try {
+      return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
 
 /**
  * Returns the focusable elements inside a receipt dialog container, in DOM
@@ -92,9 +114,50 @@ export function ReceiptViewer({
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const previousActiveRef = useRef<HTMLElement | null>(null);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const closingRef = useRef<boolean>(false);
+  const mountedRef = useRef<boolean>(true);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const [closing, setClosing] = useState<boolean>(false);
   const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">(
     "idle"
   );
+
+  // Clear any in-flight exit timer when the viewer unmounts so a pending
+  // close can never fire against a torn-down tree.
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (closeTimerRef.current) {
+        clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+      closingRef.current = false;
+    };
+  }, []);
+
+  // Every close path routes through here: play the `.is-closing` exit animation
+  // on both the scrim and the panel, then invoke `onClose` after the exit
+  // animation — or immediately when reduced motion is preferred. The
+  // `closingRef` / timer guard prevents a double-close mid-animation.
+  const requestClose = useCallback(() => {
+    if (!onCloseRef.current) return;
+    if (closingRef.current || closeTimerRef.current) return;
+    if (prefersReceiptReducedMotion()) {
+      onCloseRef.current();
+      return;
+    }
+    closingRef.current = true;
+    setClosing(true);
+    closeTimerRef.current = setTimeout(() => {
+      closeTimerRef.current = null;
+      closingRef.current = false;
+      if (mountedRef.current) setClosing(false);
+      onCloseRef.current?.();
+    }, RECEIPT_VIEWER_CLOSE_MS);
+  }, []);
 
   // Copy confirmation auto-resets after 2s; the timer is cleared on unmount.
   useEffect(() => {
@@ -134,7 +197,7 @@ export function ReceiptViewer({
       if (receiptViewerClosesOnEscape(event.key)) {
         if (onClose) {
           event.stopPropagation();
-          onClose();
+          requestClose();
         }
         return;
       }
@@ -157,7 +220,7 @@ export function ReceiptViewer({
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose, chip, receipt]);
+  }, [onClose, requestClose, chip, receipt]);
 
   if (!chip && !receipt) {
     return null;
@@ -187,10 +250,12 @@ export function ReceiptViewer({
   return (
     <div
       data-testid="receipt-viewer-overlay"
-      className="crypt-modal-scrim fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xs"
+      className={`crypt-modal-scrim${
+        closing ? " is-closing" : ""
+      } fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xs`}
       onMouseDown={(event) => {
         if (receiptViewerBackdropCloses(event.target, event.currentTarget)) {
-          onClose?.();
+          requestClose();
         }
       }}
     >
@@ -202,7 +267,9 @@ export function ReceiptViewer({
         data-testid="receipt-viewer"
         data-ui-element="receipt-viewer"
         data-ui-state={uiState}
-        className="crypt-modal-panel crypt-panel-engraved w-full max-w-2xl p-6 space-y-4 font-mono text-[var(--fg-parchment)] shadow-2xl"
+        className={`crypt-modal-panel${
+          closing ? " is-closing" : ""
+        } crypt-panel-engraved w-full max-w-2xl p-6 space-y-4 font-mono text-[var(--fg-parchment)] shadow-2xl`}
       >
         <div className="flex items-center justify-between gap-3 pb-3 border-b border-[var(--border-hairline)]">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -218,7 +285,7 @@ export function ReceiptViewer({
             <button
               ref={closeButtonRef}
               type="button"
-              onClick={onClose}
+              onClick={requestClose}
               data-testid="receipt-viewer-close"
               className="crypt-btn-ghost crypt-btn-sm text-xs shrink-0"
             >
@@ -302,7 +369,7 @@ export function ReceiptViewer({
           {onClose && (
             <button
               type="button"
-              onClick={onClose}
+              onClick={requestClose}
               className="crypt-btn-ghost crypt-btn-sm text-xs"
             >
               Dismiss

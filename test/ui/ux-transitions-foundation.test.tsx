@@ -59,7 +59,7 @@ describe("RitualStageTransition stage wrapper", () => {
     }
   });
 
-  it("configures directional classes and a none default with a safe fallback", () => {
+  it("resolves React.ViewTransition directly and configures directional classes with a none default", () => {
     const src = read("components/ui/RitualStageTransition.tsx");
     assert.ok(src.includes("ViewTransition"), "must use the React ViewTransition");
     assert.ok(src.includes("ritual-forward"), "must declare ritual-forward class");
@@ -68,8 +68,12 @@ describe("RitualStageTransition stage wrapper", () => {
     assert.ok(/enter=\{/.test(src), "must pass an enter class map");
     assert.ok(/exit=\{/.test(src), "must pass an exit class map");
     assert.ok(
-      src.includes("return <>{children}</>"),
-      "must fall back to a fragment when ViewTransition is unavailable"
+      /React as[\s\S]*?\)\.ViewTransition/.test(src),
+      "must resolve ViewTransition directly from the React namespace"
+    );
+    assert.ok(
+      !/if\s*\(\s*!ViewTransition/.test(src),
+      "must not carry an unreachable ViewTransition fallback branch"
     );
   });
 

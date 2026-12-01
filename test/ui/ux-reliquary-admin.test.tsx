@@ -1263,15 +1263,8 @@ describe("Owned components comply with redline policies", () => {
     for (const name of ownedComponents) {
       const src = readComponent(name);
       assert.equal(forbiddenToolRe.test(src), false, `${name} must not contain forbidden strings`);
-      const sanitizedSrc =
-        name === "ReliquaryArtifactDownloads"
-          ? src.replace(
-              'k === "spec"\n      ? "text-[var(--spectral-violet)]"',
-              ""
-            )
-          : src;
       assert.equal(
-        purpleTextRe.test(sanitizedSrc),
+        purpleTextRe.test(src),
         false,
         `${name} must not use purple text classes`
       );

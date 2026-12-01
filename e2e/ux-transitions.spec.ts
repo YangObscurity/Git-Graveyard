@@ -56,6 +56,57 @@ test.describe("UX Transitions, Interactive Controls & Reduced Motion", () => {
   }) => {
     const { pageErrors, consoleErrors } = attachErrorListeners(page);
 
+    // Instrument the View Transitions API before any navigation. The wrapper
+    // delegates to the real `document.startViewTransition` (so real transitions
+    // still run) and records each invocation plus any directional `types` passed
+    // through the `{ update, types }` options object. Counts accumulate in
+    // sessionStorage so client-side <Link> navigations are all captured.
+    await page.addInitScript(() => {
+      const proto = Document.prototype as unknown as {
+        startViewTransition?: (options?: unknown) => unknown;
+      };
+      const w = window as unknown as { __vtSupported?: boolean };
+      w.__vtSupported = typeof proto.startViewTransition === "function";
+
+      const readCalls = (): { types: string[] | null }[] => {
+        try {
+          const raw = window.sessionStorage.getItem("__vtCalls");
+          return raw ? (JSON.parse(raw) as { types: string[] | null }[]) : [];
+        } catch {
+          return [];
+        }
+      };
+      const writeCalls = (calls: { types: string[] | null }[]) => {
+        try {
+          window.sessionStorage.setItem("__vtCalls", JSON.stringify(calls));
+        } catch {
+          /* ignore storage failures */
+        }
+      };
+
+      if (w.__vtSupported) {
+        const original = proto.startViewTransition!;
+        proto.startViewTransition = function (
+          this: Document,
+          options?: unknown
+        ): unknown {
+          let types: string[] | null = null;
+          if (options && typeof options === "object") {
+            const maybeTypes = (options as { types?: unknown }).types;
+            if (Array.isArray(maybeTypes)) {
+              types = maybeTypes.filter(
+                (t): t is string => typeof t === "string"
+              );
+            }
+          }
+          const calls = readCalls();
+          calls.push({ types });
+          writeCalls(calls);
+          return original.call(this, options);
+        };
+      }
+    });
+
     // 1. Gate (/)
     await page.goto("/");
     await expect(page.getByTestId("gate-view")).toBeVisible();
@@ -85,6 +136,35 @@ test.describe("UX Transitions, Interactive Controls & Reduced Motion", () => {
     await expect(page).toHaveURL(/\/built-with-kiro$/);
     await expect(page.getByTestId("built-with-kiro-view")).toBeVisible();
     await expectCryptNavTransitionName(page, "built-with-kiro");
+
+    // 6. Cross-page <Link> navigation actually drove the View Transitions API:
+    //    at least one transition fired and a directional type was observed.
+    const viewTransitions = await page.evaluate(() => {
+      let calls: { types: string[] | null }[] = [];
+      try {
+        calls = JSON.parse(window.sessionStorage.getItem("__vtCalls") || "[]");
+      } catch {
+        calls = [];
+      }
+      return {
+        supported: Boolean(
+          (window as unknown as { __vtSupported?: boolean }).__vtSupported
+        ),
+        calls,
+      };
+    });
+
+    if (viewTransitions.supported) {
+      expect(viewTransitions.calls.length).toBeGreaterThan(0);
+      const directionalTypes = viewTransitions.calls.flatMap(
+        (call) => call.types ?? []
+      );
+      expect(
+        directionalTypes.some(
+          (type) => type === "ritual-forward" || type === "ritual-back"
+        )
+      ).toBe(true);
+    }
 
     expect(pageErrors).toEqual([]);
     expect(consoleErrors).toEqual([]);
@@ -148,6 +228,18 @@ test.describe("UX Transitions, Interactive Controls & Reduced Motion", () => {
 
     const allFilterBtn = page.getByRole("button", { name: /^All \(/ });
     const partialFilterBtn = page.getByRole("button", { name: "Partial", exact: true });
+
+    // With the "All" filter still active, a non-matching query hides every row
+    // and the Clear control restores the recorded row without touching filters.
+    await expect(allFilterBtn).toHaveAttribute("aria-pressed", "true");
+    await searchInput.fill("no-matching-repository-xyz");
+    await expect(recordedRow).toHaveCount(0);
+    await expect(clearSearchBtn).toBeVisible();
+    await clearSearchBtn.click();
+    await expect(searchInput).toHaveValue("");
+    await expect(recordedRow).toBeVisible();
+
+    // "Partial" filter + a non-matching query -> Reset filters restores all rows.
     await partialFilterBtn.click();
     await expect(partialFilterBtn).toHaveAttribute("aria-pressed", "true");
 
@@ -264,6 +356,13 @@ test.describe("UX Transitions, Interactive Controls & Reduced Motion", () => {
     await expect(modal).toBeVisible();
     await expect(modal).toHaveAttribute("role", "dialog");
     await expect(page.getByTestId("close-output-modal")).toBeFocused();
+
+    // Copy feedback inside the open modal (clipboard permissions are already
+    // granted on this context), asserted before the modal is dismissed.
+    const copyOutputBtn = modal.getByTestId("copy-output-button");
+    await copyOutputBtn.click();
+    await expect(copyOutputBtn).toHaveAttribute("data-copy-status", "copied");
+    await expect(copyOutputBtn).toHaveText("Copied");
 
     await page.keyboard.press("Escape");
     await expect(modal).toHaveCount(0);
