@@ -504,8 +504,14 @@ export function ReplayPlayer({
     function onKeyDown(e: KeyboardEvent) {
       if (isShortcutsDisabled()) return;
       const target = e.target as HTMLElement | null;
-      // Keys pressed inside the stage are handled by its own timeline.
-      if (target && typeof target.closest === "function" && target.closest('[data-testid="replay-stage"]')) {
+      // Keys pressed on interactive controls inside the stage are handled by the stage/timeline;
+      // allow global shortcuts when focus rests on the programmatic stage container itself.
+      if (
+        target &&
+        typeof target.closest === "function" &&
+        target.closest('[data-testid="replay-stage"]') &&
+        target.getAttribute?.("data-testid") !== "replay-stage"
+      ) {
         return;
       }
       if (
