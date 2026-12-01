@@ -46,6 +46,7 @@ import {
   computeKillSwitchPhraseProgress,
   killSwitchPhraseLiveAnnouncement,
 } from "@/components/KillSwitchModal";
+import { AriaAnnouncer, AriaAnnouncerProvider } from "@/components/a11y/AriaAnnouncer";
 import type { EvidenceBundle } from "@/lib/evidence/evidence-service";
 
 function render(el: React.ReactElement): string {
@@ -724,11 +725,75 @@ describe("ReliquaryBeforeAfterTable locked markup and modal semantics", () => {
         const liveStatus = modal.findByRole("status");
         assert.ok(liveStatus?.textContent.includes("Copied output"));
 
-        // Repeat click clears briefly then re-announces
-        await clickEl(copyBtn);
-        await waitMs(25);
-        assert.equal(copiedTexts.length, 2);
-        assert.ok(liveStatus?.textContent.includes("Copied output"));
+        // Repeat click: drive the announcer tick by hand so both the aria-live
+        // clear phase and the re-announcement are asserted deterministically.
+        let resolveRepeatCopy: ((value: void) => void) | null = null;
+        Object.defineProperty(globalThis, "navigator", {
+          configurable: true,
+          value: {
+            clipboard: {
+              writeText: (value: string) => {
+                copiedTexts.push(value);
+                return new Promise<void>((resolve) => {
+                  resolveRepeatCopy = resolve;
+                });
+              },
+            },
+          },
+        });
+        const realSetTimeout = globalThis.setTimeout;
+        let announceTick: (() => void) | null = null;
+        Object.defineProperty(globalThis, "setTimeout", {
+          configurable: true,
+          writable: true,
+          value: (handler: (...args: unknown[]) => void, timeout?: number, ...rest: unknown[]) => {
+            if (timeout === 10 && typeof handler === "function") {
+              announceTick = handler as () => void;
+              return 0 as unknown as ReturnType<typeof setTimeout>;
+            }
+            return (
+              realSetTimeout as (
+                h: (...args: unknown[]) => void,
+                t?: number,
+                ...r: unknown[]
+              ) => ReturnType<typeof setTimeout>
+            )(handler, timeout, ...rest);
+          },
+        });
+        try {
+          await clickEl(copyBtn);
+          assert.equal(copiedTexts.length, 2, "the second copy writes to the clipboard");
+          assert.ok(
+            liveStatus?.textContent.includes("Copied output"),
+            "the prior announcement stands while the repeat copy is still pending"
+          );
+
+          (resolveRepeatCopy as ((value: void) => void) | null)?.();
+          await Promise.resolve();
+          await Promise.resolve();
+          await Promise.resolve();
+          await React.act(async () => {});
+          assert.equal(
+            liveStatus?.textContent,
+            "",
+            "aria-live clears as soon as the repeat copy settles"
+          );
+          assert.ok(announceTick, "the announcer tick was scheduled after the clear");
+
+          await React.act(async () => {
+            announceTick?.();
+          });
+          assert.ok(
+            liveStatus?.textContent.includes("Copied output"),
+            "aria-live re-announces the second copy once the announcer tick fires"
+          );
+        } finally {
+          Object.defineProperty(globalThis, "setTimeout", {
+            configurable: true,
+            writable: true,
+            value: realSetTimeout,
+          });
+        }
 
         // 4. Escape stops propagation and starts .is-closing transition; reduced-motion closes immediately
         doc.documentElement.setAttribute("data-ui-reduced-motion", "true");
@@ -760,6 +825,114 @@ describe("ReliquaryBeforeAfterTable locked markup and modal semantics", () => {
       }
     });
   });
+  it("disables copy-output-button and never copies the placeholder when a cell has no output", async () => {
+    await withMountedDom(async ({ doc, copiedTexts, clickEl }) => {
+      const container = doc.createElement("div");
+      doc.body.appendChild(container);
+      const root = createRoot(container as unknown as HTMLElement);
+
+      try {
+        await React.act(async () => {
+          root.render(
+            <ReliquaryBeforeAfterTable installBefore={{ status: "failed", exitCode: 1 }} />
+          );
+        });
+
+        const trigger = container.findByTestId("view-output-install-before");
+        assert.ok(trigger);
+        await clickEl(trigger);
+
+        const output = container.findByTestId("output-content");
+        assert.equal(
+          output?.textContent,
+          "No output recorded.",
+          "the empty-output placeholder is still shown in the preview"
+        );
+
+        const copyBtn = container.findByTestId("copy-output-button");
+        assert.ok(copyBtn);
+        assert.equal(copyBtn.disabled, true, "the copy button is disabled without recorded output");
+
+        await clickEl(copyBtn);
+        assert.equal(copiedTexts.length, 0, "the placeholder text is never copied to the clipboard");
+        assert.equal(copyBtn.getAttribute("data-copy-status"), "idle");
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+
+  it("discards a stale clipboard result when the inspected row changes mid-copy", async () => {
+    await withMountedDom(async ({ doc, copiedTexts, clickEl }) => {
+      const container = doc.createElement("div");
+      doc.body.appendChild(container);
+      const root = createRoot(container as unknown as HTMLElement);
+      let resolveClipboard: ((value: void) => void) | null = null;
+      Object.defineProperty(globalThis, "navigator", {
+        configurable: true,
+        value: {
+          clipboard: {
+            writeText: (value: string) => {
+              copiedTexts.push(value);
+              return new Promise<void>((resolve) => {
+                resolveClipboard = resolve;
+              });
+            },
+          },
+        },
+      });
+
+      try {
+        await React.act(async () => {
+          root.render(
+            <ReliquaryBeforeAfterTable
+              installBefore={{ status: "failed", exitCode: 1, output: "before-log" }}
+              installAfter={{ status: "passed", exitCode: 0, output: "after-log" }}
+            />
+          );
+        });
+
+        // Start a copy on the Before cell that stays in flight.
+        const beforeTrigger = container.findByTestId("view-output-install-before");
+        assert.ok(beforeTrigger);
+        await clickEl(beforeTrigger);
+        const copyBefore = container.findByTestId("copy-output-button");
+        assert.ok(copyBefore);
+        await clickEl(copyBefore);
+        assert.equal(copiedTexts.length, 1, "the first copy request was issued");
+
+        // Switch the dialog to the After cell while the clipboard write is pending.
+        const afterTrigger = container.findByTestId("view-output-install-after");
+        assert.ok(afterTrigger);
+        await clickEl(afterTrigger);
+        const copyAfter = container.findByTestId("copy-output-button");
+        assert.ok(copyAfter);
+
+        // Settle the stale write; it must not overwrite the new cell's status.
+        (resolveClipboard as ((value: void) => void) | null)?.();
+        await Promise.resolve();
+        await Promise.resolve();
+        await React.act(async () => {});
+        assert.equal(
+          copyAfter.getAttribute("data-copy-status"),
+          "idle",
+          "a stale copy result does not overwrite the newly opened cell"
+        );
+        assert.equal(
+          container.findByTestId("output-modal")?.findByRole("status")?.textContent ?? "",
+          "",
+          "a stale copy result is not announced"
+        );
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+
 });
 
 // ---------------------------------------------------------------------------
@@ -1089,8 +1262,12 @@ describe("BuiltWithKiroView & BuiltWithKiroEvidence reveals, expand, and commit 
     const viewHtml = render(<BuiltWithKiroView bundle={bundle} />);
     assert.ok(viewHtml.includes("crypt-reveal"));
 
-    const revealMatch = MOTION_CSS.match(/@keyframes\s+reveal-rise\s*\{[^}]*\}/);
+    const revealMatch = MOTION_CSS.match(/@keyframes\s+reveal-rise\s*\{[\s\S]*?\}\s*\}/);
     assert.ok(revealMatch, "reveal-rise keyframe must exist");
+    assert.ok(
+      /from\s*\{[\s\S]*?\}/.test(revealMatch[0]) && /to\s*\{[\s\S]*?\}/.test(revealMatch[0]),
+      "reveal-rise must be inspected across both its from and to frames"
+    );
     assert.ok(!/opacity\s*:/.test(revealMatch[0]), "reveal-rise must never animate opacity");
 
     await withMountedDom(async ({ doc, copiedTexts, clickEl }) => {
@@ -1278,6 +1455,9 @@ describe("AdminDashboard and KillSwitchModal UX interactions", () => {
               }}
               onConfirm={async (level, phrase) => {
                 confirmed.push({ level, phrase });
+                // Signal a rejected confirm so the modal stays open and keeps the
+                // selected level and typed phrase for a retry.
+                return false;
               }}
             />
           );
@@ -1305,7 +1485,8 @@ describe("AdminDashboard and KillSwitchModal UX interactions", () => {
         assert.equal(phraseStatus.getAttribute("data-match-status"), "matching");
         assert.equal(phraseLive.textContent, "");
 
-        // Full phrase arms Execute and announces once; submit preserves selected/typed for retry
+        // Full phrase arms Execute and announces once; a rejected submit keeps the
+        // selected level and typed phrase for retry.
         await React.act(async () => {
           setInputValue(input, "KILL 1 ACTIVE 2 QUEUED");
           await Promise.resolve();
@@ -1443,6 +1624,7 @@ describe("AdminDashboard and KillSwitchModal UX interactions", () => {
       const root = createRoot(container as unknown as HTMLElement);
       let closeCount = 0;
       let mode: "false" | "throw" = "false";
+      const invocations: Array<"false" | "throw"> = [];
       try {
         await React.act(async () => {
           root.render(
@@ -1454,6 +1636,7 @@ describe("AdminDashboard and KillSwitchModal UX interactions", () => {
                 closeCount += 1;
               }}
               onConfirm={async () => {
+                invocations.push(mode);
                 if (mode === "throw") throw new Error("kill switch failed");
                 return false;
               }}
@@ -1469,6 +1652,7 @@ describe("AdminDashboard and KillSwitchModal UX interactions", () => {
           await Promise.resolve();
         });
         await submitForm(form);
+        assert.deepEqual(invocations, ["false"], "the rejected confirm actually executed");
         assert.ok(!scrim.className.includes("is-closing"), "no .is-closing on a rejected confirm");
         assert.equal(closeCount, 0, "onClose must not fire on a rejected confirm");
 
@@ -1478,6 +1662,7 @@ describe("AdminDashboard and KillSwitchModal UX interactions", () => {
           await Promise.resolve();
         });
         await submitForm(form);
+        assert.deepEqual(invocations, ["false", "throw"], "both failure modes actually executed");
         assert.ok(!scrim.className.includes("is-closing"), "no .is-closing on a thrown confirm");
         assert.equal(closeCount, 0, "onClose must not fire on a thrown confirm");
       } finally {
@@ -1487,6 +1672,275 @@ describe("AdminDashboard and KillSwitchModal UX interactions", () => {
       }
     });
   });
+  it("does not re-announce admin errors that the role=alert banner already announces", async () => {
+    // A mounted AriaAnnouncer exposes the polite live region, so we can prove the
+    // error banners are the single source of the announcement (no double-speak).
+    await withMountedDom(async ({ doc, submitForm }) => {
+      const container = doc.createElement("div");
+      doc.body.appendChild(container);
+      const root = createRoot(container as unknown as HTMLElement);
+
+      try {
+        await React.act(async () => {
+          root.render(
+            <AriaAnnouncerProvider>
+              <AriaAnnouncer />
+              <AdminDashboard authenticated={false} />
+            </AriaAnnouncerProvider>
+          );
+        });
+
+        const form = container.findByTag("form");
+        assert.ok(form);
+        await submitForm(form);
+        await waitMs(25);
+
+        const alert = container.findByTestId("admin-signin-error");
+        assert.ok(alert, "the sign-in error banner is present");
+        assert.equal(alert.getAttribute("role"), "alert");
+        const polite = container.findByTestId("aria-announcer-polite");
+        assert.equal(
+          polite?.textContent ?? "",
+          "",
+          "the sign-in failure is not also pushed to the polite live region"
+        );
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+
+  it("keeps a newly opened redact form when an earlier run's async redact settles", async () => {
+    const originalFetch = globalThis.fetch;
+    let resolveRedact: ((res: Response) => void) | null = null;
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/admin/runs/run-adm-a" && init?.method === "POST") {
+        return new Promise<Response>((resolve) => {
+          resolveRedact = resolve;
+        });
+      }
+      if (url === "/api/admin/runs") {
+        return Promise.resolve(
+          new Response(JSON.stringify({ ok: true, runs: [] }), { status: 200 })
+        );
+      }
+      return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    }) as typeof fetch;
+
+    try {
+      await withMountedDom(async ({ doc, clickEl, setInputValue, submitForm }) => {
+        const container = doc.createElement("div");
+        doc.body.appendChild(container);
+        const root = createRoot(container as unknown as HTMLElement);
+
+        try {
+          await React.act(async () => {
+            root.render(
+              <AdminDashboard
+                authenticated
+                actor={{ id: "owner", role: "owner" }}
+                inviteCodes={[]}
+                activeRunCount={0}
+                queuedRunCount={0}
+                runs={[
+                  { runId: "run-adm-a", repository: "owner/a", phase: "done", outcome: "resurrected" },
+                  { runId: "run-adm-b", repository: "owner/b", phase: "done", outcome: "resurrected" },
+                ]}
+              />
+            );
+          });
+
+          // Open run A's redact form, type a valid field, and submit (the request hangs).
+          const redactA = container.findByTestId("admin-redact-run-adm-a");
+          assert.ok(redactA);
+          await clickEl(redactA);
+          assert.equal(
+            doc.getElementById("admin-redact-panel-run-adm-a")?.getAttribute("data-open"),
+            "true"
+          );
+          const fieldsA = container.findByTestId("admin-redact-fields-input-run-adm-a");
+          assert.ok(fieldsA);
+          await React.act(async () => {
+            setInputValue(fieldsA, "logs");
+            await Promise.resolve();
+          });
+          const formA = container.findByTestId("admin-redact-form-run-adm-a");
+          assert.ok(formA);
+          await submitForm(formA);
+
+          // Mid-request, switch to run B's redact form.
+          const redactB = container.findByTestId("admin-redact-run-adm-b");
+          assert.ok(redactB);
+          redactB.focus();
+          await clickEl(redactB);
+          const panelB = doc.getElementById("admin-redact-panel-run-adm-b");
+          assert.equal(panelB?.getAttribute("data-open"), "true");
+          assert.equal(doc.activeElement, redactB, "run B's trigger holds focus");
+
+          // Run A's redact settles; run B must stay open and keep focus.
+          (resolveRedact as ((res: Response) => void) | null)?.(
+            new Response(JSON.stringify({ ok: true, action: "redact" }), { status: 200 })
+          );
+          await Promise.resolve();
+          await Promise.resolve();
+          await Promise.resolve();
+          await React.act(async () => {});
+          assert.equal(
+            panelB?.getAttribute("data-open"),
+            "true",
+            "run B's redact form must not be collapsed by run A's completion"
+          );
+          assert.equal(doc.activeElement, redactB, "focus stays on run B's trigger");
+        } finally {
+          await React.act(async () => {
+            root.unmount();
+          });
+        }
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("discards a confirm that settles after the dialog is closed and reopened", async () => {
+    await withMountedDom(async ({ doc, setInputValue, submitForm }) => {
+      const container = doc.createElement("div");
+      doc.body.appendChild(container);
+      const root = createRoot(container as unknown as HTMLElement);
+      let closeCount = 0;
+      let resolveConfirm: ((value: boolean) => void) | null = null;
+      let setOpenExternal: (value: boolean) => void = () => {};
+
+      function Wrapper() {
+        const [open, setOpen] = React.useState(true);
+        setOpenExternal = setOpen;
+        return (
+          <KillSwitchModal
+            open={open}
+            activeRunCount={1}
+            queuedRunCount={2}
+            onClose={() => {
+              closeCount += 1;
+            }}
+            onConfirm={() =>
+              new Promise<boolean>((resolve) => {
+                resolveConfirm = resolve;
+              })
+            }
+          />
+        );
+      }
+
+      try {
+        await React.act(async () => {
+          root.render(<Wrapper />);
+        });
+
+        const input = container.findByTestId("kill-switch-confirmation-input");
+        const form = container.findByTag("form");
+        assert.ok(input && form);
+        await React.act(async () => {
+          setInputValue(input, "PAUSE 2 QUEUED");
+          await Promise.resolve();
+        });
+        const confirmBtn = container.findByTestId("kill-switch-confirm");
+        assert.ok(confirmBtn);
+        assert.equal(confirmBtn.disabled, false, "an armed confirm is enabled");
+        await submitForm(form);
+        assert.equal(confirmBtn.disabled, true, "the confirm is busy while the request is in flight");
+
+        // Close then reopen the dialog while the request hangs.
+        await React.act(async () => {
+          setOpenExternal(false);
+          await Promise.resolve();
+        });
+        assert.equal(container.findByTestId("kill-switch-modal"), null, "the dialog closes");
+        await React.act(async () => {
+          setOpenExternal(true);
+          await Promise.resolve();
+        });
+        assert.ok(container.findByTestId("kill-switch-modal"), "the dialog reopens");
+
+        // The stale success must be dropped: no exit animation and no onClose.
+        (resolveConfirm as ((value: boolean) => void) | null)?.(true);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await React.act(async () => {});
+        await waitMs(25);
+        assert.equal(closeCount, 0, "a stale completion must not call onClose");
+        assert.ok(
+          !container.findByTestId("kill-switch-modal")?.className.includes("is-closing"),
+          "a stale completion must not start the exit animation"
+        );
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+
+  it("resets the selected level and typed phrase before closing on a successful confirm", async () => {
+    await withMountedDom(async ({ doc, clickEl, setInputValue, submitForm }) => {
+      const container = doc.createElement("div");
+      doc.body.appendChild(container);
+      const root = createRoot(container as unknown as HTMLElement);
+      let closeCount = 0;
+      try {
+        await React.act(async () => {
+          root.render(
+            <KillSwitchModal
+              open
+              activeRunCount={1}
+              queuedRunCount={2}
+              onClose={() => {
+                closeCount += 1;
+              }}
+              onConfirm={async () => true}
+            />
+          );
+        });
+
+        const selectHard = container.findByTestId("kill-switch-select-hard_kill");
+        assert.ok(selectHard);
+        await clickEl(selectHard);
+        assert.equal(selectHard.getAttribute("aria-pressed"), "true");
+
+        const input = container.findByTestId("kill-switch-confirmation-input");
+        assert.ok(input);
+        await React.act(async () => {
+          setInputValue(input, "KILL 1 ACTIVE 2 QUEUED");
+          await Promise.resolve();
+        });
+
+        const form = container.findByTag("form");
+        assert.ok(form);
+        await submitForm(form);
+
+        assert.equal(input.value, "", "the typed phrase is disarmed after a successful confirm");
+        assert.equal(
+          selectHard.getAttribute("aria-pressed"),
+          "false",
+          "the selection resets to the default level"
+        );
+        assert.ok(
+          container.findByTestId("kill-switch-modal")?.className.includes("is-closing"),
+          "the modal still plays its exit animation"
+        );
+        await waitMs(KILL_SWITCH_CLOSE_MS + 40);
+        assert.equal(closeCount, 1, "onClose fires once after the exit animation");
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+
 });
 
 // ---------------------------------------------------------------------------

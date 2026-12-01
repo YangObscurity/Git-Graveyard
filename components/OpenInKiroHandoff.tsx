@@ -95,7 +95,6 @@ export function OpenInKiroHandoff({
       copyTimerRef.current = null;
       if (!isMountedRef.current) return;
       setCopyStatus("idle");
-      setStatusMessage("");
     }, HANDOFF_COPY_RESET_MS);
   };
 
@@ -123,7 +122,6 @@ export function OpenInKiroHandoff({
         delete next[index];
         return next;
       });
-      setStatusMessage("");
     }, HANDOFF_COPY_RESET_MS);
   };
 

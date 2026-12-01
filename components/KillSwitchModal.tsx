@@ -220,6 +220,10 @@ export function KillSwitchModal({
   const mountedRef = useRef(true);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  // Bumped every time `open` transitions. An in-flight confirm captures the
+  // generation it started in, so a result that lands after the dialog was
+  // closed/reopened can be discarded instead of closing a newer dialog.
+  const openGenerationRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -237,6 +241,7 @@ export function KillSwitchModal({
   // previously armed confirmation never survives a close and reopen.
   useEffect(() => {
     if (open && !wasOpenRef.current) {
+      openGenerationRef.current += 1;
       if (closeTimerRef.current) {
         clearTimeout(closeTimerRef.current);
         closeTimerRef.current = null;
@@ -247,6 +252,7 @@ export function KillSwitchModal({
       setSelected("pause_new_runs");
       setTyped("");
     } else if (!open && wasOpenRef.current) {
+      openGenerationRef.current += 1;
       if (closeTimerRef.current) {
         clearTimeout(closeTimerRef.current);
         closeTimerRef.current = null;
@@ -347,6 +353,7 @@ export function KillSwitchModal({
     if (!armed || confirming || closingRef.current) return;
     if (!onConfirm) return;
     setConfirming(true);
+    const generation = openGenerationRef.current;
     // `onConfirm` may resolve to void (legacy callers), a boolean, or throw.
     // Only a literal `false` or a thrown error means failure; everything else
     // is a clean execution that should play the exit animation and close.
@@ -356,12 +363,21 @@ export function KillSwitchModal({
       succeeded = result !== false;
     } catch {
       succeeded = false;
-    } finally {
-      if (mountedRef.current) {
-        setConfirming(false);
-      }
+    }
+    if (generation !== openGenerationRef.current) {
+      // The dialog was closed or reopened while the request was in flight, so
+      // this completion is stale: do not reset `confirming` (the open-reset
+      // already did), mutate the newer dialog, or close anything.
+      return;
+    }
+    if (mountedRef.current) {
+      setConfirming(false);
     }
     if (succeeded) {
+      // Disarm the confirmation before closing so a parent that retains `open`
+      // cannot let a repeat submit re-fire without re-reading the phrase.
+      setSelected("pause_new_runs");
+      setTyped("");
       requestClose();
     }
   };

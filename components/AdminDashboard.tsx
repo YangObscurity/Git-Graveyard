@@ -150,6 +150,10 @@ export function AdminDashboard({
   const [redactFieldsInput, setRedactFieldsInput] = useState<string>("");
   const [redactError, setRedactError] = useState<string | null>(null);
   const redactButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  // The run whose redact form is currently open, tracked as a ref so an async
+  // submission can tell whether its form is still the active one before it
+  // closes the form or yanks focus back.
+  const redactTargetRunIdRef = useRef<string | null>(null);
 
   // Only the client fetches the session; an explicit prop (tests, SSR) wins.
   useEffect(() => {
@@ -233,15 +237,15 @@ export function AdminDashboard({
     if (value.length === 0) {
       const message = "Enter the admin token to sign in.";
       setSignInErrorState(message);
-      announcePolite(message);
       return;
     }
     setSignInPending(true);
     setSignInErrorState(null);
     const result = await signInAdmin(value);
     if (!result.ok) {
+      // The `<p role="alert">` error banner announces this failure once; a
+      // matching announcePolite here would double-speak the same error.
       setSignInErrorState(result.message);
-      announcePolite(`Admin sign-in failed: ${result.message}`);
       setSignInPending(false);
       return;
     }
@@ -374,6 +378,7 @@ export function AdminDashboard({
 
   /** Opens the redact form for a run, resetting any prior input and error. */
   function openRedactForm(runId: string): void {
+    redactTargetRunIdRef.current = runId;
     setRedactTarget(runId);
     setLastRedactRunId(runId);
     setRedactFieldsInput("");
@@ -383,6 +388,7 @@ export function AdminDashboard({
   /** Collapses the redact form without clearing inputs mid-animation; restores focus when requested. */
   function closeRedactForm(restoreFocus = false): void {
     const closingRunId = redactTarget;
+    redactTargetRunIdRef.current = null;
     setRedactTarget(null);
     if (restoreFocus && closingRunId) {
       const trigger = redactButtonRefs.current[closingRunId];
@@ -403,16 +409,16 @@ export function AdminDashboard({
       .map((name) => name.trim())
       .filter((name) => name.length > 0);
     if (requested.length === 0) {
+      // The `<p role="alert">` redact error banner announces this once, so no
+      // duplicate announcePolite is issued here.
       const message = "Enter at least one redaction field.";
       setRedactError(message);
-      announcePolite(message);
       return;
     }
     const invalid = requested.filter((name) => !ALLOWED_REDACTION_FIELDS.includes(name));
     if (invalid.length > 0) {
       const message = `Unsupported redaction field${invalid.length === 1 ? "" : "s"}: ${invalid.join(", ")}.`;
       setRedactError(message);
-      announcePolite(message);
       return;
     }
     setRedactError(null);
@@ -421,10 +427,14 @@ export function AdminDashboard({
     if (!result.ok) {
       setRedactError(result.message);
       setRunActionError(result.message);
-      announcePolite(`Redaction failed for ${runId}: ${result.message}`);
       return;
     }
-    closeRedactForm(true);
+    // Only collapse the form and restore focus when this run's form is still the
+    // one open; if the operator switched to another run mid-request, run B must
+    // stay open and keep focus instead of being collapsed back to run A.
+    if (redactTargetRunIdRef.current === runId) {
+      closeRedactForm(true);
+    }
     setReviewed((current) => ({ ...current, [runId]: true }));
     announcePolite(`Redacted ${requested.join(", ")} for run ${runId}.`);
     const reloaded = await listAdminRuns();

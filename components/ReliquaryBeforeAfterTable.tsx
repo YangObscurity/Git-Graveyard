@@ -187,6 +187,11 @@ export function ReliquaryBeforeAfterTable({
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const announceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isMountedRef = useRef<boolean>(true);
+  // Monotonic request/session token for the async clipboard write. It is bumped
+  // when a copy starts and whenever the inspected cell changes or the modal
+  // closes, so a late clipboard settlement from a previous cell (or a closed
+  // modal) can never overwrite the current status or announce stale output.
+  const copyTokenRef = useRef<number>(0);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -201,6 +206,8 @@ export function ReliquaryBeforeAfterTable({
 
   // Reset copy feedback and timers whenever the inspected cell changes or modal closes.
   useEffect(() => {
+    // Invalidate any clipboard write still in flight for the previous cell/modal.
+    copyTokenRef.current += 1;
     if (copyTimerRef.current) {
       clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
@@ -299,8 +306,12 @@ export function ReliquaryBeforeAfterTable({
   );
 
   async function handleCopyOutput(label: string, phase: "Before" | "After", text: string) {
+    // Never copy the placeholder: only real, recorded output is copied.
+    if (!text) return;
+    const token = copyTokenRef.current + 1;
+    copyTokenRef.current = token;
     const result = await copyOutputValue(text);
-    if (!isMountedRef.current) return;
+    if (!isMountedRef.current || token !== copyTokenRef.current) return;
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
     if (announceTimerRef.current) clearTimeout(announceTimerRef.current);
     setCopyStatus(result);
@@ -643,13 +654,15 @@ export function ReliquaryBeforeAfterTable({
                 <button
                   type="button"
                   onClick={() => {
-                    const text = activeOutput.cell.output || "No output recorded.";
+                    const text = activeOutput.cell.output;
+                    if (!text) return;
                     void handleCopyOutput(activeOutput.label, activeOutput.phase, text);
                   }}
+                  disabled={!activeOutput.cell.output}
                   data-testid="copy-output-button"
                   data-copy-status={copyStatus}
                   aria-label={`${copyOutputLabel} — ${activeOutput.label} (${activeOutput.phase})`}
-                  className={`crypt-btn-ghost crypt-btn-sm rounded-xl ${
+                  className={`crypt-btn-ghost crypt-btn-sm rounded-xl disabled:opacity-50 disabled:cursor-not-allowed ${
                     copyStatus === "copied" ? "crypt-stamp is-pressing" : ""
                   }`}
                 >
