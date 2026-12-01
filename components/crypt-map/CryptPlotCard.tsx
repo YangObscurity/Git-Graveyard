@@ -13,6 +13,7 @@ export interface CryptPlotCardProps {
   width?: number;
   height?: number;
   hoveredSkeletonId?: string | null;
+  pinnedSkeletonId?: string | null;
   brieflyWorkingId?: string | null;
   mergeDraw?: boolean;
   reducedMotion?: boolean;
@@ -57,6 +58,7 @@ export function CryptPlotCard({
   width,
   height,
   hoveredSkeletonId = null,
+  pinnedSkeletonId = null,
   brieflyWorkingId = null,
   mergeDraw = false,
   reducedMotion = false,
@@ -216,12 +218,17 @@ export function CryptPlotCard({
               brieflyWorkingId !== null &&
               (brieflyWorkingId === resident.id ||
                 brieflyWorkingId === resident.skeletonId);
+            const isPinned =
+              pinnedSkeletonId !== null &&
+              (pinnedSkeletonId === resident.id ||
+                pinnedSkeletonId === resident.skeletonId);
             return (
               <ResidentAvatar
                 key={resident.id}
                 resident={resident}
                 size={large ? 36 : compact ? 28 : 32}
                 highlighted={isHighlighted}
+                pinned={isPinned}
                 brieflyWorking={isBrieflyWorking}
                 onHover={onHoverSkeleton}
               />

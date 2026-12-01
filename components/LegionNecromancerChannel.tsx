@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Mascot } from "./ui/Mascot";
 import { StateGlyph } from "./ui/StateGlyph";
 import { StatusPill } from "./ui/StatusPill";
@@ -30,14 +30,37 @@ export interface LegionNecromancerChannelProps {
   initialFilter?: ChannelFilter;
   /** The run has concluded: empty states must not say "yet". */
   runDone?: boolean;
+  /** Optional baseline seq from parent snapshot; null disables enter animations. */
+  baselineSeq?: number | null;
+}
+
+/** Returns true when a channel entry arrived after the initial snapshot seq. */
+export function isNewlyAppendedChannelEntry(
+  entrySeq: number,
+  mountLastSeq: number | null
+): boolean {
+  return mountLastSeq !== null && entrySeq > mountLastSeq;
 }
 
 export function LegionNecromancerChannel({
   entries,
   initialFilter = "all",
   runDone = false,
+  baselineSeq,
 }: LegionNecromancerChannelProps) {
   const [activeFilter, setActiveFilter] = useState<ChannelFilter>(initialFilter);
+  const mountMaxSeqRef = useRef<number | null>(
+    entries.length > 0 ? Math.max(...entries.map((e) => e.seq)) : 0
+  );
+  const seenSeqsRef = useRef<Set<number>>(new Set());
+  const effectiveBaselineSeq =
+    baselineSeq !== undefined ? baselineSeq : mountMaxSeqRef.current;
+
+  useEffect(() => {
+    for (const entry of entries) {
+      seenSeqsRef.current.add(entry.seq);
+    }
+  }, [entries, activeFilter]);
 
   const filteredEntries = entries.filter((entry) => {
     if (activeFilter === "all") return true;
@@ -80,11 +103,16 @@ export function LegionNecromancerChannel({
                 key={filter}
                 type="button"
                 aria-pressed={isSelected}
-                onClick={() => setActiveFilter(filter)}
-                className={`px-3 py-1.5 text-xs rounded-lg border transition-colors ${
+                onClick={() => {
+                  for (const entry of entries) {
+                    seenSeqsRef.current.add(entry.seq);
+                  }
+                  React.startTransition(() => setActiveFilter(filter));
+                }}
+                className={`crypt-btn-ghost crypt-btn-sm transition-colors ${
                   isSelected
-                    ? "bg-[var(--kiro-purple-soft)] text-[var(--fg-bone)] border-[var(--kiro-purple)] font-semibold"
-                    : "bg-[var(--bg-recessed)] text-[var(--fg-ash)] border-[var(--border-hairline)] hover:text-[var(--fg-bone)] hover:border-[var(--border-engraved)]"
+                    ? "!bg-[var(--kiro-purple-soft)] !text-[var(--fg-bone)] !border-[var(--kiro-purple)] font-semibold"
+                    : "text-[var(--fg-ash)]"
                 }`}
               >
                 {label}
@@ -102,7 +130,10 @@ export function LegionNecromancerChannel({
         aria-label="Necromancer channel entries"
       >
         {filteredEntries.length === 0 ? (
-          <div className="crypt-well rounded-xl text-xs text-[var(--fg-ash)] p-6 text-center">
+          <div
+            key={`empty-${activeFilter}`}
+            className="crypt-enter crypt-well rounded-xl text-xs text-[var(--fg-ash)] p-6 text-center"
+          >
             {activeFilter === "decisions"
               ? runDone
                 ? "No decisions were recorded in this run."
@@ -149,10 +180,17 @@ export function LegionNecromancerChannel({
                 ? "border-l-4 border-l-[var(--state-risen)]"
                 : "border-l-4 border-l-[var(--border-engraved)]";
 
+            const isNewEntry =
+              !seenSeqsRef.current.has(entry.seq) &&
+              isNewlyAppendedChannelEntry(entry.seq, effectiveBaselineSeq);
+
             return (
               <div
                 key={entry.id || `entry-${entry.seq}`}
-                className={`crypt-well rounded-xl text-xs p-3.5 space-y-2 ${accentBorder}`}
+                data-new-entry={isNewEntry ? "true" : undefined}
+                className={`${
+                  isNewEntry ? "crypt-enter " : ""
+                }crypt-well rounded-xl text-xs p-3.5 space-y-2 ${accentBorder}`}
               >
                 <div className="flex items-center justify-between border-b border-[var(--border-hairline)] pb-2 gap-2">
                   <div className="flex items-center gap-2 flex-wrap">

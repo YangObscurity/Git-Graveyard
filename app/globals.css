@@ -2,6 +2,8 @@
 
 :root {
   color-scheme: dark;
+  /* Allow native <details> block-size to animate between 0 and auto. */
+  interpolate-size: allow-keywords;
 
   /* Core Surfaces — Cool stone for machine output, warm vellum for documents */
   --bg-abyss: #0a0a0c;          /* Page backdrop */
@@ -936,6 +938,11 @@ h1.font-serif-ritual {
     background: rgba(241, 236, 226, 0.05);
   }
 
+  .crypt-ribbon__link:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+
   .crypt-ribbon__name {
     font: 700 var(--text-caption)/1.1 var(--font-body);
     color: var(--fg-parchment);
@@ -1077,6 +1084,117 @@ h1.font-serif-ritual {
     box-shadow:
       0 0 32px -6px rgba(144, 70, 255, 0.45),
       inset 0 1px 0 rgba(241, 236, 226, 0.12);
+  }
+  /* ---------- Smooth grid collapse (auto height via 0fr / 1fr) ----------
+     The closed state also sets visibility: hidden so collapsed content leaves the
+     accessibility tree and the tab order once the collapse animation finishes. */
+  .crypt-collapse {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    visibility: hidden;
+  }
+
+  .crypt-collapse[data-open="true"] {
+    grid-template-rows: 1fr;
+    opacity: 1;
+    visibility: visible;
+  }
+
+  .crypt-collapse__inner {
+    overflow: hidden;
+    min-height: 0;
+  }
+
+  [aria-expanded="true"] .crypt-chevron {
+    transform: rotate(90deg);
+  }
+
+  /* Seal halves pivot around their own centre when unsealing / sealing */
+  .crypt-seal .half-l,
+  .crypt-seal .half-r {
+    transform-box: fill-box;
+    transform-origin: center;
+  }
+
+  /* ---------- Gated transitions (OS no-preference + app toggle off) ---------- */
+  @media (prefers-reduced-motion: no-preference) {
+    html:not([data-ui-reduced-motion="true"]) .crypt-btn-primary,
+    html:not([data-ui-reduced-motion="true"]) .crypt-btn-ghost,
+    html:not([data-ui-reduced-motion="true"]) .crypt-btn-danger {
+      transition: transform var(--dur-quick) var(--ease-out),
+        box-shadow var(--dur-quick) var(--ease-out);
+    }
+
+    html:not([data-ui-reduced-motion="true"]) .crypt-input {
+      transition: border-color var(--dur-quick) var(--ease-standard),
+        box-shadow var(--dur-quick) var(--ease-standard);
+    }
+
+    html:not([data-ui-reduced-motion="true"]) .crypt-segmented button {
+      transition: background-color var(--dur-quick) var(--ease-standard),
+        color var(--dur-quick) var(--ease-standard),
+        box-shadow var(--dur-quick) var(--ease-standard);
+    }
+
+    html:not([data-ui-reduced-motion="true"]) .crypt-ribbon__link {
+      transition: background-color var(--dur-quick) var(--ease-standard),
+        transform var(--dur-quick) var(--ease-out);
+    }
+
+    html:not([data-ui-reduced-motion="true"]) .crypt-meter__fill {
+      transition: transform var(--dur-base) var(--ease-out);
+    }
+
+    html:not([data-ui-reduced-motion="true"]) .crypt-card-interactive {
+      transition: transform var(--dur-quick) var(--ease-out),
+        border-color var(--dur-quick) var(--ease-standard),
+        background-color var(--dur-quick) var(--ease-standard);
+    }
+
+    /* Tactile press feedback + interactive card lift live strictly inside the
+       opt-in gate, so the OS preference or the app toggle disables every
+       lift/press transform (not just its transition). */
+    html:not([data-ui-reduced-motion="true"]) .crypt-btn-primary:active:not(:disabled),
+    html:not([data-ui-reduced-motion="true"]) .crypt-btn-ghost:active:not(:disabled),
+    html:not([data-ui-reduced-motion="true"]) .crypt-btn-danger:active:not(:disabled) {
+      transform: translateY(1px) scale(0.985);
+    }
+
+    /* Only genuinely interactive cards lift on hover — non-interactive plot
+       cards never imply an affordance. */
+    html:not([data-ui-reduced-motion="true"]) .crypt-card-interactive:hover {
+      transform: translateY(-1px);
+    }
+
+    html:not([data-ui-reduced-motion="true"]) .crypt-collapse {
+      transition: grid-template-rows var(--dur-base) var(--ease-out),
+        opacity var(--dur-quick) var(--ease-standard),
+        visibility 0s linear var(--dur-base);
+    }
+
+    html:not([data-ui-reduced-motion="true"]) .crypt-collapse[data-open="true"] {
+      transition: grid-template-rows var(--dur-base) var(--ease-out),
+        opacity var(--dur-quick) var(--ease-standard),
+        visibility 0s;
+    }
+
+    html:not([data-ui-reduced-motion="true"]) .crypt-chevron {
+      transition: transform var(--dur-quick) var(--ease-out);
+    }
+
+    /* Native <details> (event log, diff viewer) open smoothly instead of
+       snapping. Progressive enhancement: browsers without ::details-content
+       support simply snap, exactly as before. */
+    html:not([data-ui-reduced-motion="true"]) details::details-content {
+      block-size: 0;
+      overflow: hidden;
+      transition: block-size var(--dur-base) var(--ease-out);
+    }
+
+    html:not([data-ui-reduced-motion="true"]) details[open]::details-content {
+      block-size: auto;
+    }
   }
 }
 

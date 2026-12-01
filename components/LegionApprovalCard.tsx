@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
-import { announcePolite, formatExpiryAdvanceWarning } from "./a11y/AriaAnnouncer";
+import React, { useEffect, useState } from "react";
+import { formatExpiryAdvanceWarning } from "./a11y/AriaAnnouncer";
 import { SealBadge } from "./ui/SealBadge";
 import { StateGlyph } from "./ui/StateGlyph";
 import { StatusPill } from "./ui/StatusPill";
@@ -32,6 +32,17 @@ export interface LegionApprovalCardProps {
   referenceTimeMs?: number | null;
 }
 
+/** Computes a clamped 0..1 remaining-time scaleX ratio for GPU meters. */
+export function computeRemainingRatio(
+  diffMs: number | null,
+  windowMs: number = 60_000
+): number | null {
+  if (diffMs === null || !Number.isFinite(diffMs)) return null;
+  if (diffMs <= 0) return 0;
+  const safeWindow = windowMs > 0 ? windowMs : 60_000;
+  return Math.max(0, Math.min(1, diffMs / safeWindow));
+}
+
 export function LegionApprovalCard({
   approval,
   onDecision,
@@ -39,28 +50,62 @@ export function LegionApprovalCard({
   submitting = false,
   referenceTimeMs,
 }: LegionApprovalCardProps) {
-  const [liveNowMs, setLiveNowMs] = useState<number>(() =>
-    typeof referenceTimeMs === "number" ? referenceTimeMs : Date.now()
+  const [liveNowMs, setLiveNowMs] = useState<number | null>(() =>
+    typeof referenceTimeMs === "number" ? referenceTimeMs : null
   );
+  // Window baseline for the remaining-time meter. Held as render-derived state
+  // (never a ref mutated during render) so an aborted concurrent render cannot
+  // commit a window that pollutes the bar for the approval actually shown.
+  const approvalId = approval.approvalId;
+  // Finite and Date-range guard (valid JS Date is within +/-8.64e15 ms):
+  // `NaN !== NaN` is always true, and huge finite numbers throw RangeError
+  // in `new Date(expiresAt).toISOString()` when formatting `expiryTimeText`.
+  const expiresAt =
+    typeof approval.expiresAt === "number" &&
+    Number.isFinite(approval.expiresAt) &&
+    Math.abs(approval.expiresAt) <= 8.64e15
+      ? approval.expiresAt
+      : null;
+  const [windowState, setWindowState] = useState<{
+    id: string;
+    expiresAt: number | null;
+    windowMs: number;
+  }>(() => ({ id: approvalId, expiresAt, windowMs: 60_000 }));
+  if (windowState.id !== approvalId || windowState.expiresAt !== expiresAt) {
+    setWindowState({ id: approvalId, expiresAt, windowMs: 60_000 });
+  }
 
   useEffect(() => {
     if (typeof referenceTimeMs === "number") {
       return;
     }
-    if (!approval.expiresAt) {
+    // Seed the wall clock only after mount so SSR never calls Date.now() during
+    // the initial render, which would make the markup non-deterministic.
+    setLiveNowMs(Date.now());
+    if (expiresAt === null) {
       return;
     }
-    setLiveNowMs(Date.now());
     const interval = setInterval(() => setLiveNowMs(Date.now()), 1000);
     return () => clearInterval(interval);
-  }, [approval.expiresAt, referenceTimeMs]);
+  }, [expiresAt, referenceTimeMs]);
 
   const effectiveNow =
     typeof referenceTimeMs === "number" ? referenceTimeMs : liveNowMs;
   const diffMs =
-    typeof approval.expiresAt === "number"
-      ? approval.expiresAt - effectiveNow
-      : null;
+    expiresAt !== null && effectiveNow !== null ? expiresAt - effectiveNow : null;
+  const windowMs =
+    windowState.id === approvalId && windowState.expiresAt === expiresAt
+      ? windowState.windowMs
+      : 60_000;
+  if (
+    diffMs !== null &&
+    diffMs > windowMs &&
+    windowState.id === approvalId &&
+    windowState.expiresAt === expiresAt
+  ) {
+    setWindowState({ id: approvalId, expiresAt, windowMs: diffMs });
+  }
+  const remainingRatio = computeRemainingRatio(diffMs, windowMs);
   const isExpiredByTime = diffMs !== null && diffMs <= 0;
 
   let remainingText = "Not reported";
@@ -75,23 +120,15 @@ export function LegionApprovalCard({
     }
   }
 
-  const announcedExpiredRef = useRef(false);
-  useEffect(() => {
-    if (typeof referenceTimeMs === "number") return;
-    if (isExpiredByTime && approval.status !== "resolved" && !announcedExpiredRef.current) {
-      announcedExpiredRef.current = true;
-      announcePolite("Approval expired; automatically denied.");
-    }
-  }, [approval.status, isExpiredByTime, referenceTimeMs]);
-
   const exactCommand = approval.command || "Not reported";
   const workingDir = approval.cwd || "Not reported";
   const riskClass = approval.riskClass || "Not reported";
   const reason = approval.reason || "Not reported";
   const requestingSkeleton = approval.skeletonId || "Not reported";
-  const expiryTimeText = approval.expiresAt
-    ? `${new Date(approval.expiresAt).toISOString()} (${remainingText})`
-    : "Not reported";
+  const expiryTimeText =
+    expiresAt !== null
+      ? `${new Date(expiresAt).toISOString()} (${remainingText})`
+      : "Not reported";
 
   const isResolved = approval.status === "resolved";
   const isApproved =
@@ -102,6 +139,14 @@ export function LegionApprovalCard({
     !isResolved && diffMs !== null && diffMs > 0
       ? formatExpiryAdvanceWarning(diffMs / 1000, 15, "Approval")
       : null;
+
+  const discreteExpiryLiveMessage = isResolved
+    ? ""
+    : isExpiredByTime
+    ? "Approval expired; automatically denied."
+    : expiryWarning
+    ? "Approval expires in 15 seconds or less. Answer before the deadline."
+    : "";
 
   const uiState: "pending" | "submitting" | "approved" | "rejected" = submitting
     ? "submitting"
@@ -137,16 +182,23 @@ export function LegionApprovalCard({
       data-ui-element="legion-approval-card"
       data-ui-state={uiState}
       data-approval-id={approval.approvalId}
-      className={`crypt-panel-engraved rounded-2xl p-4 sm:p-5 space-y-4 text-[var(--fg-bone)] ${cardToneClass}`}
+      className={`crypt-panel-engraved rounded-2xl p-4 sm:p-5 space-y-4 text-[var(--fg-bone)] transition-[border-color,box-shadow,opacity] duration-200 ${cardToneClass} ${
+        submitting ? "opacity-85" : ""
+      }`.trim()}
     >
+      {/* aria-busy covers only the actionable card body so the live expiry region
+          below is never delayed while a decision is submitting. */}
+      <div aria-busy={submitting || undefined} className="space-y-4">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between border-b border-[var(--border-hairline)] pb-3 gap-2">
         <div className="flex items-center gap-2.5 flex-wrap">
           <SealBadge variant={isApproved ? "check" : "shield"} size={28} />
           <StatusPill
             tone={isApproved ? "emerald" : isRejected ? "crimson" : "amber"}
-            pulse={!isResolved && !isExpiredByTime}
+            pulse={submitting || (!isResolved && !isExpiredByTime)}
             label={
-              isResolved
+              submitting
+                ? "Sending decision..."
+                : isResolved
                 ? isApproved
                   ? "Seal Approved"
                   : "Seal Denied"
@@ -183,11 +235,30 @@ export function LegionApprovalCard({
         </div>
       </div>
 
+      {/* Smooth GPU scaleX remaining-time bar kept outside aria-live (Req 46.8) */}
+      {!isResolved && remainingRatio !== null && (
+        <div
+          data-testid="approval-remaining-bar"
+          aria-hidden="true"
+          className="crypt-meter__bar w-full"
+        >
+          <div
+            className={`crypt-meter__fill ${
+              isExpiredByTime
+                ? "crypt-meter__fill--fail"
+                : expiryWarning
+                ? "crypt-meter__fill--wait"
+                : ""
+            }`.trim()}
+            style={{ transform: `scaleX(${remainingRatio})` }}
+          />
+        </div>
+      )}
+
       {expiryWarning && (
         <div
           data-testid="approval-expiry-warning"
-          role="alert"
-          className="crypt-notice crypt-notice--wait rounded-xl text-xs text-[var(--state-wait-fg)]"
+          className="crypt-enter crypt-notice crypt-notice--wait rounded-xl text-xs text-[var(--state-wait-fg)]"
         >
           <StateGlyph family="wait" variant="flame" />
           <span>
@@ -200,7 +271,7 @@ export function LegionApprovalCard({
       {isExpiredByTime && !isResolved && (
         <div
           data-testid="approval-expired-notice"
-          className="crypt-notice crypt-notice--fail rounded-xl text-xs text-[var(--state-fail-fg)]"
+          className="crypt-enter crypt-notice crypt-notice--fail rounded-xl text-xs text-[var(--state-fail-fg)]"
         >
           <StateGlyph family="fail" variant="clock" />
           <span>Approval expired; automatically denied.</span>
@@ -281,7 +352,7 @@ export function LegionApprovalCard({
             <span className="text-[var(--fg-ash)]">Expiry Time: </span>
             <span
               className={`font-mono ${
-                approval.expiresAt
+                expiresAt !== null
                   ? "text-[var(--fg-parchment)]"
                   : "text-[var(--fg-dust)]"
               }`}
@@ -349,6 +420,18 @@ export function LegionApprovalCard({
           </button>
         </div>
       )}
+      </div>
+
+      {/* Discrete non-ticking threshold announcement (Req 46.8), kept outside the
+          aria-busy action container so it is not delayed during submission. */}
+      <div
+        data-testid="approval-expiry-live"
+        role="status"
+        aria-live="polite"
+        className="sr-only"
+      >
+        {discreteExpiryLiveMessage}
+      </div>
     </div>
   );
 }

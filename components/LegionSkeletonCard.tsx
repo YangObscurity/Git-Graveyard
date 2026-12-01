@@ -69,11 +69,40 @@ export interface LegionSkeletonCardProps {
   runDone?: boolean;
   /** Run-level flag: the Necromancer is recovering after a restart. */
   recovering?: boolean;
+  /** True only when this Skeleton was raised after the initial snapshot in live streaming. */
+  isNewlyRaised?: boolean;
+  /** True when this Skeleton owns the currently selected task in TaskGraph/TaskTable. */
+  isSelectedTask?: boolean;
+  /** Optional override for the laid-to-rest transition animation state. */
+  isResting?: boolean;
   onSendInstruction?: (skeletonId: string, instruction?: string) => void;
   onInterrupt?: (skeletonId: string) => void;
   onReraise?: (skeletonId: string) => void;
   onLayToRest?: (skeletonId: string, choice: "keep" | "discard") => void;
   onAddReviewFocus?: (skeletonId: string, focus?: string) => void;
+}
+
+/** Resolves the motion lifecycle classes for a Skeleton card. */
+export function resolveSkeletonMotionClasses(opts: {
+  isNewlyRaised: boolean;
+  isLaidToRest: boolean;
+  isResting: boolean;
+  isCompleted: boolean;
+  isClosing: boolean;
+}): string {
+  const classes: string[] = [];
+  if (opts.isNewlyRaised && !opts.isLaidToRest && !opts.isCompleted) {
+    classes.push("is-raising");
+  }
+  if (opts.isCompleted) {
+    classes.push("is-complete");
+    if (opts.isClosing) classes.push("is-closing");
+  }
+  if (opts.isLaidToRest) {
+    if (opts.isResting) classes.push("is-resting");
+    classes.push("is-rested");
+  }
+  return classes.join(" ");
 }
 
 type CanonicalSkeletonUiState =
@@ -176,10 +205,41 @@ export function interruptConfirmStillValid(
   return binding.toolCallId === currentToolCallId;
 }
 
+/** Minimal document surface for resolving the interrupt confirmation root. */
+export interface InterruptConfirmLookup {
+  getElementById(id: string): Element | null;
+  querySelector(selector: string): Element | null;
+}
+
+/**
+ * Resolves the interrupt confirmation root for a Skeleton. The confirmation
+ * carries `id=skeleton-interrupt-confirm-<skeletonId>`, so the focus-reclaim
+ * check can see focus inside it. Falls back to the collapse wrapper (whose id
+ * is stable even while the confirmation unmounts) and then to a data-testid
+ * query, so a confirmation without the id can still be tracked.
+ */
+export function resolveInterruptConfirmRoot(
+  doc: InterruptConfirmLookup | null,
+  skeletonId: string
+): Element | null {
+  if (!doc) return null;
+  return (
+    doc.getElementById(`skeleton-interrupt-confirm-${skeletonId}`) ??
+    doc.getElementById(`skeleton-interrupt-collapse-${skeletonId}`) ??
+    doc.querySelector(
+      `[data-testid="skeleton-interrupt-confirm-${skeletonId}"]`
+    ) ??
+    null
+  );
+}
+
 export function LegionSkeletonCard({
   skeleton,
   runDone = false,
   recovering = false,
+  isNewlyRaised = false,
+  isSelectedTask = false,
+  isResting = false,
   onSendInstruction,
   onInterrupt,
   onReraise,
@@ -195,11 +255,43 @@ export function LegionSkeletonCard({
   // The user writes the instruction or review focus; nothing is sent without text.
   const [composerOpen, setComposerOpen] = useState(false);
   const [composerText, setComposerText] = useState("");
+  const [logOpen, setLogOpen] = useState(true);
   const [focusedDisabledReason, setFocusedDisabledReason] = useState<string | null>(null);
   const [announceLogs, setAnnounceLogs] = useState(false);
   const [staleInterruptNotice, setStaleInterruptNotice] = useState<string | null>(null);
   const interruptBtnRef = useRef<HTMLButtonElement>(null);
   const composerBtnRef = useRef<HTMLButtonElement>(null);
+
+  // After an async interrupt confirmation closes, return focus to the Interrupt
+  // button when it is usable, otherwise to the card title (a tabIndex={-1}
+  // landmark) so focus never silently drops to document.body.
+  function reclaimFocusFromInterrupt(titleId: string) {
+    const btn = interruptBtnRef.current;
+    if (btn && !btn.disabled) {
+      btn.focus();
+      return;
+    }
+    const title =
+      typeof document !== "undefined" ? document.getElementById(titleId) : null;
+    if (title && typeof title.focus === "function") title.focus();
+  }
+
+  // Move focus into the composer or interrupt confirmation when opened via keyboard/click.
+  useEffect(() => {
+    if (!composerOpen || showLayToRestConfirm || typeof document === "undefined") return;
+    const frame = requestAnimationFrame(() => {
+      document.getElementById(`skeleton-composer-input-${skeleton.skeletonId}`)?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [composerOpen, showLayToRestConfirm, skeleton.skeletonId]);
+
+  useEffect(() => {
+    if (!showInterruptConfirm || showLayToRestConfirm || typeof document === "undefined") return;
+    const frame = requestAnimationFrame(() => {
+      document.getElementById(`skeleton-interrupt-cancel-${skeleton.skeletonId}`)?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [showInterruptConfirm, showLayToRestConfirm, skeleton.skeletonId]);
 
   const role = skeleton.role || "unknown";
   const isWarden = role.toLowerCase() === "warden";
@@ -213,6 +305,30 @@ export function LegionSkeletonCard({
   const isRejected = state === "rejected";
   const isFailed = state === "failed" || state === "error";
   const isStopped = state === "stopped";
+
+  const prevLaidToRestRef = useRef(isLaidToRest);
+  const [isRestingTransition, setIsRestingTransition] = useState(false);
+  useEffect(() => {
+    const wasLaidToRest = prevLaidToRestRef.current;
+    prevLaidToRestRef.current = isLaidToRest;
+    if (!wasLaidToRest && isLaidToRest) {
+      setIsRestingTransition(true);
+      const timer = setTimeout(() => setIsRestingTransition(false), 650);
+      return () => clearTimeout(timer);
+    }
+  }, [isLaidToRest]);
+
+  const prevCompletedRef = useRef(isCompleted);
+  const [isClosingTransition, setIsClosingTransition] = useState(false);
+  useEffect(() => {
+    const wasCompleted = prevCompletedRef.current;
+    prevCompletedRef.current = isCompleted;
+    if (!wasCompleted && isCompleted) {
+      setIsClosingTransition(true);
+      const timer = setTimeout(() => setIsClosingTransition(false), 650);
+      return () => clearTimeout(timer);
+    }
+  }, [isCompleted]);
   // Recovering covers both an explicit "recovering" state and a run-level
   // restart recovery while this Skeleton is still active.
   const isRecovering =
@@ -296,11 +412,30 @@ export function LegionSkeletonCard({
     if (!showInterruptConfirm) return;
     const currentToolCallId = skeleton.currentToolCall?.toolCallId ?? null;
     if (!interruptConfirmStillValid(interruptConfirmBinding, currentToolCallId, runDone)) {
+      const titleId = `skeleton-card-title-${skeleton.skeletonId}`;
+      const doc = typeof document !== "undefined" ? document : null;
+      const active = doc ? (doc.activeElement as HTMLElement | null) : null;
+      const confirmEl = resolveInterruptConfirmRoot(doc, skeleton.skeletonId);
+      const focusInsideConfirm = Boolean(
+        confirmEl &&
+          typeof confirmEl.contains === "function" &&
+          active &&
+          confirmEl.contains(active)
+      );
+      // Only reclaim focus if it is still inside the confirmation (or on its
+      // trigger): a user who moved focus elsewhere keeps it where they put it.
+      const shouldReclaim =
+        focusInsideConfirm ||
+        active === interruptBtnRef.current ||
+        active === null ||
+        active === doc?.body;
       setShowInterruptConfirm(false);
       setInterruptConfirmBinding(null);
       setStaleInterruptNotice(INTERRUPT_STALE_MESSAGE);
       announcePolite(INTERRUPT_STALE_MESSAGE);
-      interruptBtnRef.current?.focus();
+      if (shouldReclaim) {
+        reclaimFocusFromInterrupt(titleId);
+      }
     }
   }, [showInterruptConfirm, interruptConfirmBinding, skeleton.currentToolCall, runDone]);
 
@@ -403,6 +538,9 @@ export function LegionSkeletonCard({
       : "—";
 
   const cardTitleId = `skeleton-card-title-${skeleton.skeletonId}`;
+  const logCollapseId = `skeleton-log-collapse-${skeleton.skeletonId}`;
+  const interruptCollapseId = `skeleton-interrupt-collapse-${skeleton.skeletonId}`;
+  const composerCollapseId = `skeleton-composer-collapse-${skeleton.skeletonId}`;
   const allLogs = skeleton.logs ?? [];
   const logStartIndex = Math.max(0, allLogs.length - 50);
   const tailLogs = allLogs.slice(logStartIndex);
@@ -413,21 +551,42 @@ export function LegionSkeletonCard({
   const sessionIdText = skeleton.sessionId || "Not reported";
   const modelIdText = skeleton.modelId || "Not reported";
 
+  const showRaising =
+    Boolean(isNewlyRaised) &&
+    !isLaidToRest &&
+    !isCompleted &&
+    !isFailed &&
+    !isRejected &&
+    !isStopped;
+  const motionClasses = resolveSkeletonMotionClasses({
+    isNewlyRaised: showRaising,
+    isLaidToRest,
+    isResting: isResting || isRestingTransition,
+    isCompleted,
+    isClosing: isClosingTransition,
+  });
+  const isInterruptOpen = showInterruptConfirm && !showLayToRestConfirm;
+  const isComposerOpen = composerOpen && !showLayToRestConfirm;
+
   return (
     <article
       data-ui-element="legion-skeleton-card"
       data-ui-state={uiState}
       data-skeleton-id={skeleton.skeletonId}
       data-state={state}
+      data-selected-task={isSelectedTask ? "true" : "false"}
       aria-labelledby={cardTitleId}
       aria-label={`Skeleton ${role} ${skeleton.skeletonId}`}
-      className={`crypt-panel crypt-skel rounded-2xl border-t-2 p-5 sm:p-6 space-y-4 text-[var(--fg-bone)] ${cardAuraClass} ${
-        isCompleted ? "is-complete is-closing" : ""
-      } ${isLaidToRest ? "is-rested" : ""}`.trim()}
+      className={`crypt-panel crypt-skel rounded-2xl border-t-2 p-5 sm:p-6 space-y-4 text-[var(--fg-bone)] transition-[border-color,box-shadow] duration-200 ${cardAuraClass} ${
+        isSelectedTask
+          ? "ring-2 ring-[var(--spectral-violet)] ring-offset-2 ring-offset-[var(--bg-abyss)]"
+          : ""
+      } ${motionClasses}`.trim()}
     >
+      {showRaising && <span aria-hidden="true" className="crypt-skel__rim" />}
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-[var(--border-hairline)] pb-3.5 gap-3">
-        <div id={cardTitleId} className="flex items-center gap-3 flex-wrap">
+        <div id={cardTitleId} tabIndex={-1} className="flex items-center gap-3 flex-wrap outline-none">
           <Mascot role={mascotRole} state={mascotState} size={46} />
           <div className="flex flex-col gap-0.5 min-w-0">
             <h3 className="t-h4 text-base font-bold text-[var(--fg-bone)] capitalize">
@@ -649,50 +808,84 @@ export function LegionSkeletonCard({
       )}
 
       {/* Log Tail / Terminal Stream */}
-      <div className="space-y-2">
+      <div>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-xs uppercase tracking-wider text-[var(--fg-ash)] block">
             Log Tail
           </span>
-          <button
-            type="button"
-            data-testid={`skeleton-log-announce-toggle-${skeleton.skeletonId}`}
-            aria-pressed={announceLogs}
-            onClick={() => setAnnounceLogs((prev) => !prev)}
-            className="crypt-btn-ghost crypt-btn-sm"
-          >
-            {announceLogs ? "Log announcements: On" : "Log announcements: Off"}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid={`skeleton-log-toggle-${skeleton.skeletonId}`}
+              aria-expanded={logOpen}
+              aria-controls={logCollapseId}
+              onClick={() => setLogOpen((prev) => !prev)}
+              className="crypt-btn-ghost crypt-btn-sm inline-flex items-center gap-1.5"
+            >
+              <span
+                aria-hidden="true"
+                className="crypt-chevron inline-block"
+              >
+                ▸
+              </span>
+              <span>{logOpen ? "Hide log" : "Show log"}</span>
+            </button>
+            <button
+              type="button"
+              data-testid={`skeleton-log-announce-toggle-${skeleton.skeletonId}`}
+              aria-pressed={announceLogs}
+              onClick={() => setAnnounceLogs((prev) => !prev)}
+              className="crypt-btn-ghost crypt-btn-sm"
+            >
+              {announceLogs
+                ? logOpen
+                  ? "Log announcements: On"
+                  : "Log announcements: Paused (collapsed)"
+                : "Log announcements: Off"}
+            </button>
+          </div>
         </div>
         <div
-          role="log"
-          aria-live={announceLogs ? "polite" : "off"}
-          aria-label={`Log tail for ${role} ${skeleton.skeletonId}`}
-          data-testid={`skeleton-log-${skeleton.skeletonId}`}
-          tabIndex={0}
-          className="crypt-well rounded-xl font-mono text-xs p-3.5 overflow-x-auto overflow-y-auto text-[var(--fg-parchment)] max-h-64 leading-relaxed"
+          id={logCollapseId}
+          data-open={logOpen ? "true" : "false"}
+          aria-hidden={!logOpen}
+          inert={!logOpen}
+          className="crypt-collapse"
         >
-          {tailLogs.length > 0 ? (
-            tailLogs.map((line, idx) => {
-              const absIdx = logStartIndex + idx;
-              const meta = parseLogLineMeta(line);
-              return (
-                <div
-                  key={`log-${absIdx}`}
-                  data-testid={`skeleton-log-row-${skeleton.skeletonId}-${absIdx}`}
-                  data-rule={meta.rule}
-                  data-file={meta.file}
-                  className="whitespace-pre-wrap break-words py-0.5"
-                >
-                  {line}
-                </div>
-              );
-            })
-          ) : (
-            <div className="text-[var(--fg-dust)]">
-              {runDone ? "No log lines recorded" : "No logs yet"}
+          <div className="crypt-collapse__inner">
+            <div className="pt-2">
+              <div
+                role="log"
+                aria-live={announceLogs ? "polite" : "off"}
+                aria-label={`Log tail for ${role} ${skeleton.skeletonId}`}
+                data-testid={`skeleton-log-${skeleton.skeletonId}`}
+                tabIndex={0}
+                className="crypt-well rounded-xl font-mono text-xs p-3.5 overflow-x-auto overflow-y-auto text-[var(--fg-parchment)] max-h-64 leading-relaxed"
+              >
+                {tailLogs.length > 0 ? (
+                  tailLogs.map((line, idx) => {
+                    const absIdx = logStartIndex + idx;
+                    const meta = parseLogLineMeta(line);
+                    return (
+                      <div
+                        key={`log-${absIdx}`}
+                        data-testid={`skeleton-log-row-${skeleton.skeletonId}-${absIdx}`}
+                        data-rule={meta.rule}
+                        data-file={meta.file}
+                        className="whitespace-pre-wrap break-words py-0.5"
+                      >
+                        {line}
+                      </div>
+                    );
+                  })
+                ) : (
+                  <div className="text-[var(--fg-dust)]">
+                    {runDone ? "No log lines recorded" : "No logs yet"}
+                  </div>
+                )}
+              </div>
             </div>
-          )}
+          </div>
         </div>
       </div>
 
@@ -749,7 +942,7 @@ export function LegionSkeletonCard({
 
       {/* Focus Reason for Disabled Buttons */}
       {focusedDisabledReason && (
-        <div className="crypt-notice crypt-notice--wait rounded-xl text-xs text-[var(--state-wait-fg)]">
+        <div className="crypt-enter crypt-notice crypt-notice--wait rounded-xl text-xs text-[var(--state-wait-fg)]">
           <StateGlyph family="wait" variant="hourglass" />
           <span>Notice: {focusedDisabledReason}</span>
         </div>
@@ -759,122 +952,159 @@ export function LegionSkeletonCard({
       {staleInterruptNotice && (
         <div
           data-testid={`skeleton-interrupt-stale-${skeleton.skeletonId}`}
-          className="crypt-notice crypt-notice--wait rounded-xl text-xs text-[var(--state-wait-fg)]"
+          className="crypt-enter crypt-notice crypt-notice--wait rounded-xl text-xs text-[var(--state-wait-fg)]"
         >
           <StateGlyph family="wait" variant="hourglass" />
           <span>Notice: {staleInterruptNotice}</span>
         </div>
       )}
 
-      {/* Interrupt Confirmation */}
-      {showInterruptConfirm && !showLayToRestConfirm && (
-        <SkeletonInterruptConfirm
-          skeletonId={skeleton.skeletonId}
-          onConfirm={() => {
-            const currentToolCallId = skeleton.currentToolCall?.toolCallId ?? null;
-            if (!interruptConfirmStillValid(interruptConfirmBinding, currentToolCallId, runDone)) {
-              setShowInterruptConfirm(false);
-              setInterruptConfirmBinding(null);
-              setStaleInterruptNotice(INTERRUPT_STALE_MESSAGE);
-              announcePolite(INTERRUPT_STALE_MESSAGE);
-              interruptBtnRef.current?.focus();
-              return;
-            }
-            setShowInterruptConfirm(false);
-            setInterruptConfirmBinding(null);
-            onInterrupt?.(skeleton.skeletonId);
-            interruptBtnRef.current?.focus();
-          }}
-          onCancel={() => {
-            setShowInterruptConfirm(false);
-            setInterruptConfirmBinding(null);
-            interruptBtnRef.current?.focus();
-          }}
-        />
-      )}
-
-      {/* Instruction / review-focus composer */}
-      {composerOpen && !showLayToRestConfirm && (
-        <form
-          data-testid={`skeleton-composer-${skeleton.skeletonId}`}
-          onSubmit={(e) => {
-            e.preventDefault();
-            const text = composerText.trim();
-            if (!text) return;
-            if (isWarden) {
-              onAddReviewFocus?.(skeleton.skeletonId, text);
-            } else {
-              onSendInstruction?.(skeleton.skeletonId, text);
-            }
-            setComposerText("");
-            setComposerOpen(false);
-          }}
-          className="crypt-well rounded-xl p-4 space-y-3"
+      {/* Collapsible confirmation / composer panels + Action Buttons */}
+      <div>
+        <div
+          id={interruptCollapseId}
+          data-open={isInterruptOpen ? "true" : "false"}
+          aria-hidden={!isInterruptOpen}
+          inert={!isInterruptOpen}
+          className="crypt-collapse"
         >
-          <label
-            htmlFor={`skeleton-composer-input-${skeleton.skeletonId}`}
-            className="block text-xs uppercase tracking-wider text-[var(--fg-ash)]"
-          >
-            {isWarden ? "Review focus for the Warden" : "Instruction for this Skeleton"}
-          </label>
-          <textarea
-            id={`skeleton-composer-input-${skeleton.skeletonId}`}
-            value={composerText}
-            onChange={(e) => setComposerText(e.target.value)}
-            rows={2}
-            placeholder={
-              isWarden
-                ? "What should the Warden look at?"
-                : "What should this Skeleton do next?"
-            }
-            className="crypt-input text-xs"
-          />
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="submit"
-              disabled={!composerText.trim()}
-              className="crypt-btn-primary crypt-btn-sm"
-            >
-              {isWarden ? "Add review focus" : "Send instruction"}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setComposerOpen(false);
-                setComposerText("");
-                composerBtnRef.current?.focus();
-              }}
-              className="crypt-btn-ghost crypt-btn-sm"
-            >
-              Cancel
-            </button>
+          <div className="crypt-collapse__inner">
+            <div className="pb-3">
+              <SkeletonInterruptConfirm
+                skeletonId={skeleton.skeletonId}
+                onConfirm={() => {
+                  const currentToolCallId = skeleton.currentToolCall?.toolCallId ?? null;
+                  if (!interruptConfirmStillValid(interruptConfirmBinding, currentToolCallId, runDone)) {
+                    setShowInterruptConfirm(false);
+                    setInterruptConfirmBinding(null);
+                    setStaleInterruptNotice(INTERRUPT_STALE_MESSAGE);
+                    announcePolite(INTERRUPT_STALE_MESSAGE);
+                    interruptBtnRef.current?.focus();
+                    return;
+                  }
+                  setShowInterruptConfirm(false);
+                  setInterruptConfirmBinding(null);
+                  onInterrupt?.(skeleton.skeletonId);
+                  interruptBtnRef.current?.focus();
+                }}
+                onCancel={() => {
+                  setShowInterruptConfirm(false);
+                  setInterruptConfirmBinding(null);
+                  interruptBtnRef.current?.focus();
+                }}
+              />
+            </div>
           </div>
-        </form>
-      )}
+        </div>
 
-      {/* Lay to Rest Confirmation */}
-      {showLayToRestConfirm ? (
-        <LayToRestModal
-          skeletonId={skeleton.skeletonId}
-          role={role}
-          onKeep={() => {
-            setShowLayToRestConfirm(false);
-            onLayToRest?.(skeleton.skeletonId, "keep");
-          }}
-          onDiscard={() => {
-            setShowLayToRestConfirm(false);
-            onLayToRest?.(skeleton.skeletonId, "discard");
-          }}
-          onCancel={() => setShowLayToRestConfirm(false)}
-        />
-      ) : (
-        /* Action Buttons */
+        <div
+          id={composerCollapseId}
+          data-open={isComposerOpen ? "true" : "false"}
+          aria-hidden={!isComposerOpen}
+          inert={!isComposerOpen}
+          className="crypt-collapse"
+        >
+          <div className="crypt-collapse__inner">
+            <div className="pb-3">
+              <form
+                data-testid={`skeleton-composer-${skeleton.skeletonId}`}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const text = composerText.trim();
+                  if (!text) return;
+                  if (isWarden) {
+                    onAddReviewFocus?.(skeleton.skeletonId, text);
+                  } else {
+                    onSendInstruction?.(skeleton.skeletonId, text);
+                  }
+                  setComposerText("");
+                  setComposerOpen(false);
+                  composerBtnRef.current?.focus();
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setComposerOpen(false);
+                    setComposerText("");
+                    composerBtnRef.current?.focus();
+                  }
+                }}
+                className="crypt-well rounded-xl p-4 space-y-3"
+              >
+                <label
+                  htmlFor={`skeleton-composer-input-${skeleton.skeletonId}`}
+                  className="block text-xs uppercase tracking-wider text-[var(--fg-ash)]"
+                >
+                  {isWarden ? "Review focus for the Warden" : "Instruction for this Skeleton"}
+                </label>
+                <textarea
+                  id={`skeleton-composer-input-${skeleton.skeletonId}`}
+                  value={composerText}
+                  onChange={(e) => setComposerText(e.target.value)}
+                  rows={2}
+                  placeholder={
+                    isWarden
+                      ? "What should the Warden look at?"
+                      : "What should this Skeleton do next?"
+                  }
+                  className="crypt-input text-xs"
+                />
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="submit"
+                    disabled={!composerText.trim()}
+                    className="crypt-btn-primary crypt-btn-sm"
+                  >
+                    {isWarden ? "Add review focus" : "Send instruction"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setComposerOpen(false);
+                      setComposerText("");
+                      composerBtnRef.current?.focus();
+                    }}
+                    className="crypt-btn-ghost crypt-btn-sm"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+
+        {/* Lay to Rest Confirmation (action bar stays mounted so focus restores cleanly) */}
+        {showLayToRestConfirm && (
+          <LayToRestModal
+            skeletonId={skeleton.skeletonId}
+            role={role}
+            onKeep={() => {
+              setShowLayToRestConfirm(false);
+              onLayToRest?.(skeleton.skeletonId, "keep");
+            }}
+            onDiscard={() => {
+              setShowLayToRestConfirm(false);
+              onLayToRest?.(skeleton.skeletonId, "discard");
+            }}
+            onCancel={() => setShowLayToRestConfirm(false)}
+          />
+        )}
+
+        {/* Action Buttons */}
         <div className="flex flex-wrap gap-2 pt-3 border-t border-[var(--border-hairline)]">
           {isWarden ? (
             <button
               ref={composerBtnRef}
               type="button"
-              onClick={() => setComposerOpen(true)}
+              aria-expanded={composerOpen}
+              aria-controls={composerCollapseId}
+              onClick={() => {
+                setShowInterruptConfirm(false);
+                setInterruptConfirmBinding(null);
+                setComposerOpen((prev) => !prev);
+              }}
               disabled={sendInstructionDisabled}
               title={sendInstructionDisabledReason}
               onFocus={() => {
@@ -891,7 +1121,13 @@ export function LegionSkeletonCard({
             <button
               ref={composerBtnRef}
               type="button"
-              onClick={() => setComposerOpen(true)}
+              aria-expanded={composerOpen}
+              aria-controls={composerCollapseId}
+              onClick={() => {
+                setShowInterruptConfirm(false);
+                setInterruptConfirmBinding(null);
+                setComposerOpen((prev) => !prev);
+              }}
               disabled={sendInstructionDisabled}
               title={sendInstructionDisabledReason}
               onFocus={() => {
@@ -909,7 +1145,15 @@ export function LegionSkeletonCard({
           <button
             ref={interruptBtnRef}
             type="button"
+            aria-expanded={showInterruptConfirm}
+            aria-controls={interruptCollapseId}
             onClick={() => {
+              setComposerOpen(false);
+              if (showInterruptConfirm) {
+                setShowInterruptConfirm(false);
+                setInterruptConfirmBinding(null);
+                return;
+              }
               setStaleInterruptNotice(null);
               setInterruptConfirmBinding({
                 toolCallId: skeleton.currentToolCall?.toolCallId ?? null,
@@ -947,7 +1191,12 @@ export function LegionSkeletonCard({
 
           <button
             type="button"
-            onClick={() => setShowLayToRestConfirm(true)}
+            onClick={() => {
+              setComposerOpen(false);
+              setShowInterruptConfirm(false);
+              setInterruptConfirmBinding(null);
+              setShowLayToRestConfirm(true);
+            }}
             disabled={layToRestDisabled}
             title={layToRestDisabledReason}
             onFocus={() => {
@@ -961,7 +1210,7 @@ export function LegionSkeletonCard({
             Lay to rest
           </button>
         </div>
-      )}
+      </div>
     </article>
   );
 }
@@ -984,6 +1233,7 @@ export function SkeletonInterruptConfirm({
 }: SkeletonInterruptConfirmProps) {
   return (
     <div
+      id={`skeleton-interrupt-confirm-${skeletonId}`}
       data-testid={`skeleton-interrupt-confirm-${skeletonId}`}
       className="crypt-notice crypt-notice--wait rounded-xl flex-col items-stretch space-y-3"
     >
@@ -1008,6 +1258,7 @@ export function SkeletonInterruptConfirm({
           Interrupt now
         </button>
         <button
+          id={`skeleton-interrupt-cancel-${skeletonId}`}
           type="button"
           onClick={onCancel}
           className="crypt-btn-ghost crypt-btn-sm"

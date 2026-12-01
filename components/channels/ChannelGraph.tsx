@@ -23,7 +23,9 @@ export interface ChannelGraphProps {
   pulse?: CryptPulse | null;
   pulseKey?: number;
   hoveredSkeletonId?: string | null;
+  pinnedSkeletonId?: string | null;
   onHoverSkeleton?: (skeletonId: string | null) => void;
+  onPinSkeleton?: (skeletonId: string | null) => void;
   reducedMotion?: boolean;
   hideRetired?: boolean;
   defaultHideRetired?: boolean;
@@ -171,7 +173,9 @@ export function ChannelGraph({
   pulse = null,
   pulseKey = 0,
   hoveredSkeletonId = null,
+  pinnedSkeletonId = null,
   onHoverSkeleton,
+  onPinSkeleton,
   reducedMotion = false,
   hideRetired: controlledHideRetired,
   defaultHideRetired = false,
@@ -381,9 +385,18 @@ export function ChannelGraph({
   }, [filtered.edges, nodeRects, layout, graph.current]);
 
   const currentHop = graph.current;
-  const focusedNodeId =
+  const focusCandidate =
     hoveredSkeletonId !== null && hoveredSkeletonId !== undefined
       ? hoveredSkeletonId
+      : pinnedSkeletonId !== null && pinnedSkeletonId !== undefined
+      ? pinnedSkeletonId
+      : null;
+  // Only dim by focus when the focused node is actually rendered: a pin on a
+  // node hidden by "Hide retired" must not dim every visible edge to black.
+  const renderedNodeIds = new Set(filtered.nodes.map((n) => n.id));
+  const focusedNodeId =
+    focusCandidate !== null && renderedNodeIds.has(focusCandidate)
+      ? focusCandidate
       : null;
 
   function isEdgeFocused(from: string, to: string): boolean {
@@ -506,11 +519,13 @@ export function ChannelGraph({
             data-testid="channel-toggle-hide-retired"
             aria-pressed={hideRetired}
             onClick={() => setHideRetired(!hideRetired)}
-            className={`px-2.5 py-1 rounded-md text-xs font-semibold border cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] ${
+            className={`crypt-btn-ghost crypt-btn-sm rounded-md text-xs font-semibold ${
+              reducedMotion ? "transition-none" : "transition-colors"
+            } ${
               hideRetired
                 ? "bg-[var(--kiro-purple-soft)] border-[var(--kiro-purple)] text-bone"
                 : "bg-[var(--bg-recessed)] border-white/15 text-ash hover:text-bone"
-            }`}
+            }`.trim()}
           >
             Hide retired
           </button>
@@ -520,11 +535,13 @@ export function ChannelGraph({
             data-testid="channel-toggle-show-cc"
             aria-pressed={showCc}
             onClick={() => setShowCc(!showCc)}
-            className={`px-2.5 py-1 rounded-md text-xs font-semibold border cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] ${
+            className={`crypt-btn-ghost crypt-btn-sm rounded-md text-xs font-semibold ${
+              reducedMotion ? "transition-none" : "transition-colors"
+            } ${
               showCc
                 ? "bg-[var(--kiro-purple-soft)] border-[var(--kiro-purple)] text-bone"
                 : "bg-[var(--bg-recessed)] border-white/15 text-ash hover:text-bone"
-            }`}
+            }`.trim()}
           >
             Show cc
           </button>
@@ -534,11 +551,13 @@ export function ChannelGraph({
             data-testid="channel-toggle-show-all-counts"
             aria-pressed={showAllCounts}
             onClick={() => setShowAllCounts(!showAllCounts)}
-            className={`px-2.5 py-1 rounded-md text-xs font-semibold border cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] ${
+            className={`crypt-btn-ghost crypt-btn-sm rounded-md text-xs font-semibold ${
+              reducedMotion ? "transition-none" : "transition-colors"
+            } ${
               showAllCounts
                 ? "bg-[var(--kiro-purple-soft)] border-[var(--kiro-purple)] text-bone"
                 : "bg-[var(--bg-recessed)] border-white/15 text-ash hover:text-bone"
-            }`}
+            }`.trim()}
           >
             Show all counts
           </button>
@@ -649,6 +668,7 @@ export function ChannelGraph({
                 data-edge-to={agg.to}
                 data-focused={focused ? "true" : "false"}
                 opacity={opacity}
+                style={reducedMotion ? undefined : { transition: "opacity 150ms ease" }}
               >
                 <title>{titleText}</title>
 
@@ -764,7 +784,7 @@ export function ChannelGraph({
                     x={labelRect.width - 4}
                     y={14}
                     textAnchor="end"
-                    fontSize={9}
+                    fontSize={12}
                     fontWeight={700}
                     fontFamily="var(--font-mono-stack)"
                     fill="#aea89e"
@@ -800,7 +820,10 @@ export function ChannelGraph({
           {/* Pill nodes (rendered last so they sit above edges and labels) */}
           {layout.nodes.map(({ node, rect, fullLabel, displayLabel }) => {
             const isHighlighted =
-              hoveredSkeletonId !== null && hoveredSkeletonId === node.id;
+              focusedNodeId !== null && focusedNodeId === node.id;
+            const isPinned =
+              pinnedSkeletonId !== null && pinnedSkeletonId === node.id;
+            const isDimmed = focusedNodeId !== null && !isHighlighted;
             const dash = !node.interacted
               ? "2 3"
               : node.retired
@@ -808,6 +831,8 @@ export function ChannelGraph({
               : undefined;
             const stroke = isHighlighted
               ? "#ffb347"
+              : isDimmed
+              ? "rgba(241, 236, 226, 0.16)"
               : node.retired
               ? "#4b5563"
               : node.id === "necromancer"
@@ -816,9 +841,13 @@ export function ChannelGraph({
               ? "#f59e0b"
               : "rgba(241, 236, 226, 0.35)";
 
-            // A retired node is finished, not deleted: keep the label readable
-            // (no line-through) and only dim the outline.
-            const textFill = node.retired ? "#b8b2a8" : "#f1ece2";
+            // Keep dimmed node text at WCAG AA >= 4.5:1 against #13141a/#0e0f13
+            // (never lower <g> opacity); retired nodes stay readable without strike-through.
+            const textFill = node.retired
+              ? "#b8b2a8"
+              : isDimmed
+              ? "#d9d2c5"
+              : "#f1ece2";
 
             return (
               <g
@@ -833,14 +862,29 @@ export function ChannelGraph({
                 data-retired={node.retired ? "true" : "false"}
                 data-interacted={node.interacted ? "true" : "false"}
                 data-highlighted={isHighlighted ? "true" : "false"}
+                data-pinned={isPinned ? "true" : "false"}
                 opacity={1}
                 tabIndex={0}
                 role="button"
-                aria-label={`${fullLabel}${node.retired ? " (retired)" : ""}${!node.interacted ? " (no edges yet)" : ""}`}
+                aria-pressed={isPinned}
+                aria-label={`${
+                  displayLabel !== fullLabel
+                    ? `${displayLabel} — ${fullLabel}`
+                    : fullLabel
+                }${node.retired ? " (retired)" : ""}${
+                  !node.interacted ? " (no edges yet)" : ""
+                }${isPinned ? " (pinned)" : ""}`}
                 onMouseEnter={() => onHoverSkeleton?.(node.id)}
                 onMouseLeave={() => onHoverSkeleton?.(null)}
                 onFocus={() => onHoverSkeleton?.(node.id)}
                 onBlur={() => onHoverSkeleton?.(null)}
+                onClick={() => onPinSkeleton?.(node.id)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onPinSkeleton?.(node.id);
+                  }
+                }}
                 style={{ cursor: "pointer" }}
               >
                 <title>{fullLabel}</title>
@@ -850,10 +894,15 @@ export function ChannelGraph({
                   width={rect.width}
                   height={rect.height}
                   rx={20}
-                  fill="#13141a"
+                  fill={isDimmed ? "#0e0f13" : "#13141a"}
                   stroke={stroke}
-                  strokeWidth={isHighlighted ? 2.5 : 1.75}
+                  strokeWidth={isPinned ? 3 : isHighlighted ? 2.5 : 1.75}
                   strokeDasharray={dash}
+                  style={
+                    reducedMotion
+                      ? undefined
+                      : { transition: "stroke 150ms ease, fill 150ms ease" }
+                  }
                 />
 
                 {node.role === "owner" ? (

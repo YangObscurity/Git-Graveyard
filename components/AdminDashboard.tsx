@@ -1,11 +1,15 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Mascot } from "@/components/ui/Mascot";
 import { StateGlyph } from "@/components/ui/StateGlyph";
 import { StatusPill } from "@/components/ui/StatusPill";
 import { KillSwitchModal, type KillSwitchModalLevel } from "@/components/KillSwitchModal";
+import {
+  announceAssertive,
+  announcePolite,
+} from "@/components/a11y/AriaAnnouncer";
 import { routes } from "@/lib/ui/run-routes";
 import {
   executeKillSwitch,
@@ -124,6 +128,7 @@ export function AdminDashboard({
   const [reviewed, setReviewed] = useState<Record<string, boolean>>({});
   const [killSwitchOpen, setKillSwitchOpen] = useState<boolean>(false);
   const [token, setToken] = useState<string>("");
+  const [showToken, setShowToken] = useState<boolean>(false);
   const [signInErrorState, setSignInErrorState] = useState<string | null>(null);
   const [signInPending, setSignInPending] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(false);
@@ -135,13 +140,26 @@ export function AdminDashboard({
   const [runActionError, setRunActionError] = useState<string | null>(null);
   const [killSwitchError, setKillSwitchError] = useState<string | null>(null);
   const [killSwitchResult, setKillSwitchResult] = useState<string | null>(null);
+  const [killAlarmRinging, setKillAlarmRinging] = useState<boolean>(false);
   const [fetchedKillPreviews, setFetchedKillPreviews] = useState<AdminKillSwitchPreview[] | null>(
     null
   );
   const [killPreviewsUnavailable, setKillPreviewsUnavailable] = useState<boolean>(false);
   const [redactTarget, setRedactTarget] = useState<string | null>(null);
+  const [lastRedactRunId, setLastRedactRunId] = useState<string | null>(null);
   const [redactFieldsInput, setRedactFieldsInput] = useState<string>("");
   const [redactError, setRedactError] = useState<string | null>(null);
+  const redactButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  // A per-open session for the redact form: a monotonic counter plus the run it
+  // belongs to. An async submission captures the session it started in, so a
+  // result that settles after the form was closed or reopened (even for the same
+  // run) can tell it is stale and avoid closing the newer form.
+  const redactSessionCounterRef = useRef(0);
+  const redactSessionRef = useRef<{ sessionId: number; runId: string } | null>(null);
+  // Tracks the active kill-switch modal opening so a stale 409/error from a
+  // closed session cannot overwrite a reopened dialog's error or refresh previews.
+  const killSwitchSessionCounterRef = useRef(0);
+  const killSwitchSessionRef = useRef<number | null>(null);
 
   // Only the client fetches the session; an explicit prop (tests, SSR) wins.
   useEffect(() => {
@@ -223,13 +241,16 @@ export function AdminDashboard({
   async function handleSignIn(): Promise<void> {
     const value = token.trim();
     if (value.length === 0) {
-      setSignInErrorState("Enter the admin token to sign in.");
+      const message = "Enter the admin token to sign in.";
+      setSignInErrorState(message);
       return;
     }
     setSignInPending(true);
     setSignInErrorState(null);
     const result = await signInAdmin(value);
     if (!result.ok) {
+      // The `<p role="alert">` error banner announces this failure once; a
+      // matching announcePolite here would double-speak the same error.
       setSignInErrorState(result.message);
       setSignInPending(false);
       return;
@@ -247,12 +268,19 @@ export function AdminDashboard({
         };
     setSession(nextSession);
     setToken("");
+    setShowToken(false);
     setSignInPending(false);
+    if (nextSession.authenticated) {
+      announcePolite("Signed in to Admin dashboard.");
+    } else {
+      announcePolite("Admin sign-in did not establish an authenticated session.");
+    }
   }
 
   async function handleReviewChange(runId: string, checked: boolean): Promise<void> {
     setReviewed((prev) => ({ ...prev, [runId]: checked }));
     if (!checked) {
+      announcePolite(`Review confirmation cleared for ${runId}.`);
       return;
     }
     setRunActionError(null);
@@ -261,7 +289,10 @@ export function AdminDashboard({
       // The server refused the review, so the local gate must not stay open.
       setReviewed((prev) => ({ ...prev, [runId]: false }));
       setRunActionError(result.message);
+      announcePolite(`Review confirmation failed for ${runId}: ${result.message}`);
+      return;
     }
+    announcePolite(`Review confirmed for ${runId}.`);
   }
 
   async function handleRunAction(
@@ -272,8 +303,16 @@ export function AdminDashboard({
     const result = await runAdminAction(runId, { action });
     if (!result.ok) {
       setRunActionError(result.message);
+      announcePolite(`Failed to ${action} run ${runId}: ${result.message}`);
       return;
     }
+    announcePolite(
+      action === "publish"
+        ? `Published run ${runId} to History.`
+        : action === "hide"
+        ? `Hidden run ${runId} (Removed by the owner).`
+        : `Redacted run ${runId}.`
+    );
     const reloaded = await listAdminRuns();
     if (reloaded.ok) {
       setFetchedRuns(reloaded.data.map(mapRunData));
@@ -283,27 +322,41 @@ export function AdminDashboard({
   async function handleKillSwitchConfirm(
     level: KillSwitchModalLevel,
     phrase: string
-  ): Promise<void> {
+  ): Promise<boolean> {
+    const sessionId = killSwitchSessionRef.current;
     setKillSwitchError(null);
     setKillSwitchResult(null);
     const result = await executeKillSwitch(level, phrase);
+    const stillSameSession =
+      sessionId !== null && killSwitchSessionRef.current === sessionId;
     if (!result.ok) {
+      if (!stillSameSession) {
+        return false;
+      }
       // A 409 means the affected runs changed after the Admin read the count, so the typed
       // phrase is now stale. Surface the new count and reload the previews; the modal keeps
       // Execute disabled until the operator types the new phrase.
       if (result.status === 409) {
-        setKillSwitchError(
-          "The number of affected runs changed. Review the new count and type the new phrase."
-        );
-        void refreshKillSwitchPreviews();
+        const message =
+          "The number of affected runs changed. Review the new count and type the new phrase.";
+        setKillSwitchError(message);
+        announcePolite(message);
+        void refreshKillSwitchPreviews(sessionId);
       } else {
         // Keep the modal open with the error so the operator can retry.
         setKillSwitchError(result.message);
+        announcePolite(`Kill switch failed: ${result.message}`);
       }
-      return;
+      return false;
     }
-    setKillSwitchResult(`Kill switch executed: ${level}.`);
-    setKillSwitchOpen(false);
+    const successMessage = `Kill switch executed: ${level}.`;
+    setKillSwitchResult(successMessage);
+    setKillAlarmRinging(true);
+    announceAssertive(successMessage);
+    // Signal success without snapping the modal shut: KillSwitchModal plays its
+    // `.is-closing` exit animation and then calls onClose, which sets `killSwitchOpen`
+    // to false cleanly after the 240ms transition (or immediately under reduced motion).
+    return true;
   }
 
   /** Records the kill-switch previews, or marks them unavailable so the UI never shows 0. */
@@ -317,34 +370,53 @@ export function AdminDashboard({
     }
   }
 
-  /** Re-reads the kill-switch previews; used when the modal opens. */
-  async function refreshKillSwitchPreviews(): Promise<void> {
+  /** Re-reads the kill-switch previews; used when the modal opens or hits 409. */
+  async function refreshKillSwitchPreviews(
+    expectedSessionId: number | null = killSwitchSessionRef.current
+  ): Promise<void> {
     const result = await getKillSwitch();
+    if (expectedSessionId === null || killSwitchSessionRef.current !== expectedSessionId) {
+      return;
+    }
     applyKillPreviews(result);
   }
 
   function openKillSwitch(): void {
     // Drop the previously loaded previews so the modal cannot arm Execute against a stale
     // count; it stays disabled until the refresh below succeeds and the phrase is rebuilt from
-    // the fresh count.
+    // the fresh count. Reset ringing state so a subsequent confirmation replays M10 cleanly.
+    const nextSessionId = killSwitchSessionCounterRef.current + 1;
+    killSwitchSessionCounterRef.current = nextSessionId;
+    killSwitchSessionRef.current = nextSessionId;
     setKillSwitchError(null);
+    setKillAlarmRinging(false);
     setFetchedKillPreviews(null);
     setKillPreviewsUnavailable(false);
     setKillSwitchOpen(true);
-    void refreshKillSwitchPreviews();
+    void refreshKillSwitchPreviews(nextSessionId);
   }
 
   /** Opens the redact form for a run, resetting any prior input and error. */
   function openRedactForm(runId: string): void {
+    redactSessionCounterRef.current += 1;
+    redactSessionRef.current = { sessionId: redactSessionCounterRef.current, runId };
     setRedactTarget(runId);
+    setLastRedactRunId(runId);
     setRedactFieldsInput("");
     setRedactError(null);
   }
 
-  function closeRedactForm(): void {
+  /** Collapses the redact form without clearing inputs mid-animation; restores focus when requested. */
+  function closeRedactForm(restoreFocus = false): void {
+    const closingRunId = redactTarget;
+    redactSessionRef.current = null;
     setRedactTarget(null);
-    setRedactFieldsInput("");
-    setRedactError(null);
+    if (restoreFocus && closingRunId) {
+      const trigger = redactButtonRefs.current[closingRunId];
+      if (trigger && typeof trigger.focus === "function") {
+        trigger.focus();
+      }
+    }
   }
 
   /**
@@ -353,31 +425,58 @@ export function AdminDashboard({
    * client-side and never sent (the route also rejects an empty target list).
    */
   async function submitRedact(runId: string): Promise<void> {
+    // Snapshot the session that issued this request before awaiting, so a result
+    // that settles after the form was closed or reopened can be detected as stale.
+    const sessionId = redactSessionRef.current?.sessionId ?? null;
     const requested = redactFieldsInput
       .split(/[\s,]+/)
       .map((name) => name.trim())
       .filter((name) => name.length > 0);
     if (requested.length === 0) {
-      setRedactError("Enter at least one redaction field.");
+      // The `<p role="alert">` redact error banner announces this once, so no
+      // duplicate announcePolite is issued here.
+      const message = "Enter at least one redaction field.";
+      setRedactError(message);
       return;
     }
     const invalid = requested.filter((name) => !ALLOWED_REDACTION_FIELDS.includes(name));
     if (invalid.length > 0) {
-      setRedactError(
-        `Unsupported redaction field${invalid.length === 1 ? "" : "s"}: ${invalid.join(", ")}.`
-      );
+      const message = `Unsupported redaction field${invalid.length === 1 ? "" : "s"}: ${invalid.join(", ")}.`;
+      setRedactError(message);
       return;
     }
     setRedactError(null);
     setRunActionError(null);
     const result = await runAdminAction(runId, { action: "redact", fields: requested });
+    const stillSameSession =
+      sessionId !== null &&
+      redactSessionRef.current?.sessionId === sessionId &&
+      redactSessionRef.current?.runId === runId;
     if (!result.ok) {
-      setRedactError(result.message);
-      setRunActionError(result.message);
+      if (stillSameSession) {
+        // The open form's `<p role="alert">` banner announces this exactly once;
+        // the section banner shares the text but carries no role.
+        setRedactError(result.message);
+        setRunActionError(result.message);
+      } else {
+        // The form that issued this request is collapsed or belongs to another
+        // run, so nothing there can announce. Never write `redactError` (it must
+        // not leak into another run's or a reopened form); surface a run-scoped
+        // message in the role-less section banner and announce it politely.
+        const scoped = `Run ${runId}: ${result.message}`;
+        setRunActionError(scoped);
+        announcePolite(scoped);
+      }
       return;
     }
-    closeRedactForm();
+    // Only collapse the form and restore focus when this run's form is still the
+    // one open; if the operator closed or switched forms mid-request, the newer
+    // form must stay open and keep focus instead of being collapsed back.
+    if (stillSameSession) {
+      closeRedactForm(true);
+    }
     setReviewed((current) => ({ ...current, [runId]: true }));
+    announcePolite(`Redacted ${requested.join(", ")} for run ${runId}.`);
     const reloaded = await listAdminRuns();
     if (reloaded.ok) {
       setFetchedRuns(reloaded.data.map(mapRunData));
@@ -394,7 +493,7 @@ export function AdminDashboard({
         data-testid="admin-signin"
         data-ui-element="admin-dashboard"
         data-ui-state="unauthenticated"
-        className="crypt-panel-engraved rounded-2xl p-6 md:p-8 font-mono space-y-5 max-w-xl mx-auto"
+        className="crypt-enter crypt-panel-engraved rounded-2xl p-6 md:p-8 font-mono space-y-5 max-w-xl mx-auto"
       >
         <div className="flex items-center gap-3.5">
           <div className="p-1.5 rounded-2xl border border-[var(--spectral-violet-border)] bg-[var(--kiro-purple-soft)]">
@@ -410,34 +509,62 @@ export function AdminDashboard({
         <p className="text-sm text-ash">
           Sign in to manage this Git-Graveyard deployment.
         </p>
-        <div className="crypt-field">
-          <label htmlFor="admin-token" className="text-xs text-ash block font-semibold">
-            Admin token
-          </label>
-          <input
-            id="admin-token"
-            data-testid="admin-token-input"
-            type="password"
-            value={token}
-            onChange={(event) => setToken(event.target.value)}
-            className="crypt-input rounded-xl text-sm"
-            placeholder="Enter the admin token"
-          />
-        </div>
-        <button
-          type="button"
-          data-testid="admin-signin-button"
-          onClick={handleSignIn}
-          disabled={signInPending}
-          className="crypt-btn-primary px-5 py-2.5 rounded-xl text-sm disabled:opacity-50 disabled:cursor-not-allowed"
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            void handleSignIn();
+          }}
+          className="space-y-4"
         >
-          Sign in
-        </button>
-        {shownSignInError ? (
-          <p data-testid="admin-signin-error" className="text-xs text-[var(--state-fail-fg)]">
-            {shownSignInError}
-          </p>
-        ) : null}
+          <div className="crypt-field">
+            <label htmlFor="admin-token" className="text-xs text-ash block font-semibold">
+              Admin token
+            </label>
+            <div className="flex items-stretch gap-2">
+              <input
+                id="admin-token"
+                data-testid="admin-token-input"
+                type={showToken ? "text" : "password"}
+                autoComplete="off"
+                value={token}
+                onChange={(event) => setToken(event.target.value)}
+                aria-invalid={Boolean(shownSignInError) || undefined}
+                aria-describedby={shownSignInError ? "admin-signin-error" : undefined}
+                className="crypt-input flex-1 min-w-0 rounded-xl text-sm"
+                placeholder="Enter the admin token"
+              />
+              <button
+                type="button"
+                data-testid="admin-token-toggle"
+                aria-controls="admin-token"
+                aria-label={showToken ? "Hide admin token" : "Show admin token"}
+                onClick={() => setShowToken((prev) => !prev)}
+                className="crypt-btn-ghost px-3 rounded-xl text-xs font-semibold shrink-0"
+              >
+                {showToken ? "Hide" : "Show"}
+              </button>
+            </div>
+          </div>
+          <button
+            type="submit"
+            data-testid="admin-signin-button"
+            disabled={signInPending}
+            aria-busy={signInPending}
+            className="crypt-btn-primary px-5 py-2.5 rounded-xl text-sm disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {signInPending ? "Signing in..." : "Sign in"}
+          </button>
+          {shownSignInError ? (
+            <p
+              id="admin-signin-error"
+              role="alert"
+              data-testid="admin-signin-error"
+              className="crypt-enter text-xs text-[var(--state-fail-fg)]"
+            >
+              {shownSignInError}
+            </p>
+          ) : null}
+        </form>
         <p className="text-xs text-dust">
           The token is verified on the server and is never stored in the page.
         </p>
@@ -475,7 +602,7 @@ export function AdminDashboard({
       data-testid="admin-dashboard"
       data-ui-element="admin-dashboard"
       data-ui-state="authenticated"
-      className="space-y-6 font-mono"
+      className="crypt-enter space-y-6 font-mono"
     >
       <header className="crypt-panel-engraved rounded-2xl p-6 md:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-start gap-4">
@@ -601,6 +728,10 @@ export function AdminDashboard({
           <ul className="space-y-3">
             {finishedRuns.map((run) => {
               const isReviewed = reviewed[run.runId] ?? run.reviewed === true;
+              const isRedactOpen = redactTarget === run.runId;
+              const redactPanelId = `admin-redact-panel-${run.runId}`;
+              const showRedactError = Boolean(redactError) && lastRedactRunId === run.runId;
+              const redactErrorId = `admin-redact-error-${run.runId}`;
               return (
                 <li
                   key={run.runId}
@@ -642,9 +773,16 @@ export function AdminDashboard({
                       Publish to History
                     </button>
                     <button
+                      ref={(el) => {
+                        redactButtonRefs.current[run.runId] = el;
+                      }}
                       type="button"
                       data-testid={`admin-redact-${run.runId}`}
-                      onClick={() => openRedactForm(run.runId)}
+                      aria-expanded={isRedactOpen}
+                      aria-controls={redactPanelId}
+                      onClick={() =>
+                        isRedactOpen ? closeRedactForm(true) : openRedactForm(run.runId)
+                      }
                       className="crypt-btn-ghost crypt-btn-sm rounded-xl"
                     >
                       Redact
@@ -658,54 +796,75 @@ export function AdminDashboard({
                       Hide (Removed by the owner)
                     </button>
                   </div>
-                  {redactTarget === run.runId ? (
-                    <div
-                      data-testid={`admin-redact-form-${run.runId}`}
-                      className="crypt-panel rounded-xl p-3.5 space-y-2.5 border-[var(--border-engraved)]"
-                    >
-                      <label
-                        htmlFor={`admin-redact-fields-${run.runId}`}
-                        className="text-xs text-ash block"
+                  <div
+                    id={redactPanelId}
+                    data-open={isRedactOpen ? "true" : "false"}
+                    aria-hidden={!isRedactOpen}
+                    inert={!isRedactOpen}
+                    className="crypt-collapse !mt-0"
+                  >
+                    <div className="crypt-collapse__inner">
+                      <form
+                        data-testid={`admin-redact-form-${run.runId}`}
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          void submitRedact(run.runId);
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === "Escape" && isRedactOpen) {
+                            event.stopPropagation();
+                            closeRedactForm(true);
+                          }
+                        }}
+                        className="mt-3 crypt-panel rounded-xl p-3.5 space-y-2.5 border-[var(--border-engraved)]"
                       >
-                        Redaction fields (comma separated): {ALLOWED_REDACTION_FIELDS.join(", ")}
-                      </label>
-                      <input
-                        id={`admin-redact-fields-${run.runId}`}
-                        data-testid={`admin-redact-fields-input-${run.runId}`}
-                        type="text"
-                        value={redactFieldsInput}
-                        onChange={(event) => setRedactFieldsInput(event.target.value)}
-                        placeholder="logs, diff"
-                        className="crypt-input rounded-xl text-xs"
-                      />
-                      {redactError ? (
-                        <p
-                          data-testid={`admin-redact-error-${run.runId}`}
-                          className="text-xs text-[var(--state-fail-fg)]"
+                        <label
+                          htmlFor={`admin-redact-fields-${run.runId}`}
+                          className="text-xs text-ash block"
                         >
-                          {redactError}
-                        </p>
-                      ) : null}
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          data-testid={`admin-redact-submit-${run.runId}`}
-                          onClick={() => submitRedact(run.runId)}
-                          className="crypt-btn-primary crypt-btn-sm rounded-xl"
-                        >
-                          Apply redaction
-                        </button>
-                        <button
-                          type="button"
-                          data-testid={`admin-redact-cancel-${run.runId}`}
-                          onClick={closeRedactForm}
-                          className="crypt-btn-ghost crypt-btn-sm rounded-xl"
-                        >
-                          Cancel
-                        </button>
-                      </div>
+                          Redaction fields (comma separated): {ALLOWED_REDACTION_FIELDS.join(", ")}
+                        </label>
+                        <input
+                          id={`admin-redact-fields-${run.runId}`}
+                          data-testid={`admin-redact-fields-input-${run.runId}`}
+                          type="text"
+                          value={redactFieldsInput}
+                          onChange={(event) => setRedactFieldsInput(event.target.value)}
+                          aria-invalid={showRedactError || undefined}
+                          aria-describedby={showRedactError ? redactErrorId : undefined}
+                          placeholder="logs, diff"
+                          className="crypt-input rounded-xl text-xs"
+                        />
+                        {showRedactError ? (
+                          <p
+                            id={redactErrorId}
+                            role="alert"
+                            data-testid={`admin-redact-error-${run.runId}`}
+                            className="crypt-enter text-xs text-[var(--state-fail-fg)]"
+                          >
+                            {redactError}
+                          </p>
+                        ) : null}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="submit"
+                            data-testid={`admin-redact-submit-${run.runId}`}
+                            className="crypt-btn-primary crypt-btn-sm rounded-xl"
+                          >
+                            Apply redaction
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`admin-redact-cancel-${run.runId}`}
+                            onClick={() => closeRedactForm(true)}
+                            className="crypt-btn-ghost crypt-btn-sm rounded-xl"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </form>
                     </div>
-                  ) : null}
+                  </div>
                 </li>
               );
             })}
@@ -716,7 +875,7 @@ export function AdminDashboard({
           confirmation.
         </p>
         {runActionError ? (
-          <p data-testid="admin-run-action-error" className="text-xs text-[var(--state-fail-fg)]">
+          <p data-testid="admin-run-action-error" className="crypt-enter text-xs text-[var(--state-fail-fg)]">
             {runActionError}
           </p>
         ) : null}
@@ -726,7 +885,7 @@ export function AdminDashboard({
       <section
         data-testid="admin-kill-switch"
         className={`crypt-panel crypt-alarm rounded-2xl p-5 space-y-3 border-[var(--crimson-seal-border)] ${
-          killSwitchOpen || killSwitchResult ? "is-ringing" : ""
+          killAlarmRinging ? "is-ringing" : ""
         }`}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -753,7 +912,7 @@ export function AdminDashboard({
           </p>
         ) : null}
         {killSwitchResult ? (
-          <p data-testid="admin-kill-switch-result" className="text-xs text-[var(--state-risen-fg)]">
+          <p data-testid="admin-kill-switch-result" className="crypt-enter text-xs text-[var(--state-risen-fg)]">
             {killSwitchResult}
           </p>
         ) : null}
@@ -771,7 +930,10 @@ export function AdminDashboard({
         open={killSwitchOpen}
         activeRunCount={active ?? undefined}
         queuedRunCount={queued ?? undefined}
-        onClose={() => setKillSwitchOpen(false)}
+        onClose={() => {
+          killSwitchSessionRef.current = null;
+          setKillSwitchOpen(false);
+        }}
         onConfirm={handleKillSwitchConfirm}
         error={killSwitchError}
       />
@@ -779,6 +941,7 @@ export function AdminDashboard({
       <footer className="pt-2">
         <Link
           href={routes.history()}
+          transitionTypes={["ritual-back"]}
           data-testid="admin-history-link"
           className="crypt-btn-ghost px-4 py-2 rounded-xl text-xs"
         >

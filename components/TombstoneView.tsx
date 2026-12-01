@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import Link from "next/link";
 import type {
   AutopsyResult,
   SignalChip as SignalChipType,
@@ -223,7 +224,7 @@ export function TombstoneView({
         data-testid="tombstone-error"
         data-ui-element="tombstone-view"
         data-ui-state="error"
-        className="crypt-panel-engraved p-6 md:p-8 font-mono space-y-4"
+        className="crypt-enter crypt-panel-engraved p-6 md:p-8 font-mono space-y-4"
       >
         <div className="crypt-notice crypt-notice--fail">
           <StateGlyph family="fail" className="w-5 h-5" />
@@ -240,17 +241,22 @@ export function TombstoneView({
           </div>
         </div>
         <div className="pt-1 flex flex-wrap gap-3">
-          <a href="/" className="crypt-btn-ghost crypt-btn-sm text-xs">
+          <Link
+            href="/"
+            transitionTypes={["ritual-back"]}
+            className="crypt-btn-ghost crypt-btn-sm text-xs"
+          >
             Return to Gate
-          </a>
+          </Link>
           {attachedRunId && (
-            <a
+            <Link
               href={routes.run(attachedRunId)}
+              transitionTypes={["ritual-forward"]}
               data-testid="tombstone-error-run-link"
               className="crypt-btn-primary crypt-btn-sm text-xs"
             >
               Open your run
-            </a>
+            </Link>
           )}
         </div>
         {attachedRunId && (
@@ -268,7 +274,7 @@ export function TombstoneView({
       <div
         data-ui-element="tombstone-view"
         data-ui-state="error"
-        className="crypt-panel p-8 text-center text-[var(--fg-ash)] font-mono text-sm"
+        className="crypt-enter crypt-panel p-8 text-center text-[var(--fg-ash)] font-mono text-sm"
       >
         No autopsy record available.
       </div>
@@ -339,7 +345,7 @@ export function TombstoneView({
       data-ui-element="tombstone-view"
       data-ui-state="ready"
       data-ui-variant={isAlive ? "alive" : "dead"}
-      className="space-y-8 font-mono text-[var(--fg-parchment)]"
+      className="crypt-enter space-y-8 font-mono text-[var(--fg-parchment)]"
     >
       {/* Ceremonial Arched Headstone Hero */}
       <header className="crypt-headstone has-fog overflow-hidden space-y-5">
@@ -388,9 +394,13 @@ export function TombstoneView({
               {totalSignals === 1 ? "signal" : "signals"} on base tree
             </span>
           </span>
-          <a href="/" className="crypt-btn-ghost crypt-btn-sm text-xs">
+          <Link
+            href="/"
+            transitionTypes={["ritual-back"]}
+            className="crypt-btn-ghost crypt-btn-sm text-xs"
+          >
             Back to Gate
-          </a>
+          </Link>
         </div>
       </header>
 

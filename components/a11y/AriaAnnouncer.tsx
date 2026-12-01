@@ -63,6 +63,14 @@ type AnnouncementSubscriber = (payload: AnnouncementPayload) => void;
 const subscribers = new Set<AnnouncementSubscriber>();
 let nextAnnouncementId = 1;
 
+/** Subscribes to dispatched live announcements and returns an unsubscribe cleanup. */
+export function subscribeAnnouncements(listener: AnnouncementSubscriber): () => void {
+  subscribers.add(listener);
+  return () => {
+    subscribers.delete(listener);
+  };
+}
+
 function dispatchAnnouncement(
   message: string,
   politeness: AnnouncementPoliteness

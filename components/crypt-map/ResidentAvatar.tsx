@@ -8,6 +8,7 @@ export interface ResidentAvatarProps {
   resident: Resident;
   size?: number;
   highlighted?: boolean;
+  pinned?: boolean;
   brieflyWorking?: boolean;
   onHover?: (skeletonId: string | null) => void;
 }
@@ -20,6 +21,7 @@ export function ResidentAvatar({
   resident,
   size = 34,
   highlighted = false,
+  pinned = false,
   brieflyWorking = false,
   onHover,
 }: ResidentAvatarProps) {
@@ -30,6 +32,9 @@ export function ResidentAvatar({
   const roleLabel = resident.role ?? "skeleton";
   const stateLabel = resident.retired ? "retired" : displayState;
   const tooltip = `${roleLabel} (${resident.id}) · ${stateLabel}`;
+  // The control both displays and toggles the pin, but its accessible name stays
+  // state-invariant (always the tooltip) so a screen reader never re-announces a
+  // changing label; `aria-pressed` alone expresses the toggle state.
 
   return (
     <button
@@ -39,6 +44,8 @@ export function ResidentAvatar({
       data-skeleton-id={resident.skeletonId ?? resident.id}
       data-retired={resident.retired ? "true" : "false"}
       data-highlighted={highlighted ? "true" : "false"}
+      data-pinned={pinned ? "true" : "false"}
+      aria-pressed={pinned}
       aria-label={tooltip}
       title={tooltip}
       onMouseEnter={() => onHover?.(resident.id)}

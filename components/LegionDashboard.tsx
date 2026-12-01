@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import {
   postApproval,
   postAskAnswer,
@@ -27,7 +28,7 @@ import { LegionWaitingRoomCard } from "./LegionWaitingRoomCard";
 import { LegionSkeletonCard, type SkeletonData } from "./LegionSkeletonCard";
 import { LegionApprovalCard } from "./LegionApprovalCard";
 import { LegionAskCard } from "./LegionAskCard";
-import { LegionRunHeader } from "./LegionRunHeader";
+import { LegionRunHeader, scrollToNeedsYouSlot } from "./LegionRunHeader";
 import { LegionNecromancerChannel } from "./LegionNecromancerChannel";
 import { LegionRunControls } from "./LegionRunControls";
 import { TaskGraph, type TaskNode } from "./TaskGraph";
@@ -72,6 +73,58 @@ function capNumber(
   return typeof value === "number" && value > 0 ? value : null;
 }
 
+/**
+ * Extracts the sequence number at which each Skeleton was raised from the
+ * recorded event stream so live-streamed Skeletons can be distinguished from
+ * Skeletons already present in the initial snapshot.
+ */
+export function extractSkeletonRaisedSeqMap(
+  events: readonly unknown[]
+): Map<string, number> {
+  const raisedSeqById = new Map<string, number>();
+  for (const raw of events) {
+    if (!raw || typeof raw !== "object") continue;
+    const ev = raw as {
+      seq?: unknown;
+      kind?: unknown;
+      skeletonId?: unknown;
+      data?: { skeletonId?: unknown } | null;
+    };
+    if (typeof ev.seq !== "number" || !Number.isFinite(ev.seq)) continue;
+    // Only a real `skeleton.raised` event seeds the baseline: a later event that
+    // merely mentions an already-known Skeleton must not shift its raise point.
+    if (ev.kind !== "skeleton.raised") continue;
+    const rawId =
+      typeof ev.skeletonId === "string" && ev.skeletonId.trim()
+        ? ev.skeletonId
+        : typeof ev.data?.skeletonId === "string" && ev.data.skeletonId.trim()
+        ? ev.data.skeletonId
+        : null;
+    if (!rawId) continue;
+    const prev = raisedSeqById.get(rawId);
+    if (prev === undefined || ev.seq < prev) {
+      raisedSeqById.set(rawId, ev.seq);
+    }
+  }
+  return raisedSeqById;
+}
+
+/**
+ * Returns true only when a Skeleton was raised after the initial snapshot's
+ * baseline sequence during live streaming (never on initial load or replay).
+ */
+export function isSkeletonNewlyRaised(
+  skeletonId: string,
+  raisedSeqMap: ReadonlyMap<string, number>,
+  mountLastSeq: number | null,
+  isReplayOrStatic: boolean
+): boolean {
+  if (isReplayOrStatic || mountLastSeq === null) return false;
+  const raisedSeq = raisedSeqMap.get(skeletonId);
+  if (raisedSeq === undefined) return false;
+  return raisedSeq > mountLastSeq;
+}
+
 export function LegionDashboard({
   runId,
   isAdmin = false,
@@ -92,11 +145,27 @@ export function LegionDashboard({
   // the selected task is preserved when the user toggles between them.
   const [taskView, setTaskView] = useState<"graph" | "table">("graph");
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const mountLastSeqRef = useRef<number | null>(null);
 
   // A run with no events yet is shown as queued (its first event is run.queued).
   const phase: string = view.phase === "unknown" ? "queued" : view.phase;
   const isDone = phase === "done";
   const outcome = describeOutcome(view.outcome);
+  const isReplayOrStatic = initialEvents !== undefined || isDone;
+
+  // Baseline the snapshot seq after the first loaded snapshot so only live
+  // Skeletons raised at seq > mountLastSeqRef animate in.
+  useEffect(() => {
+    if (isReplayOrStatic) return;
+    if (!loading && mountLastSeqRef.current === null) {
+      mountLastSeqRef.current = view.lastSeq;
+    }
+  }, [isReplayOrStatic, loading, view.lastSeq]);
+
+  const raisedSeqMap = useMemo(
+    () => extractSkeletonRaisedSeqMap(streamEvents),
+    [streamEvents]
+  );
 
   const pendingApprovals = selectPendingApprovals(view);
   const asksOpen = openAsks(view);
@@ -269,7 +338,6 @@ export function LegionDashboard({
     };
   }
 
-  const isReplayOrStatic = initialEvents !== undefined || isDone;
   const referenceTimeMs = isReplayOrStatic ? (view.lastEventTs ?? now) : now;
   const elapsedSeconds = runElapsedSeconds(view, referenceTimeMs);
 
@@ -376,12 +444,20 @@ export function LegionDashboard({
           run from History.
         </p>
         <div className="flex flex-wrap gap-3">
-          <a href={routes.history()} className="crypt-btn-primary">
+          <Link
+            href={routes.history()}
+            transitionTypes={["ritual-back"]}
+            className="crypt-btn-primary"
+          >
             Open History
-          </a>
-          <a href={routes.gate()} className="crypt-btn-ghost">
+          </Link>
+          <Link
+            href={routes.gate()}
+            transitionTypes={["ritual-back"]}
+            className="crypt-btn-ghost"
+          >
             Return to Gate
-          </a>
+          </Link>
         </div>
       </section>
     );
@@ -446,6 +522,7 @@ export function LegionDashboard({
         }
         pendingActionsCount={needsUserCount}
         pendingActionDescription={youActionDescription}
+        canScrollToNeedsYou={needsUserCount > 0}
         elapsedSeconds={elapsedSeconds}
         tasksMerged={tasksTotal ? mergedTaskCount(view) : undefined}
         tasksTotal={tasksTotal}
@@ -463,7 +540,11 @@ export function LegionDashboard({
 
       {phase !== "queued" && streamEvents.length > 0 && (
         <section data-testid="legion-stage" aria-label="Live run stage">
-          <ReplayStage events={streamEvents} live />
+          <ReplayStage
+            key={isDone ? "done" : "live"}
+            events={streamEvents}
+            live={!isReplayOrStatic}
+          />
         </section>
       )}
 
@@ -484,7 +565,7 @@ export function LegionDashboard({
       {needsUserCount > 0 && (
         <div
           data-testid="legion-inbox-badge"
-          className="crypt-notice crypt-notice--wait rounded-xl text-sm text-[var(--state-wait-fg)] items-center justify-between flex-wrap"
+          className="crypt-enter crypt-notice crypt-notice--wait rounded-xl text-sm text-[var(--state-wait-fg)] items-center justify-between flex-wrap"
         >
           <div className="flex items-center gap-2.5 flex-wrap">
             <StatusPill
@@ -500,6 +581,11 @@ export function LegionDashboard({
           </div>
           <a
             href="#needs-you-slot"
+            onClick={(e) => {
+              if (scrollToNeedsYouSlot()) {
+                e.preventDefault();
+              }
+            }}
             className="text-xs font-semibold text-[var(--fg-bone)] underline underline-offset-4"
           >
             Jump to Needs you
@@ -509,7 +595,7 @@ export function LegionDashboard({
 
       {/* SSE Down / Reconnecting Indicator */}
       {reconnecting && (
-        <div className="crypt-notice crypt-notice--wait rounded-xl text-sm text-[var(--state-wait-fg)] items-center justify-between gap-3 flex-wrap">
+        <div className="crypt-enter crypt-notice crypt-notice--wait rounded-xl text-sm text-[var(--state-wait-fg)] items-center justify-between gap-3 flex-wrap">
           <div className="flex items-center gap-2.5">
             <StateGlyph family="wait" variant="hourglass" />
             <span className="font-mono text-xs">{reconnectBannerText(view.lastSeq)}</span>
@@ -523,7 +609,7 @@ export function LegionDashboard({
         <div
           data-testid="legion-error-notice"
           role="alert"
-          className="crypt-notice crypt-notice--fail rounded-xl flex-col items-stretch p-4 text-sm text-[var(--state-fail-fg)] space-y-2.5"
+          className="crypt-enter crypt-notice crypt-notice--fail rounded-xl flex-col items-stretch p-4 text-sm text-[var(--state-fail-fg)] space-y-2.5"
         >
           {loadError && <p>{loadError}</p>}
           {actionError && <p>{actionError}</p>}
@@ -583,14 +669,15 @@ export function LegionDashboard({
                 : "You can open the Pact now and watch it being drafted."}
             </p>
           </div>
-          <a
+          <Link
             href={routes.pact(runId)}
+            transitionTypes={["ritual-back"]}
             className={`${
               phase === "pact_review" ? "crypt-btn-primary" : "crypt-btn-ghost"
             } shrink-0`}
           >
             Open the Pact
-          </a>
+          </Link>
         </div>
       )}
 
@@ -617,9 +704,13 @@ export function LegionDashboard({
               </div>
             </div>
             <div>
-              <a href={routes.relic(runId)} className="crypt-btn-primary">
+              <Link
+                href={routes.relic(runId)}
+                transitionTypes={["ritual-forward"]}
+                className="crypt-btn-primary"
+              >
                 Open the Reliquary
-              </a>
+              </Link>
             </div>
           </div>
         </div>
@@ -650,12 +741,13 @@ export function LegionDashboard({
             >
               View kept event evidence log
             </a>
-            <a
+            <Link
               href={routes.relic(runId)}
+              transitionTypes={["ritual-forward"]}
               className="text-[var(--state-risen-fg)] underline underline-offset-4"
             >
               View kept artifacts and commit state
-            </a>
+            </Link>
           </div>
         </div>
       )}
@@ -702,7 +794,7 @@ export function LegionDashboard({
                       type="button"
                       data-testid="task-view-graph"
                       aria-pressed={taskView === "graph"}
-                      onClick={() => setTaskView("graph")}
+                      onClick={() => React.startTransition(() => setTaskView("graph"))}
                     >
                       Graph
                     </button>
@@ -710,25 +802,31 @@ export function LegionDashboard({
                       type="button"
                       data-testid="task-view-table"
                       aria-pressed={taskView === "table"}
-                      onClick={() => setTaskView("table")}
+                      onClick={() => React.startTransition(() => setTaskView("table"))}
                     >
                       Table
                     </button>
                   </div>
                 </div>
-                {taskView === "graph" ? (
-                  <TaskGraph
-                    tasks={taskNodes}
-                    selectedTaskId={selectedTaskId}
-                    onSelectTask={setSelectedTaskId}
-                  />
-                ) : (
-                  <TaskTable
-                    tasks={taskNodes}
-                    selectedTaskId={selectedTaskId}
-                    onSelectTask={setSelectedTaskId}
-                  />
-                )}
+                <div key={taskView} className="crypt-tab-panel">
+                  {taskView === "graph" ? (
+                    <TaskGraph
+                      tasks={taskNodes}
+                      selectedTaskId={selectedTaskId}
+                      onSelectTask={(taskId) =>
+                        setSelectedTaskId((prev) => (prev === taskId ? null : taskId))
+                      }
+                    />
+                  ) : (
+                    <TaskTable
+                      tasks={taskNodes}
+                      selectedTaskId={selectedTaskId}
+                      onSelectTask={(taskId) =>
+                        setSelectedTaskId((prev) => (prev === taskId ? null : taskId))
+                      }
+                    />
+                  )}
+                </div>
               </section>
             )}
 
@@ -748,19 +846,32 @@ export function LegionDashboard({
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-4">
-                  {skeletonList.map((skel) => (
-                    <LegionSkeletonCard
-                      key={skel.skeletonId}
-                      skeleton={skel}
-                      runDone={isDone}
-                      recovering={view.recovering}
-                      onInterrupt={handleInterrupt}
-                      onReraise={handleReraise}
-                      onLayToRest={handleLayToRest}
-                      onSendInstruction={handleSendInstruction}
-                      onAddReviewFocus={handleAddReviewFocus}
-                    />
-                  ))}
+                  {skeletonList.map((skel) => {
+                    const newlyRaised = isSkeletonNewlyRaised(
+                      skel.skeletonId,
+                      raisedSeqMap,
+                      mountLastSeqRef.current,
+                      isReplayOrStatic
+                    );
+                    const linkedToSelectedTask = Boolean(
+                      selectedTaskId && skel.taskIds.includes(selectedTaskId)
+                    );
+                    return (
+                      <LegionSkeletonCard
+                        key={skel.skeletonId}
+                        skeleton={skel}
+                        runDone={isDone}
+                        recovering={view.recovering}
+                        isNewlyRaised={newlyRaised}
+                        isSelectedTask={linkedToSelectedTask}
+                        onInterrupt={handleInterrupt}
+                        onReraise={handleReraise}
+                        onLayToRest={handleLayToRest}
+                        onSendInstruction={handleSendInstruction}
+                        onAddReviewFocus={handleAddReviewFocus}
+                      />
+                    );
+                  })}
                 </div>
               )}
             </section>
@@ -827,14 +938,24 @@ export function LegionDashboard({
                     Questions for You ({asksOpen.length})
                   </h3>
                   {asksOpen.map((ask) => (
-                    <LegionAskCard key={ask.askId} ask={ask} onAnswer={handleAnswerAsk} />
+                    <LegionAskCard
+                      key={ask.askId}
+                      ask={ask}
+                      expiresAt={ask.expiresAt}
+                      onAnswer={handleAnswerAsk}
+                      referenceTimeMs={referenceTimeMs}
+                    />
                   ))}
                 </div>
               )}
             </section>
 
             {/* Necromancer Channel */}
-            <LegionNecromancerChannel entries={view.channel} runDone={isDone} />
+            <LegionNecromancerChannel
+              entries={view.channel}
+              runDone={isDone}
+              baselineSeq={isReplayOrStatic ? null : mountLastSeqRef.current}
+            />
           </div>
         </div>
       )}

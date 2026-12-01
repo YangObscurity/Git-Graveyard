@@ -880,7 +880,7 @@ export function ReliquaryView({
   if (loading) {
     return (
       <div
-        className="crypt-panel rounded-2xl p-12 text-center font-mono space-y-3"
+        className="crypt-panel crypt-enter rounded-2xl p-12 text-center font-mono space-y-3"
         data-testid="reliquary-loading"
         data-ui-element="reliquary-view"
         data-ui-state="loading"
@@ -897,7 +897,7 @@ export function ReliquaryView({
   if (hidden) {
     return (
       <div
-        className="crypt-panel rounded-2xl p-12 text-center font-mono space-y-3"
+        className="crypt-panel crypt-enter rounded-2xl p-12 text-center font-mono space-y-3"
         data-testid="reliquary-hidden"
         data-ui-element="reliquary-view"
         data-ui-state="error"
@@ -917,7 +917,7 @@ export function ReliquaryView({
   if (errorMessage) {
     return (
       <div
-        className="crypt-panel rounded-2xl border-[var(--crimson-seal-border)] p-12 text-center font-mono space-y-4"
+        className="crypt-panel crypt-enter rounded-2xl border-[var(--crimson-seal-border)] p-12 text-center font-mono space-y-4"
         data-testid="reliquary-error"
         data-ui-element="reliquary-view"
         data-ui-state="error"
@@ -930,10 +930,18 @@ export function ReliquaryView({
           Unable to display run artifacts. Plain words: verify the run ID and try again.
         </p>
         <div className="flex flex-wrap justify-center gap-3 pt-1">
-          <Link href={routes.history()} className="crypt-btn-ghost px-4 py-2 rounded-xl text-xs">
+          <Link
+            href={routes.history()}
+            transitionTypes={["ritual-back"]}
+            className="crypt-btn-ghost px-4 py-2 rounded-xl text-xs"
+          >
             Open History
           </Link>
-          <Link href={routes.gate()} className="crypt-btn-ghost px-4 py-2 rounded-xl text-xs">
+          <Link
+            href={routes.gate()}
+            transitionTypes={["ritual-back"]}
+            className="crypt-btn-ghost px-4 py-2 rounded-xl text-xs"
+          >
             Return to Gate
           </Link>
         </div>
@@ -1076,7 +1084,7 @@ export function ReliquaryView({
         {/* Outcome Banner (Requirements 38.1 & 38.2) - wait until loaded or explicit initialOutcome */}
         {outcome && (
           <div
-            className={`crypt-panel-engraved rounded-2xl p-6 sm:p-8 ${
+            className={`crypt-panel-engraved crypt-enter rounded-2xl p-6 sm:p-8 ${
               isResurrectedTone
                 ? "border-[var(--state-risen-border)] shadow-[var(--shadow-slab)] bg-[radial-gradient(80%_120%_at_0%_50%,rgba(16,185,129,0.14),transparent_65%)]"
                 : isAmberTone
@@ -1099,6 +1107,7 @@ export function ReliquaryView({
                   <SealBadge
                     variant={isResurrectedTone && !isAmberTone ? "check" : "shield"}
                     size={48}
+                    stamp
                   />
                 </div>
                 <div className="space-y-2">
@@ -1155,6 +1164,7 @@ export function ReliquaryView({
                 </span>
                 <Link
                   href={`/replay/${encodeURIComponent(runId)}`}
+                  transitionTypes={["ritual-forward"]}
                   className="crypt-btn-primary px-4 py-2 text-xs rounded-xl inline-flex items-center gap-1.5"
                 >
                   <StateGlyph family="risen" variant="play" className="text-white" />
@@ -1162,6 +1172,7 @@ export function ReliquaryView({
                 </Link>
                 <Link
                   href="/history"
+                  transitionTypes={["ritual-back"]}
                   className="crypt-btn-ghost px-4 py-2 text-xs rounded-xl"
                 >
                   History
@@ -1210,7 +1221,7 @@ export function ReliquaryView({
         {!outcome && (
           <div
             data-testid="reliquary-in-progress"
-            className="crypt-notice crypt-notice--wait rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs"
+            className="crypt-notice crypt-notice--wait crypt-enter rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs"
           >
             <div className="flex items-start gap-3">
               <StateGlyph family="wait" variant="hourglass" />
@@ -1229,6 +1240,7 @@ export function ReliquaryView({
             </div>
             <Link
               href={routes.run(runId)}
+              transitionTypes={["ritual-back"]}
               className="crypt-btn-primary px-4 py-2 rounded-xl text-xs shrink-0"
             >
               Go to the run

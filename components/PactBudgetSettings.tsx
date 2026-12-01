@@ -269,7 +269,7 @@ export function PactBudgetSettings({
           {minuteError && (
             <p
               data-testid="budget-error-minutes"
-              className="text-[var(--state-wait-fg)] text-xs"
+              className="crypt-enter text-[var(--state-wait-fg)] text-xs"
             >
               {minuteError}
             </p>
@@ -309,7 +309,7 @@ export function PactBudgetSettings({
           {parallelError && (
             <p
               data-testid="budget-error-parallel"
-              className="text-[var(--state-wait-fg)] text-xs"
+              className="crypt-enter text-[var(--state-wait-fg)] text-xs"
             >
               {parallelError}
             </p>
@@ -349,7 +349,7 @@ export function PactBudgetSettings({
           {toolCallsError && (
             <p
               data-testid="budget-error-tool-calls"
-              className="text-[var(--state-wait-fg)] text-xs"
+              className="crypt-enter text-[var(--state-wait-fg)] text-xs"
             >
               {toolCallsError}
             </p>
@@ -395,14 +395,14 @@ export function PactBudgetSettings({
               {creditsError && (
                 <p
                   data-testid="budget-error-credits"
-                  className="text-[var(--state-wait-fg)] text-xs"
+                  className="crypt-enter text-[var(--state-wait-fg)] text-xs"
                 >
                   {creditsError}
                 </p>
               )}
             </>
           ) : (
-            <div className="text-ash text-xs flex items-start h-full leading-relaxed gap-2">
+            <div className="crypt-enter text-ash text-xs flex items-start h-full leading-relaxed gap-2">
               <StateGlyph family="idle" variant="dash" className="mt-0.5" />
               <span data-testid="budget-credits-note">
                 <span className="text-parchment font-semibold">Not reported.</span>{" "}
@@ -416,7 +416,7 @@ export function PactBudgetSettings({
       {/* Mandatory Budget Terms Sentence (Requirement 36.13) */}
       <div
         data-testid="budget-terms-note"
-        className="crypt-well p-3.5 text-ash text-xs leading-relaxed"
+        className="crypt-enter crypt-well p-3.5 text-ash text-xs leading-relaxed"
       >
         <span className="text-parchment font-semibold uppercase text-xs tracking-wider block mb-1">
           Terms Note

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { describeOutcome, routes } from "@/lib/ui/run-routes";
 import { StateGlyph } from "@/components/ui/StateGlyph";
@@ -280,7 +280,35 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
   const [loading, setLoading] = useState<boolean>(initialRuns === undefined);
   const [error, setError] = useState<string | null>(initialError ?? null);
   const [searchQuery, setSearchQuery] = useState<string>("");
+  const [appliedSearchQuery, setAppliedSearchQuery] = useState<string>("");
   const [outcomeFilter, setOutcomeFilter] = useState<OutcomeFilter>("all");
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const focusRafRef = useRef<number | null>(null);
+
+  /**
+   * Moves focus back to the search input on the next animation frame so a
+   * Clear / Reset Filters button can unmount without dropping focus onto
+   * `document.body`. Any frame still queued from a previous call is cancelled
+   * first, and the frame is cancelled again on unmount.
+   */
+  const focusSearchInput = () => {
+    if (focusRafRef.current !== null) {
+      cancelAnimationFrame(focusRafRef.current);
+    }
+    focusRafRef.current = requestAnimationFrame(() => {
+      focusRafRef.current = null;
+      searchInputRef.current?.focus();
+    });
+  };
+
+  useEffect(() => {
+    return () => {
+      if (focusRafRef.current !== null) {
+        cancelAnimationFrame(focusRafRef.current);
+        focusRafRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (initialRuns !== undefined) {
@@ -331,7 +359,7 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
   );
 
   const filteredRuns = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = appliedSearchQuery.trim().toLowerCase();
     return publishedRuns.filter((run) => {
       const o = (run.outcome || "").toLowerCase();
       if (outcomeFilter === "resurrected") {
@@ -361,7 +389,7 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
       const idText = (run.runId || "").toLowerCase();
       return repoText.includes(q) || shaText.includes(q) || idText.includes(q);
     });
-  }, [publishedRuns, searchQuery, outcomeFilter]);
+  }, [publishedRuns, appliedSearchQuery, outcomeFilter]);
 
   if (loading) {
     return (
@@ -369,7 +397,7 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
         data-testid="history-loading"
         data-ui-element="history-list"
         data-ui-state="loading"
-        className="crypt-panel rounded-2xl p-6 text-ash text-sm font-mono flex items-center gap-3"
+        className="crypt-panel crypt-enter rounded-2xl p-6 text-ash text-sm font-mono flex items-center gap-3"
       >
         <span className="w-2 h-2 rounded-full bg-[var(--kiro-purple)] crypt-pulse" aria-hidden="true" />
         <span>Loading recorded runs...</span>
@@ -383,13 +411,17 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
         data-testid="history-error"
         data-ui-element="history-list"
         data-ui-state="error"
-        className="crypt-notice crypt-notice--fail rounded-2xl p-6 text-[var(--state-fail-fg)] text-sm font-mono flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+        className="crypt-notice crypt-notice--fail crypt-enter rounded-2xl p-6 text-[var(--state-fail-fg)] text-sm font-mono flex flex-col sm:flex-row sm:items-center justify-between gap-4"
       >
         <div className="flex items-center gap-3">
           <StateGlyph family="fail" variant="cross" />
           <span>{error}</span>
         </div>
-        <Link href={routes.gate()} className="crypt-btn-ghost crypt-btn-sm rounded-xl shrink-0">
+        <Link
+          href={routes.gate()}
+          transitionTypes={["ritual-back"]}
+          className="crypt-btn-ghost crypt-btn-sm rounded-xl shrink-0"
+        >
           Return to Gate
         </Link>
       </div>
@@ -402,7 +434,7 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
         data-testid="history-empty"
         data-ui-element="history-list"
         data-ui-state="empty"
-        className="crypt-panel rounded-2xl empty-state text-ash text-sm font-mono"
+        className="crypt-panel crypt-enter rounded-2xl empty-state text-ash text-sm font-mono"
       >
         <StateGlyph family="idle" variant="coffin" className="w-9 h-9 text-ash" />
         <h2 className="font-serif-ritual text-xl font-bold text-bone">
@@ -422,6 +454,31 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
     { key: "other", label: "Other Outcomes" },
   ];
 
+  const handleSearchChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const next = e.target.value;
+    setSearchQuery(next);
+    React.startTransition(() => {
+      setAppliedSearchQuery(next);
+    });
+  };
+
+  const handleClearSearch = () => {
+    setSearchQuery("");
+    React.startTransition(() => {
+      setAppliedSearchQuery("");
+    });
+    focusSearchInput();
+  };
+
+  const handleResetFilters = () => {
+    setSearchQuery("");
+    React.startTransition(() => {
+      setAppliedSearchQuery("");
+      setOutcomeFilter("all");
+    });
+    focusSearchInput();
+  };
+
   // Display failed, partial and cancelled runs with the same weight as successful ones (Requirement 33.5)
   return (
     <div
@@ -432,16 +489,29 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
     >
       {/* Vault Filter & Search Bar */}
       <div className="crypt-panel rounded-2xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div className="crypt-well rounded-xl flex items-center gap-2 px-3.5 py-2 flex-1 max-w-md focus-within:border-[var(--kiro-purple)]">
+        <div className="crypt-well rounded-xl flex items-center gap-2 px-3.5 py-2 flex-1 max-w-md transition-colors duration-150 motion-reduce:transition-none focus-within:border-[var(--kiro-purple)]">
           <span className="text-xs text-dust select-none">vault://</span>
           <input
+            ref={searchInputRef}
             type="search"
+            data-testid="history-search"
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            onChange={handleSearchChange}
             placeholder="Filter by owner/repo, runId, or SHA..."
             aria-label="Filter recorded history"
             className="w-full bg-transparent text-xs text-bone placeholder:text-dust focus:outline-none"
           />
+          {searchQuery.length > 0 && (
+            <button
+              type="button"
+              data-testid="history-clear-search"
+              onClick={handleClearSearch}
+              aria-label="Clear search"
+              className="crypt-btn-ghost crypt-btn-sm rounded-lg shrink-0 crypt-enter"
+            >
+              Clear
+            </button>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filter by outcome">
@@ -452,7 +522,11 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
                 key={btn.key}
                 type="button"
                 aria-pressed={active}
-                onClick={() => setOutcomeFilter(btn.key)}
+                onClick={() => {
+                  React.startTransition(() => {
+                    setOutcomeFilter(btn.key);
+                  });
+                }}
                 className={`px-3 py-1.5 rounded-xl text-xs border transition-colors cursor-pointer ${
                   active
                     ? "bg-[var(--kiro-purple-soft)] border-[var(--kiro-purple)] text-[var(--fg-bone)] font-semibold"
@@ -467,11 +541,19 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
       </div>
 
       {filteredRuns.length === 0 ? (
-        <div className="crypt-panel rounded-2xl p-8 text-center text-xs text-ash">
-          No published entries match the current vault filter.
+        <div className="crypt-panel crypt-enter rounded-2xl p-8 text-center text-xs text-ash space-y-3">
+          <p>No published entries match the current vault filter.</p>
+          <button
+            type="button"
+            data-testid="history-reset-filters"
+            onClick={handleResetFilters}
+            className="crypt-btn-ghost crypt-btn-sm rounded-xl"
+          >
+            Reset filters
+          </button>
         </div>
       ) : (
-        <div className="space-y-4">
+        <div key={outcomeFilter} className="crypt-tab-panel space-y-4">
           {filteredRuns.map((run) => {
             const repoDisplay =
               run.repository || run.repo || run.url || "unknown repository";
@@ -515,7 +597,7 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
                 data-testid={`history-run-${run.runId}`}
                 data-ui-element="history-list-row"
                 data-ui-state={isRemoved ? "hidden" : "populated"}
-                className="crypt-panel rounded-2xl p-5 sm:p-6 hover:border-[var(--spectral-violet-border)] hover:bg-[var(--bg-slab-hover)] transition-all flex flex-col lg:flex-row lg:items-center justify-between gap-5"
+                className="crypt-panel crypt-card-interactive rounded-2xl p-5 sm:p-6 hover:border-[var(--spectral-violet-border)] hover:bg-[var(--bg-slab-hover)] flex flex-col lg:flex-row lg:items-center justify-between gap-5"
               >
                 <div className="flex items-start gap-4 min-w-0">
                   <div className="crypt-well rounded-xl p-2.5 shrink-0 hidden sm:flex items-center justify-center">
@@ -639,6 +721,7 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
                     <div className="flex items-center gap-2">
                       <Link
                         href={`/replay/${encodeURIComponent(run.runId)}`}
+                        transitionTypes={["ritual-forward"]}
                         data-testid={`history-replay-link-${run.runId}`}
                         className="crypt-btn-primary px-3.5 py-2 rounded-xl text-xs whitespace-nowrap inline-flex items-center gap-1.5"
                       >
@@ -647,6 +730,7 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
                       </Link>
                       <Link
                         href={`/runs/${encodeURIComponent(run.runId)}/relic`}
+                        transitionTypes={["ritual-forward"]}
                         data-testid={`history-relic-link-${run.runId}`}
                         className="crypt-btn-ghost px-3.5 py-2 rounded-xl text-xs whitespace-nowrap"
                       >

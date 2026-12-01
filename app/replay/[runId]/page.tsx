@@ -1,4 +1,5 @@
 import React from "react";
+import { RitualStageTransition } from "@/components/ui/RitualStageTransition";
 import { ReplayPlayer } from "@/components/ReplayPlayer";
 
 interface ReplayPageProps {
@@ -42,8 +43,10 @@ export default async function ReplayPage({
   const intro = (Array.isArray(rawIntro) ? rawIntro[0] : rawIntro) === "1";
 
   return (
+    <RitualStageTransition>
     <main className="min-h-[calc(100vh-4rem)] bg-transparent text-bone">
       <ReplayPlayer runId={runId} from={from} to={to} intro={intro} />
     </main>
+    </RitualStageTransition>
   );
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import { useRovingTabIndex } from "@/lib/a11y/roving-tabindex";
 import { StateGlyph } from "./ui/StateGlyph";
 
@@ -160,6 +160,50 @@ export function taskVerdictLabel(
   return "pending";
 }
 
+export interface TaskRelationSets {
+  activeId: string | null;
+  upstreamIds: Set<string>;
+  downstreamIds: Set<string>;
+  connectedIds: Set<string>;
+}
+
+/**
+ * Computes direct upstream dependencies and downstream dependents for a
+ * hovered or selected task so TaskGraph can highlight connected edges/nodes.
+ */
+export function computeTaskRelations(
+  tasks: readonly TaskNode[],
+  activeTaskId: string | null
+): TaskRelationSets {
+  const upstreamIds = new Set<string>();
+  const downstreamIds = new Set<string>();
+  const connectedIds = new Set<string>();
+  if (!activeTaskId) {
+    return { activeId: null, upstreamIds, downstreamIds, connectedIds };
+  }
+
+  const byId = new Map(tasks.map((t) => [t.taskId, t]));
+  const active = byId.get(activeTaskId);
+  if (!active) {
+    return { activeId: null, upstreamIds, downstreamIds, connectedIds };
+  }
+
+  connectedIds.add(activeTaskId);
+  for (const dep of active.dependencies) {
+    if (byId.has(dep)) {
+      upstreamIds.add(dep);
+      connectedIds.add(dep);
+    }
+  }
+  for (const task of tasks) {
+    if (task.dependencies.includes(activeTaskId)) {
+      downstreamIds.add(task.taskId);
+      connectedIds.add(task.taskId);
+    }
+  }
+  return { activeId: activeTaskId, upstreamIds, downstreamIds, connectedIds };
+}
+
 /**
  * Interactive directed acyclic task graph. Nodes are real buttons managed as a
  * roving-tabindex group (Tab enters/exits cleanly; Arrow keys, Home, and End
@@ -168,9 +212,17 @@ export function taskVerdictLabel(
  * lockstep.
  */
 export function TaskGraph({ tasks, selectedTaskId, onSelectTask }: TaskGraphProps) {
+  const [hoveredTaskId, setHoveredTaskId] = useState<string | null>(null);
   const { positioned, width, height } = layout(tasks);
   const posById = new Map(positioned.map((p) => [p.node.taskId, p]));
   const orderedIds = positioned.map((p) => p.node.taskId);
+  // A stale hover (its node vanished from the current task list) must fall back
+  // to the selected task instead of dimming the whole graph to nothing.
+  const activeTaskId =
+    hoveredTaskId && tasks.some((t) => t.taskId === hoveredTaskId)
+      ? hoveredTaskId
+      : selectedTaskId ?? null;
+  const relations = computeTaskRelations(tasks, activeTaskId);
   const { registerItemRef, getItemProps } = useRovingTabIndex<HTMLButtonElement>(
     orderedIds,
     {
@@ -214,16 +266,45 @@ export function TaskGraph({ tasks, selectedTaskId, onSelectTask }: TaskGraphProp
               const y1 = from.y + NODE_HEIGHT / 2;
               const x2 = p.x;
               const y2 = p.y + NODE_HEIGHT / 2;
+              const isUpstreamEdge =
+                relations.activeId !== null && p.node.taskId === relations.activeId;
+              const isDownstreamEdge =
+                relations.activeId !== null && dep === relations.activeId;
+              const isHighlighted = isUpstreamEdge || isDownstreamEdge;
+              const isDimmed = relations.activeId !== null && !isHighlighted;
+              const edgeState = isHighlighted
+                ? "highlighted"
+                : isDimmed
+                ? "dimmed"
+                : "default";
+
               return (
                 <line
                   key={`edge-${dep}-${p.node.taskId}`}
                   data-testid={`task-graph-edge-${dep}-${p.node.taskId}`}
+                  data-edge-state={edgeState}
+                  data-edge-direction={
+                    isUpstreamEdge
+                      ? "upstream"
+                      : isDownstreamEdge
+                      ? "downstream"
+                      : undefined
+                  }
                   x1={x1}
                   y1={y1}
                   x2={x2}
                   y2={y2}
-                  stroke="var(--border-control)"
-                  strokeWidth={1.5}
+                  stroke={
+                    isHighlighted
+                      ? "var(--spectral-violet)"
+                      : "var(--border-control)"
+                  }
+                  strokeWidth={isHighlighted ? 2.5 : isDimmed ? 1.25 : 1.5}
+                  strokeOpacity={isDimmed ? 0.32 : 1}
+                  style={{
+                    transition:
+                      "stroke 150ms ease, stroke-opacity 150ms ease, stroke-width 150ms ease",
+                  }}
                 />
               );
             })
@@ -233,6 +314,17 @@ export function TaskGraph({ tasks, selectedTaskId, onSelectTask }: TaskGraphProp
         {positioned.map((p, index) => {
           const t = p.node;
           const selected = selectedTaskId === t.taskId;
+          const relation =
+            relations.activeId === null
+              ? "none"
+              : t.taskId === relations.activeId
+              ? "active"
+              : relations.upstreamIds.has(t.taskId)
+              ? "upstream"
+              : relations.downstreamIds.has(t.taskId)
+              ? "downstream"
+              : "unrelated";
+          const isConnected = relation === "upstream" || relation === "downstream";
           const rovingProps = getItemProps(t.taskId, index);
           const stateIcon = taskStateIndicator(t.state);
           const verdictLabel = taskVerdictLabel(t.verdict, t.state);
@@ -279,14 +371,29 @@ export function TaskGraph({ tasks, selectedTaskId, onSelectTask }: TaskGraphProp
               tabIndex={rovingProps.tabIndex}
               onFocus={rovingProps.onFocus}
               onKeyDown={rovingProps.onKeyDown}
+              onMouseEnter={() => setHoveredTaskId(t.taskId)}
+              onMouseLeave={() =>
+                setHoveredTaskId((cur) => (cur === t.taskId ? null : cur))
+              }
               data-testid={`task-graph-node-${t.taskId}`}
               data-task-id={t.taskId}
               data-state={normalizedState}
+              data-relation={relation}
               aria-pressed={selected}
               onClick={() => onSelectTask?.(t.taskId)}
-              className={`crypt-node absolute flex flex-col items-start justify-center gap-1 px-3.5 py-2 text-left text-xs border border-t-2 rounded-xl bg-[var(--bg-slab)] hover:bg-[var(--bg-slab-hover)] ${stateToneClass(
-                t.state
-              )} ${selected ? "ring-2 ring-[var(--focus-ring)] ring-offset-2 ring-offset-[var(--bg-abyss)]" : ""}`}
+              className={`crypt-node crypt-card-interactive absolute flex flex-col items-start justify-center gap-1 px-3.5 py-2 text-left text-xs border border-t-2 rounded-xl transition-[transform,border-color,background-color,box-shadow] duration-150 ${
+                relation === "unrelated"
+                  ? "bg-[var(--bg-crypt)] hover:bg-[var(--bg-slab-hover)]"
+                  : "bg-[var(--bg-slab)] hover:bg-[var(--bg-slab-hover)]"
+              } ${stateToneClass(t.state)} ${
+                isConnected
+                  ? "border-[var(--spectral-violet-border)] shadow-[0_0_16px_-6px_rgba(167,139,250,0.45)]"
+                  : ""
+              } ${
+                selected
+                  ? "ring-2 ring-[var(--focus-ring)] ring-offset-2 ring-offset-[var(--bg-abyss)]"
+                  : ""
+              }`.trim()}
               style={{
                 position: "absolute",
                 left: `${p.x}px`,

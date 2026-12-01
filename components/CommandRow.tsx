@@ -35,6 +35,11 @@ export interface CommandRowProps {
 
 export function CommandRow({ row, onViewOutput }: CommandRowProps) {
   const [outputOpen, setOutputOpen] = useState(false);
+  // Every row owns a unique output-box id so aria-controls always resolves to
+  // the region it controls, even when many rows render on one page. useId is
+  // SSR-safe and stable across renders, so hydration stays consistent.
+  const reactId = React.useId();
+  const outputBoxId = `command-row-output-box-${reactId}`;
 
   const statusLower = String(row.status || "").toLowerCase();
   const isRunning = statusLower === "running";
@@ -145,7 +150,7 @@ export function CommandRow({ row, onViewOutput }: CommandRowProps) {
       data-ui-variant={outputOpen ? "expanded" : "collapsed"}
       data-step={row.step}
       data-status={row.status}
-      className="crypt-well p-3 font-mono text-xs space-y-2 border-[var(--border-hairline)]"
+      className="crypt-well p-3 font-mono text-xs border-[var(--border-hairline)]"
     >
       <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_auto] items-center gap-2.5">
         {/* Command line and Step label */}
@@ -195,16 +200,24 @@ export function CommandRow({ row, onViewOutput }: CommandRowProps) {
             type="button"
             onClick={handleToggleOutput}
             data-testid="command-row-view-output"
-            className="crypt-btn-ghost crypt-btn-sm text-xs"
+            aria-expanded={outputOpen}
+            aria-controls={outputBoxId}
+            className="crypt-btn-ghost crypt-btn-sm text-xs inline-flex items-center gap-1.5"
           >
-            {outputOpen ? "Hide output" : "View output"}
+            <span
+              aria-hidden="true"
+              className="crypt-chevron inline-block"
+            >
+              ▸
+            </span>
+            <span>{outputOpen ? "Hide output" : "View output"}</span>
           </button>
         </div>
       </div>
 
       {/* Special status tags: oomKilled, timedOut */}
       {(row.oomKilled || row.timedOut) && (
-        <div className="text-xs text-[var(--state-fail-fg)]">
+        <div className="mt-2 text-xs text-[var(--state-fail-fg)]">
           {row.timedOut && (
             <span className="mr-2">
               Reason: Command exceeded maximum execution time limit.
@@ -222,7 +235,7 @@ export function CommandRow({ row, onViewOutput }: CommandRowProps) {
       {plainErrorMessage && (isFailed || row.errorMessage) && (
         <div
           data-testid="command-row-plain-error"
-          className="crypt-notice crypt-notice--fail p-2.5 text-[var(--state-fail-fg)] text-xs"
+          className="mt-2 crypt-notice crypt-notice--fail p-2.5 text-[var(--state-fail-fg)] text-xs"
         >
           <StateGlyph family="fail" />
           <div className="min-w-0">
@@ -232,23 +245,31 @@ export function CommandRow({ row, onViewOutput }: CommandRowProps) {
         </div>
       )}
 
-      {/* Collapsible output display */}
-      {outputOpen && (
-        <div
-          data-testid="command-row-output-box"
-          className="pt-2 border-t border-[var(--border-hairline)] space-y-1.5"
-        >
-          <div className="text-xs font-semibold text-[var(--fg-ash)]">
-            Command Output / Log
+      {/* Collapsible output display. Kept mounted (toggled via data-open) so the
+          crypt-collapse height transition actually plays and aria-controls always
+          resolves to a real element. */}
+      <div
+        id={outputBoxId}
+        data-testid="command-row-output-box"
+        data-open={outputOpen ? "true" : "false"}
+        aria-hidden={!outputOpen}
+        inert={!outputOpen}
+        className="crypt-collapse"
+      >
+        <div className="crypt-collapse__inner">
+          <div className="mt-2 pt-2 border-t border-[var(--border-hairline)] space-y-1.5">
+            <div className="text-xs font-semibold text-[var(--fg-ash)]">
+              Command Output / Log
+            </div>
+            <pre
+              data-testid="command-row-output-text"
+              className="p-3 rounded-[var(--radius-well)] bg-[var(--bg-abyss)] border border-[var(--border-hairline)] text-xs text-[var(--fg-parchment)] overflow-x-auto overflow-y-auto whitespace-pre-wrap max-h-60"
+            >
+              {row.output || row.errorExcerpt || "No output recorded for this command."}
+            </pre>
           </div>
-          <pre
-            data-testid="command-row-output-text"
-            className="p-3 rounded-[var(--radius-well)] bg-[var(--bg-abyss)] border border-[var(--border-hairline)] text-xs text-[var(--fg-parchment)] overflow-x-auto overflow-y-auto whitespace-pre-wrap max-h-60"
-          >
-            {row.output || row.errorExcerpt || "No output recorded for this command."}
-          </pre>
         </div>
-      )}
+      </div>
     </div>
   );
 }

@@ -181,7 +181,7 @@ export function SignalChip({
       data-target={target}
       data-sha={sha}
       title={receiptFormatted}
-      className={`crypt-well inline-flex items-center font-mono text-[var(--fg-parchment)] text-xs transition-colors ${
+      className={`crypt-well inline-flex items-center font-mono text-[var(--fg-parchment)] text-xs transition-all duration-200 motion-reduce:transition-none hover:shadow-sm ${
         isLineVariant ? "gap-1.5 pl-2.5 pr-1.5 py-1" : "gap-2 px-2.5 py-1.5"
       } ${styles.container}`}
     >
@@ -231,7 +231,11 @@ export function SignalChip({
           isLineVariant ? "inline-flex items-center gap-1 px-1.5 py-0.5" : "px-2 py-0.5"
         }`}
         title={`Copy ${clipboardPayload} to clipboard`}
-        aria-label={`Copy ${clipboardPayload} to clipboard`}
+        aria-label={
+          copyStatus === "idle"
+            ? `Copy ${clipboardPayload} to clipboard`
+            : `${COPY_LABELS[copyStatus]} — ${clipboardPayload}`
+        }
       >
         {isLineVariant && copyStatus === "idle" ? <CopyIcon /> : COPY_LABELS[copyStatus]}
       </button>

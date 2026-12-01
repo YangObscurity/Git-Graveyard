@@ -1,8 +1,22 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { StateGlyph } from "@/components/ui/StateGlyph";
 import { StatusPill } from "@/components/ui/StatusPill";
+
+const ARTIFACT_COPY_RESET_MS = 2000;
+
+async function copyArtifactSha(value: string): Promise<"copied" | "failed"> {
+  if (typeof navigator === "undefined" || !navigator.clipboard) {
+    return "failed";
+  }
+  try {
+    await navigator.clipboard.writeText(value);
+    return "copied";
+  } catch {
+    return "failed";
+  }
+}
 
 export interface ServedArtifactChecksum {
   fileName?: string;
@@ -92,7 +106,7 @@ function RelicFileIcon({ kind }: { kind: string }) {
       : k === "patch"
       ? "text-[var(--state-risen-fg)]"
       : k === "spec"
-      ? "text-[var(--spectral-violet)]"
+      ? "text-[var(--fg-bone)]"
       : k === "report"
       ? "text-[var(--arcane-amber-bright)]"
       : "text-ash";
@@ -123,11 +137,60 @@ export function ReliquaryArtifactDownloads({
   packing,
   noTasksMerged,
 }: ReliquaryArtifactDownloadsProps) {
+  const [shaCopyStatus, setShaCopyStatus] = useState<Record<string, "copied" | "failed">>({});
+  const [statusAnnouncement, setStatusAnnouncement] = useState<string>("");
+  const timersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const announceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isMountedRef = useRef<boolean>(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    const timers = timersRef.current;
+    return () => {
+      isMountedRef.current = false;
+      if (announceTimerRef.current) clearTimeout(announceTimerRef.current);
+      for (const timer of Object.values(timers)) {
+        clearTimeout(timer);
+      }
+    };
+  }, []);
+
+  async function handleCopySha(id: string, fileName: string, sha: string) {
+    const result = await copyArtifactSha(sha);
+    if (!isMountedRef.current) return;
+    if (timersRef.current[id]) {
+      clearTimeout(timersRef.current[id]);
+    }
+    if (announceTimerRef.current) {
+      clearTimeout(announceTimerRef.current);
+    }
+    setShaCopyStatus((prev) => ({ ...prev, [id]: result }));
+    const announcement =
+      result === "copied"
+        ? `Copied SHA-256 for ${fileName}.`
+        : `Could not copy SHA-256 for ${fileName} to the clipboard.`;
+    setStatusAnnouncement("");
+    announceTimerRef.current = setTimeout(() => {
+      announceTimerRef.current = null;
+      if (isMountedRef.current) setStatusAnnouncement(announcement);
+    }, 10);
+    timersRef.current[id] = setTimeout(() => {
+      delete timersRef.current[id];
+      if (!isMountedRef.current) return;
+      setShaCopyStatus((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      setStatusAnnouncement("");
+    }, ARTIFACT_COPY_RESET_MS);
+  }
+
   // Requirement 38.10: While artifacts are being assembled, show "Packing the relics"
   if (packing) {
     return (
       <div
-        className="crypt-panel rounded-2xl crypt-shimmer p-8 text-center font-mono space-y-3"
+        className="crypt-panel crypt-enter rounded-2xl crypt-shimmer p-8 text-center font-mono space-y-3"
         data-testid="reliquary-packing-relics"
         data-ui-element="reliquary-artifacts"
         data-ui-state="packing"
@@ -147,7 +210,7 @@ export function ReliquaryArtifactDownloads({
   if (!customArtifacts || customArtifacts.length === 0) {
     return (
       <div
-        className="crypt-panel rounded-2xl p-8 text-center font-mono space-y-3"
+        className="crypt-panel crypt-enter rounded-2xl p-8 text-center font-mono space-y-3"
         data-testid="reliquary-no-artifacts"
         data-ui-element="reliquary-artifacts"
         data-ui-state="empty"
@@ -189,7 +252,7 @@ export function ReliquaryArtifactDownloads({
 
   return (
     <div
-      className="space-y-3 font-mono"
+      className="space-y-3 font-mono crypt-enter"
       data-testid="artifact-downloads-container"
       data-ui-element="reliquary-artifacts"
       data-ui-state="populated"
@@ -200,6 +263,10 @@ export function ReliquaryArtifactDownloads({
           <span>No task merged during this run. Only the Death Certificate and the run report are offered.</span>
         </div>
       )}
+
+      <span role="status" aria-live="polite" className="sr-only">
+        {statusAnnouncement}
+      </span>
 
       <div className="space-y-3" data-testid="artifacts-grid">
         {rawList.map((art) => {
@@ -253,11 +320,19 @@ export function ReliquaryArtifactDownloads({
               recordedSha.toLowerCase() !== servedSha.toLowerCase()
           );
           const displaySize = servedSize ?? recordedSize;
+          const copyableSha = servedSha ?? recordedSha;
+          const shaStatus = shaCopyStatus[art.id];
+          const shaBtnLabel =
+            shaStatus === "copied"
+              ? "Copied"
+              : shaStatus === "failed"
+              ? "Copy failed"
+              : "Copy SHA-256";
 
           return (
             <div
               key={art.id}
-              className={`crypt-panel rounded-2xl p-4 sm:px-5 hover:border-[var(--spectral-violet-border)] hover:bg-[var(--bg-slab-hover)] transition-colors flex flex-col lg:flex-row lg:items-center justify-between gap-4 ${
+              className={`crypt-panel crypt-card-interactive rounded-2xl p-4 sm:px-5 hover:border-[var(--spectral-violet-border)] hover:bg-[var(--bg-slab-hover)] flex flex-col lg:flex-row lg:items-center justify-between gap-4 ${
                 isSpec ? "crypt-kiro-rim" : ""
               }`}
               data-testid={`artifact-card-${art.id}`}
@@ -394,6 +469,20 @@ export function ReliquaryArtifactDownloads({
                     </span>
                   </div>
                 )}
+                {copyableSha && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCopySha(art.id, art.fileName, copyableSha)}
+                    data-testid={`copy-sha-${art.id}`}
+                    data-copy-status={shaStatus ?? "idle"}
+                    aria-label={`${shaBtnLabel} — ${art.fileName}`}
+                    className={`crypt-btn-ghost crypt-btn-sm rounded-xl shrink-0 ${
+                      shaStatus === "copied" ? "crypt-stamp is-pressing" : ""
+                    }`}
+                  >
+                    {shaBtnLabel}
+                  </button>
+                )}
               </div>
 
               <div className="shrink-0">
@@ -408,7 +497,10 @@ export function ReliquaryArtifactDownloads({
                   </button>
                 ) : (
                   <a
-                    href={art.downloadUrl ?? `/runs/${runId}/relic/download?artifact=${art.id}`}
+                    href={
+                      art.downloadUrl ??
+                      `/runs/${encodeURIComponent(runId)}/relic/download?artifact=${encodeURIComponent(art.id)}`
+                    }
                     download={art.fileName}
                     className="crypt-btn-ghost px-4 py-2 text-xs font-mono rounded-xl"
                     data-testid={`download-link-${art.id}`}

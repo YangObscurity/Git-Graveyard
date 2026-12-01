@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { parseRepoInput } from "@/lib/grimoire/normalize";
 import { GATE_FOOTER } from "@/lib/copy/glossary";
@@ -96,6 +97,27 @@ export function describeInviteCodeError(
   return fallback;
 }
 
+/**
+ * Computes the SealBadge lifecycle state for the Gate's primary Start Live Run
+ * seal. The seal breaks open ("unsealing") only when the repository URL parses
+ * cleanly, an invite code is present, and live runs are neither paused nor
+ * unavailable. A paused/unavailable Gate, or a partially filled / cleared form,
+ * shows the seal closing ("sealing"). An untouched form stays "sealed".
+ */
+export function computeGateSealState(
+  repoUrl: string,
+  inviteCode: string,
+  opts: { paused?: boolean; unavailable?: boolean } = {}
+): "sealed" | "unsealing" | "sealing" {
+  const parsedClean = parseRepoInput(repoUrl).ok;
+  const hasInvite = inviteCode.trim().length > 0;
+  const blocked = Boolean(opts.paused || opts.unavailable);
+  if (blocked) return "sealing";
+  if (parsedClean && hasInvite) return "unsealing";
+  if (repoUrl.length > 0 || inviteCode.length > 0) return "sealing";
+  return "sealed";
+}
+
 export function GateView() {
   let router: ReturnType<typeof useRouter> | null = null;
   try {
@@ -123,6 +145,24 @@ export function GateView() {
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [queuedRunId, setQueuedRunId] = useState<string | null>(null);
   const [queuedExhumeUrl, setQueuedExhumeUrl] = useState<string | null>(null);
+  // Which suggested repository card is currently applied to the input, and a
+  // brief highlight flag when a suggestion populates the field.
+  const [selectedSuggestion, setSelectedSuggestion] = useState<string | null>(
+    null
+  );
+  const [suggestionFlash, setSuggestionFlash] = useState<boolean>(false);
+  const suggestionFlashTimer = React.useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
+
+  // Clear the suggestion highlight timer on unmount.
+  React.useEffect(() => {
+    return () => {
+      if (suggestionFlashTimer.current) {
+        clearTimeout(suggestionFlashTimer.current);
+      }
+    };
+  }, []);
 
   // Poll/fetch health status
   useEffect(() => {
@@ -215,11 +255,34 @@ export function GateView() {
     setRepoUrl(url);
     setFormError(null);
     setFormSuccess(null);
+    setSelectedSuggestion(url);
+    setSuggestionFlash(true);
+    if (suggestionFlashTimer.current) {
+      clearTimeout(suggestionFlashTimer.current);
+    }
+    suggestionFlashTimer.current = setTimeout(() => {
+      setSuggestionFlash(false);
+    }, 700);
     // Focus the Diagnose button so the visitor can run the autopsy in one more
     // keystroke; this never starts a run.
     requestAnimationFrame(() => {
       diagnoseBtnRef.current?.focus();
     });
+  }
+
+  function pushWithTransition(target: string) {
+    if (!router) return;
+    try {
+      // Next App Router accepts a transitionTypes option; guard for mock routers
+      // that only accept a single argument.
+      (
+        router as unknown as {
+          push(url: string, opts?: { transitionTypes?: string[] }): void;
+        }
+      ).push(target, { transitionTypes: ["ritual-forward"] });
+    } catch {
+      router.push(target);
+    }
   }
 
   function handleAutopsy(e?: React.FormEvent) {
@@ -239,7 +302,7 @@ export function GateView() {
 
     const targetUrl = routes.tomb(parsed.owner, parsed.repo);
     if (router) {
-      router.push(targetUrl);
+      pushWithTransition(targetUrl);
     } else if (typeof window !== "undefined") {
       window.location.href = targetUrl;
     }
@@ -307,7 +370,7 @@ export function GateView() {
     );
     // The Tombstone shows the Exhume of this run as it happens.
     if (router) {
-      router.push(exhumeUrl);
+      pushWithTransition(exhumeUrl);
     }
   }
 
@@ -320,6 +383,11 @@ export function GateView() {
   const isInviteError = Boolean(
     formError && formError.toLowerCase().includes("invite code")
   );
+
+  const sealState = computeGateSealState(repoUrl, inviteCode, {
+    paused: isPaused,
+    unavailable: isUnavailable && !healthLoading,
+  });
 
   return (
     <div
@@ -431,11 +499,24 @@ export function GateView() {
                     ref={repoInputRef}
                     type="text"
                     value={repoUrl}
-                    onChange={(e) => setRepoUrl(e.target.value)}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setRepoUrl(next);
+                      // Clear the applied-suggestion highlight once the visitor
+                      // edits the field away from the suggestion they applied, so
+                      // aria-pressed and the highlighted border never go stale.
+                      if (selectedSuggestion && next !== selectedSuggestion) {
+                        setSelectedSuggestion(null);
+                      }
+                    }}
                     aria-invalid={isUrlError || undefined}
                     aria-describedby={formError ? "gate-form-error" : undefined}
                     placeholder="https://github.com/owner/repo"
-                    className="crypt-input"
+                    className={`crypt-input transition-shadow duration-300 motion-reduce:transition-none ${
+                      suggestionFlash
+                        ? "ring-2 ring-[var(--focus-ring)] ring-offset-1 ring-offset-[var(--bg-crypt)]"
+                        : ""
+                    }`}
                   />
                 </div>
               </div>
@@ -450,23 +531,31 @@ export function GateView() {
                   Try a dead repository
                 </p>
                 <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {SUGGESTED_REPOS.map((s) => (
-                    <li key={s.url}>
-                      <button
-                        type="button"
-                        data-testid={`gate-suggestion-${s.label}`}
-                        onClick={() => applySuggestion(s.url)}
-                        className="w-full text-left crypt-well rounded-xl px-3 py-2 border border-[var(--border-hairline)] hover:border-[var(--kiro-purple)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] transition-colors cursor-pointer"
-                      >
-                        <span className="block font-mono text-xs font-semibold text-bone break-all">
-                          {s.label}
-                        </span>
-                        <span className="block text-xs text-[var(--fg-ash)] mt-0.5">
-                          {s.reason}
-                        </span>
-                      </button>
-                    </li>
-                  ))}
+                  {SUGGESTED_REPOS.map((s) => {
+                    const isSelected = selectedSuggestion === s.url;
+                    return (
+                      <li key={s.url}>
+                        <button
+                          type="button"
+                          data-testid={`gate-suggestion-${s.label}`}
+                          aria-pressed={isSelected}
+                          onClick={() => applySuggestion(s.url)}
+                          className={`w-full text-left crypt-well rounded-xl px-3 py-2 border transition-all duration-200 motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] cursor-pointer ${
+                            isSelected
+                              ? "border-[var(--kiro-purple)] bg-[var(--bg-slab-hover)] shadow-sm"
+                              : "border-[var(--border-hairline)] hover:border-[var(--kiro-purple)]"
+                          }`}
+                        >
+                          <span className="block font-mono text-xs font-semibold text-bone break-all">
+                            {s.label}
+                          </span>
+                          <span className="block text-xs text-[var(--fg-ash)] mt-0.5">
+                            {s.reason}
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
                 </ul>
               </div>
 
@@ -529,7 +618,7 @@ export function GateView() {
                   id="gate-form-error"
                   role="alert"
                   data-testid="form-error-message"
-                  className="crypt-notice crypt-notice--fail text-[var(--state-fail-fg)] text-xs font-mono"
+                  className="crypt-enter crypt-notice crypt-notice--fail text-[var(--state-fail-fg)] text-xs font-mono"
                 >
                   <StateGlyph family="fail" />
                   <span>{formError}</span>
@@ -540,7 +629,7 @@ export function GateView() {
                 <div
                   role="status"
                   data-testid="form-success-message"
-                  className="crypt-notice crypt-notice--risen text-[var(--state-risen-fg)] text-xs font-mono"
+                  className="crypt-enter crypt-notice crypt-notice--risen text-[var(--state-risen-fg)] text-xs font-mono"
                 >
                   <StateGlyph family="risen" />
                   <div className="space-y-1.5 min-w-0">
@@ -548,21 +637,23 @@ export function GateView() {
                     {queuedRunId && (
                       <div className="pt-1 flex flex-wrap gap-x-4 gap-y-1">
                         {queuedExhumeUrl && (
-                          <a
+                          <Link
                             href={queuedExhumeUrl}
+                            transitionTypes={["ritual-forward"]}
                             data-testid="queued-run-exhume-link"
                             className="underline text-[var(--fg-bone)] hover:text-[var(--state-risen-fg)]"
                           >
                             Watch the Exhume
-                          </a>
+                          </Link>
                         )}
-                        <a
+                        <Link
                           href={routes.run(queuedRunId)}
+                          transitionTypes={["ritual-forward"]}
                           data-testid="queued-run-link"
                           className="underline text-[var(--fg-bone)] hover:text-[var(--state-risen-fg)]"
                         >
                           Open the run
-                        </a>
+                        </Link>
                       </div>
                     )}
                   </div>
@@ -580,7 +671,14 @@ export function GateView() {
                   <SealBadge
                     variant={isPaused || (isUnavailable && !healthLoading) ? "shield" : "check"}
                     size={16}
+                    sealState={sealState}
                   />
+                  {submitting && (
+                    <span
+                      aria-hidden="true"
+                      className="inline-block w-3.5 h-3.5 rounded-full border-2 border-current border-t-transparent animate-spin motion-reduce:animate-none"
+                    />
+                  )}
                   <span>{submitting ? "Submitting..." : "Start Live Run"}</span>
                 </button>
 
@@ -607,12 +705,13 @@ export function GateView() {
               <h2 className="text-base font-semibold text-[var(--fg-bone)]">
                 Recent Recorded Runs
               </h2>
-              <a
+              <Link
                 href={routes.history()}
+                transitionTypes={["ritual-forward"]}
                 className="text-xs text-[var(--fg-parchment)] hover:text-[var(--fg-bone)] underline underline-offset-4 transition-colors"
               >
                 View all history
-              </a>
+              </Link>
             </div>
             <RecentRuns limit={5} />
           </section>

@@ -1,9 +1,11 @@
 import React from "react";
+import { RitualStageTransition } from "@/components/ui/RitualStageTransition";
 import { HistoryList } from "@/components/HistoryList";
 import { Mascot } from "@/components/ui/Mascot";
 
 export default function HistoryPage() {
   return (
+    <RitualStageTransition>
     <main className="crypt-page min-h-[calc(100vh-4rem)] bg-transparent text-bone p-4 sm:p-6 md:p-8">
       <div className="max-w-6xl mx-auto space-y-8">
         <header className="crypt-panel-engraved rounded-2xl p-6 md:p-7">
@@ -36,5 +38,6 @@ export default function HistoryPage() {
         </footer>
       </div>
     </main>
+    </RitualStageTransition>
   );
 }

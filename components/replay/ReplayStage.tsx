@@ -27,6 +27,7 @@ export interface ReplayStageProps {
   initialCursor?: number;
   reducedMotion?: boolean;
   defaultHoveredSkeletonId?: string | null;
+  defaultPinnedSkeletonId?: string | null;
   defaultRosterOpen?: boolean;
   className?: string;
   /**
@@ -56,6 +57,23 @@ const PULSE_DURATION_MS = 450;
 const WORKING_FLASH_MS = 480;
 const MERGE_DRAW_MS = 700;
 
+/** Effective focus prefers transient hover over persistent click-to-pin focus. */
+export function resolveFocusedSkeletonId(
+  hoveredSkeletonId: string | null,
+  pinnedSkeletonId: string | null
+): string | null {
+  return hoveredSkeletonId ?? pinnedSkeletonId;
+}
+
+/** Toggles click-to-pin focus: clicking the already-pinned id unpins it. */
+export function togglePinnedSkeletonId(
+  currentPinned: string | null,
+  clickedId: string | null
+): string | null {
+  if (!clickedId) return currentPinned;
+  return currentPinned === clickedId ? null : clickedId;
+}
+
 export function ReplayStage({
   events,
   live = false,
@@ -64,6 +82,7 @@ export function ReplayStage({
   initialCursor,
   reducedMotion: reducedMotionOverride,
   defaultHoveredSkeletonId = null,
+  defaultPinnedSkeletonId = null,
   defaultRosterOpen = false,
   className = "",
   cursor: controlledCursor,
@@ -174,6 +193,9 @@ export function ReplayStage({
   const [hoveredSkeletonId, setHoveredSkeletonId] = useState<string | null>(
     defaultHoveredSkeletonId
   );
+  const [pinnedSkeletonId, setPinnedSkeletonId] = useState<string | null>(
+    defaultPinnedSkeletonId
+  );
   const [detectedReducedMotion, setDetectedReducedMotion] =
     useState<boolean>(false);
 
@@ -186,6 +208,7 @@ export function ReplayStage({
   const [altarBumpKey, setAltarBumpKey] = useState<number>(0);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const clearPinBtnRef = useRef<HTMLButtonElement | null>(null);
   const prevCursorRef = useRef<number>(resolvedInitialCursor);
   const prevEventsLengthRef = useRef<number>(total);
   const prevMergedIdsRef = useRef<Set<string> | null>(null);
@@ -221,6 +244,46 @@ export function ReplayStage({
   }, [reducedMotionOverride]);
 
   const reducedMotion = reducedMotionOverride ?? detectedReducedMotion;
+  const focusedSkeletonId = resolveFocusedSkeletonId(
+    hoveredSkeletonId,
+    pinnedSkeletonId
+  );
+
+  const handlePinSkeleton = useCallback((skeletonId: string | null) => {
+    setPinnedSkeletonId((prev) => togglePinnedSkeletonId(prev, skeletonId));
+  }, []);
+
+  // Clearing a pin unmounts the Clear-pin button; if it or a child held focus,
+  // move focus to the stage container so focus is never dropped to <body>.
+  const clearPinPreservingFocus = useCallback(() => {
+    const clearBtn = clearPinBtnRef.current;
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    const focusWasOnClearBtn =
+      !!clearBtn &&
+      !!active &&
+      (active === clearBtn ||
+        (typeof clearBtn.contains === "function" && clearBtn.contains(active)));
+    setPinnedSkeletonId(null);
+    if (focusWasOnClearBtn) {
+      stageRef.current?.focus();
+    }
+  }, []);
+
+  useEffect(() => {
+    if (pinnedSkeletonId === null || typeof window === "undefined") return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (
+        typeof document !== "undefined" &&
+        document.querySelector('[role="dialog"]')
+      ) {
+        return;
+      }
+      clearPinPreservingFocus();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [pinnedSkeletonId, clearPinPreservingFocus]);
 
   const index = useMemo(() => createCryptMapIndex(events), [events]);
 
@@ -236,6 +299,40 @@ export function ReplayStage({
     () => pulseForAt(index, cursor),
     [index, cursor]
   );
+
+  // Clear a pinned focus if the cursor moves to a point (or events are replaced
+  // with a model) where that resident does not exist, so backward scrubbing or
+  // stream replacement never dims every visible node.
+  const pinCursorRef = useRef<number>(cursor);
+  const pinIndexRef = useRef(index);
+  useEffect(() => {
+    const prevCursor = pinCursorRef.current;
+    const prevIndex = pinIndexRef.current;
+    pinCursorRef.current = cursor;
+    pinIndexRef.current = index;
+    if ((prevCursor === cursor && prevIndex === index) || pinnedSkeletonId === null) {
+      return;
+    }
+    if (pinnedSkeletonId === "necromancer" || pinnedSkeletonId === "owner") return;
+    const stillInRoster = [
+      ...cryptMap.roster.groups.active,
+      ...cryptMap.roster.groups.needsYou,
+      ...cryptMap.roster.groups.stalled,
+      ...cryptMap.roster.groups.standingBy,
+      ...cryptMap.roster.groups.retired,
+    ].some((r) => r.id === pinnedSkeletonId || r.skeletonId === pinnedSkeletonId);
+    const stillInChannels = channelGraph.nodes.some((n) => n.id === pinnedSkeletonId);
+    if (!stillInRoster && !stillInChannels) {
+      clearPinPreservingFocus();
+    }
+  }, [
+    cursor,
+    index,
+    pinnedSkeletonId,
+    cryptMap.roster.groups,
+    channelGraph.nodes,
+    clearPinPreservingFocus,
+  ]);
 
   // Reset cursor bounds if events array shrinks/replaces
   useEffect(() => {
@@ -491,9 +588,11 @@ export function ReplayStage({
   return (
     <div
       ref={stageRef}
+      tabIndex={-1}
       data-testid="replay-stage"
       data-reduced-motion={reducedMotion ? "true" : "false"}
       data-intro-active={introActive ? "true" : "false"}
+      data-pinned-skeleton={pinnedSkeletonId ?? ""}
       className={`space-y-4 ${className}`.trim()}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -504,6 +603,38 @@ export function ReplayStage({
             ? "Following live run stream"
             : "Synchronized replay stage"}
         </div>
+
+        {pinnedSkeletonId ? (
+          <div
+            data-testid="replay-stage-pin-indicator"
+            className={`flex items-center gap-2 text-xs font-mono ${
+              reducedMotion ? "" : "crypt-enter"
+            }`.trim()}
+          >
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border border-[var(--arcane-amber-border)] bg-[var(--arcane-amber-dim)] text-[var(--state-wait-fg)]">
+              Pinned: {pinnedSkeletonId}
+            </span>
+            <button
+              type="button"
+              ref={clearPinBtnRef}
+              data-testid="replay-stage-clear-pin"
+              onClick={() => {
+                setPinnedSkeletonId(null);
+                stageRef.current?.focus();
+              }}
+              className="crypt-btn-ghost crypt-btn-sm rounded-md"
+            >
+              Clear pin (Esc)
+            </button>
+          </div>
+        ) : (
+          <div
+            data-testid="replay-stage-pin-hint"
+            className="text-xs text-ash font-mono"
+          >
+            Click a resident, plot, node, or roster row to pin focus
+          </div>
+        )}
       </div>
 
       <div className="replay-stage-grid replay-stage-grid--with-roster">
@@ -513,8 +644,10 @@ export function ReplayStage({
               map={cryptMap}
               pulse={currentPulse}
               pulseKey={pulseKey}
-              hoveredSkeletonId={hoveredSkeletonId}
+              hoveredSkeletonId={focusedSkeletonId}
+              pinnedSkeletonId={pinnedSkeletonId}
               onHoverSkeleton={setHoveredSkeletonId}
+              onPinSkeleton={handlePinSkeleton}
               reducedMotion={reducedMotion}
               brieflyWorkingId={brieflyWorkingId}
               recentlyMergedPlotIds={recentlyMergedPlotIds}
@@ -525,8 +658,10 @@ export function ReplayStage({
               graph={channelGraph}
               pulse={currentPulse}
               pulseKey={pulseKey}
-              hoveredSkeletonId={hoveredSkeletonId}
+              hoveredSkeletonId={focusedSkeletonId}
+              pinnedSkeletonId={pinnedSkeletonId}
               onHoverSkeleton={setHoveredSkeletonId}
+              onPinSkeleton={handlePinSkeleton}
               reducedMotion={reducedMotion}
             />
           </div>
@@ -545,10 +680,14 @@ export function ReplayStage({
             isFollowingLive={isFollowingLive}
             onJumpLive={handleJumpLive}
             onUserInteract={stopIntro}
+            reducedMotion={reducedMotion}
             className="sticky bottom-2 z-20 xl:static"
           />
 
-          <EventPanel current={cryptMap.current} />
+          <EventPanel
+            current={cryptMap.current}
+            reducedMotion={reducedMotion}
+          />
         </div>
 
         {/* The Roster is a full-width row below the stage so it never squeezes
@@ -556,8 +695,11 @@ export function ReplayStage({
         <div>
           <Roster
             roster={cryptMap.roster}
-            hoveredSkeletonId={hoveredSkeletonId}
+            hoveredSkeletonId={focusedSkeletonId}
+            pinnedSkeletonId={pinnedSkeletonId}
             onHoverSkeleton={setHoveredSkeletonId}
+            onPinSkeleton={handlePinSkeleton}
+            reducedMotion={reducedMotion}
           />
         </div>
       </div>
