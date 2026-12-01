@@ -91,6 +91,9 @@ export function extractSkeletonRaisedSeqMap(
       data?: { skeletonId?: unknown } | null;
     };
     if (typeof ev.seq !== "number" || !Number.isFinite(ev.seq)) continue;
+    // Only a real `skeleton.raised` event seeds the baseline: a later event that
+    // merely mentions an already-known Skeleton must not shift its raise point.
+    if (ev.kind !== "skeleton.raised") continue;
     const rawId =
       typeof ev.skeletonId === "string" && ev.skeletonId.trim()
         ? ev.skeletonId
@@ -98,11 +101,9 @@ export function extractSkeletonRaisedSeqMap(
         ? ev.data.skeletonId
         : null;
     if (!rawId) continue;
-    if (ev.kind === "skeleton.raised" || !raisedSeqById.has(rawId)) {
-      const prev = raisedSeqById.get(rawId);
-      if (prev === undefined || ev.kind === "skeleton.raised" || ev.seq < prev) {
-        raisedSeqById.set(rawId, ev.seq);
-      }
+    const prev = raisedSeqById.get(rawId);
+    if (prev === undefined || ev.seq < prev) {
+      raisedSeqById.set(rawId, ev.seq);
     }
   }
   return raisedSeqById;
@@ -521,6 +522,7 @@ export function LegionDashboard({
         }
         pendingActionsCount={needsUserCount}
         pendingActionDescription={youActionDescription}
+        canScrollToNeedsYou={needsUserCount > 0}
         elapsedSeconds={elapsedSeconds}
         tasksMerged={tasksTotal ? mergedTaskCount(view) : undefined}
         tasksTotal={tasksTotal}
@@ -538,7 +540,11 @@ export function LegionDashboard({
 
       {phase !== "queued" && streamEvents.length > 0 && (
         <section data-testid="legion-stage" aria-label="Live run stage">
-          <ReplayStage events={streamEvents} live={!isReplayOrStatic} />
+          <ReplayStage
+            key={isDone ? "done" : "live"}
+            events={streamEvents}
+            live={!isReplayOrStatic}
+          />
         </section>
       )}
 
@@ -729,13 +735,12 @@ export function LegionDashboard({
           </div>
           <div className="text-[var(--fg-parchment)]">{view.error}</div>
           <div className="pt-1 flex flex-wrap gap-4 text-xs">
-            <Link
+            <a
               href={routes.eventLog(runId)}
-              transitionTypes={["ritual-forward"]}
               className="text-[var(--state-risen-fg)] underline underline-offset-4"
             >
               View kept event evidence log
-            </Link>
+            </a>
             <Link
               href={routes.relic(runId)}
               transitionTypes={["ritual-forward"]}
@@ -936,6 +941,7 @@ export function LegionDashboard({
                     <LegionAskCard
                       key={ask.askId}
                       ask={ask}
+                      expiresAt={ask.expiresAt}
                       onAnswer={handleAnswerAsk}
                       referenceTimeMs={referenceTimeMs}
                     />

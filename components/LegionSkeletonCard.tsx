@@ -234,6 +234,20 @@ export function LegionSkeletonCard({
   const interruptBtnRef = useRef<HTMLButtonElement>(null);
   const composerBtnRef = useRef<HTMLButtonElement>(null);
 
+  // After an async interrupt confirmation closes, return focus to the Interrupt
+  // button when it is usable, otherwise to the card title (a tabIndex={-1}
+  // landmark) so focus never silently drops to document.body.
+  function reclaimFocusFromInterrupt(titleId: string) {
+    const btn = interruptBtnRef.current;
+    if (btn && !btn.disabled) {
+      btn.focus();
+      return;
+    }
+    const title =
+      typeof document !== "undefined" ? document.getElementById(titleId) : null;
+    if (title && typeof title.focus === "function") title.focus();
+  }
+
   // Move focus into the composer or interrupt confirmation when opened via keyboard/click.
   useEffect(() => {
     if (!composerOpen || showLayToRestConfirm || typeof document === "undefined") return;
@@ -370,11 +384,31 @@ export function LegionSkeletonCard({
     if (!showInterruptConfirm) return;
     const currentToolCallId = skeleton.currentToolCall?.toolCallId ?? null;
     if (!interruptConfirmStillValid(interruptConfirmBinding, currentToolCallId, runDone)) {
+      const titleId = `skeleton-card-title-${skeleton.skeletonId}`;
+      const confirmId = `skeleton-interrupt-confirm-${skeleton.skeletonId}`;
+      const doc = typeof document !== "undefined" ? document : null;
+      const active = doc ? (doc.activeElement as HTMLElement | null) : null;
+      const confirmEl = doc ? doc.getElementById(confirmId) : null;
+      const focusInsideConfirm = Boolean(
+        confirmEl &&
+          typeof confirmEl.contains === "function" &&
+          active &&
+          confirmEl.contains(active)
+      );
+      // Only reclaim focus if it is still inside the confirmation (or on its
+      // trigger): a user who moved focus elsewhere keeps it where they put it.
+      const shouldReclaim =
+        focusInsideConfirm ||
+        active === interruptBtnRef.current ||
+        active === null ||
+        active === doc?.body;
       setShowInterruptConfirm(false);
       setInterruptConfirmBinding(null);
       setStaleInterruptNotice(INTERRUPT_STALE_MESSAGE);
       announcePolite(INTERRUPT_STALE_MESSAGE);
-      interruptBtnRef.current?.focus();
+      if (shouldReclaim) {
+        reclaimFocusFromInterrupt(titleId);
+      }
     }
   }, [showInterruptConfirm, interruptConfirmBinding, skeleton.currentToolCall, runDone]);
 
@@ -525,7 +559,7 @@ export function LegionSkeletonCard({
       {showRaising && <span aria-hidden="true" className="crypt-skel__rim" />}
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-[var(--border-hairline)] pb-3.5 gap-3">
-        <div id={cardTitleId} className="flex items-center gap-3 flex-wrap">
+        <div id={cardTitleId} tabIndex={-1} className="flex items-center gap-3 flex-wrap outline-none">
           <Mascot role={mascotRole} state={mascotState} size={46} />
           <div className="flex flex-col gap-0.5 min-w-0">
             <h3 className="t-h4 text-base font-bold text-[var(--fg-bone)] capitalize">
@@ -776,7 +810,11 @@ export function LegionSkeletonCard({
               onClick={() => setAnnounceLogs((prev) => !prev)}
               className="crypt-btn-ghost crypt-btn-sm"
             >
-              {announceLogs ? "Log announcements: On" : "Log announcements: Off"}
+              {announceLogs
+                ? logOpen
+                  ? "Log announcements: On"
+                  : "Log announcements: Paused (collapsed)"
+                : "Log announcements: Off"}
             </button>
           </div>
         </div>
@@ -955,6 +993,15 @@ export function LegionSkeletonCard({
                   setComposerText("");
                   setComposerOpen(false);
                   composerBtnRef.current?.focus();
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setComposerOpen(false);
+                    setComposerText("");
+                    composerBtnRef.current?.focus();
+                  }
                 }}
                 className="crypt-well rounded-xl p-4 space-y-3"
               >

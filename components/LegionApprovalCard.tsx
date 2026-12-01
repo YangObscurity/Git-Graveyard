@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { formatExpiryAdvanceWarning } from "./a11y/AriaAnnouncer";
 import { SealBadge } from "./ui/SealBadge";
 import { StateGlyph } from "./ui/StateGlyph";
@@ -53,7 +53,19 @@ export function LegionApprovalCard({
   const [liveNowMs, setLiveNowMs] = useState<number | null>(() =>
     typeof referenceTimeMs === "number" ? referenceTimeMs : null
   );
-  const windowMsRef = useRef<number>(60_000);
+  // Window baseline for the remaining-time meter. Held as render-derived state
+  // (never a ref mutated during render) so an aborted concurrent render cannot
+  // commit a window that pollutes the bar for the approval actually shown.
+  const approvalId = approval.approvalId;
+  const expiresAt = typeof approval.expiresAt === "number" ? approval.expiresAt : null;
+  const [windowState, setWindowState] = useState<{
+    id: string;
+    expiresAt: number | null;
+    windowMs: number;
+  }>(() => ({ id: approvalId, expiresAt, windowMs: 60_000 }));
+  if (windowState.id !== approvalId || windowState.expiresAt !== expiresAt) {
+    setWindowState({ id: approvalId, expiresAt, windowMs: 60_000 });
+  }
 
   useEffect(() => {
     if (typeof referenceTimeMs === "number") {
@@ -75,10 +87,19 @@ export function LegionApprovalCard({
     typeof approval.expiresAt === "number" && effectiveNow !== null
       ? approval.expiresAt - effectiveNow
       : null;
-  if (diffMs !== null && diffMs > windowMsRef.current) {
-    windowMsRef.current = diffMs;
+  const windowMs =
+    windowState.id === approvalId && windowState.expiresAt === expiresAt
+      ? windowState.windowMs
+      : 60_000;
+  if (
+    diffMs !== null &&
+    diffMs > windowMs &&
+    windowState.id === approvalId &&
+    windowState.expiresAt === expiresAt
+  ) {
+    setWindowState({ id: approvalId, expiresAt, windowMs: diffMs });
   }
-  const remainingRatio = computeRemainingRatio(diffMs, windowMsRef.current);
+  const remainingRatio = computeRemainingRatio(diffMs, windowMs);
   const isExpiredByTime = diffMs !== null && diffMs <= 0;
 
   let remainingText = "Not reported";
@@ -117,7 +138,7 @@ export function LegionApprovalCard({
     : isExpiredByTime
     ? "Approval expired; automatically denied."
     : expiryWarning
-    ? "Approval expires in under 15 seconds. Answer before the deadline."
+    ? "Approval expires in 15 seconds or less. Answer before the deadline."
     : "";
 
   const uiState: "pending" | "submitting" | "approved" | "rejected" = submitting
@@ -154,11 +175,13 @@ export function LegionApprovalCard({
       data-ui-element="legion-approval-card"
       data-ui-state={uiState}
       data-approval-id={approval.approvalId}
-      aria-busy={submitting || undefined}
       className={`crypt-panel-engraved rounded-2xl p-4 sm:p-5 space-y-4 text-[var(--fg-bone)] transition-[border-color,box-shadow,opacity] duration-200 ${cardToneClass} ${
         submitting ? "opacity-85" : ""
       }`.trim()}
     >
+      {/* aria-busy covers only the actionable card body so the live expiry region
+          below is never delayed while a decision is submitting. */}
+      <div aria-busy={submitting || undefined} className="space-y-4">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between border-b border-[var(--border-hairline)] pb-3 gap-2">
         <div className="flex items-center gap-2.5 flex-wrap">
           <SealBadge variant={isApproved ? "check" : "shield"} size={28} />
@@ -247,16 +270,6 @@ export function LegionApprovalCard({
           <span>Approval expired; automatically denied.</span>
         </div>
       )}
-
-      {/* Discrete non-ticking threshold announcement (Req 46.8) */}
-      <div
-        data-testid="approval-expiry-live"
-        role="status"
-        aria-live="polite"
-        className="sr-only"
-      >
-        {discreteExpiryLiveMessage}
-      </div>
 
       <div className="space-y-3 text-sm">
         <div>
@@ -400,6 +413,18 @@ export function LegionApprovalCard({
           </button>
         </div>
       )}
+      </div>
+
+      {/* Discrete non-ticking threshold announcement (Req 46.8), kept outside the
+          aria-busy action container so it is not delayed during submission. */}
+      <div
+        data-testid="approval-expiry-live"
+        role="status"
+        aria-live="polite"
+        className="sr-only"
+      >
+        {discreteExpiryLiveMessage}
+      </div>
     </div>
   );
 }

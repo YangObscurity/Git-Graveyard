@@ -56,11 +56,11 @@ export function EventPanel({ current, reducedMotion = false }: EventPanelProps) 
       aria-label="Current event details"
       className="crypt-panel p-4"
     >
-      <div
-        key={current.seq}
-        className={reducedMotion ? "space-y-3" : "space-y-3 crypt-enter"}
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2.5">
+      <div className={reducedMotion ? "space-y-3" : "space-y-3 crypt-enter"}>
+        <div
+          key={current.seq}
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2.5"
+        >
           <div className="flex flex-wrap items-center gap-2 min-w-0">
             <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-[var(--bg-recessed)] border border-white/15 text-bone t-num">
               #{current.seq}

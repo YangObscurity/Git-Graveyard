@@ -226,6 +226,8 @@ export function ReplayPlayer({
   const [shortcutsDisabled, setShortcutsDisabled] = useState<boolean>(false);
   const [reducedMotion, setReducedMotion] = useState<boolean>(false);
   const activeCursorRowRef = useRef<HTMLDivElement | null>(null);
+  const eventLogRef = useRef<HTMLDivElement | null>(null);
+  const [logInteracting, setLogInteracting] = useState<boolean>(false);
   const prevPlaybackIndexRef = useRef<number | null>(null);
   const prevTimelineLengthRef = useRef<number>(timeline.length);
 
@@ -472,28 +474,29 @@ export function ReplayPlayer({
     [timeline]
   );
 
-  // Req 46.17: smoothly scroll active cursor row into view during playing/stepping
-  // without scrolling on initial page load or initial async event hydration.
+  // Req 46.17: smoothly scroll the active cursor row into view during
+  // playing/stepping, but only while the operator is actually working inside
+  // the event-log list. Auto-advancing the cursor on mount or during playback
+  // must never yank the viewport away from the ReplayStage above.
   useEffect(() => {
     const prevLen = prevTimelineLengthRef.current;
     prevTimelineLengthRef.current = timeline.length;
 
-    if (prevPlaybackIndexRef.current === null || (prevLen === 0 && timeline.length > 0)) {
-      prevPlaybackIndexRef.current = playbackIndex;
-      return;
-    }
+    const advanced = prevPlaybackIndexRef.current !== playbackIndex;
+    const firstHydration =
+      prevPlaybackIndexRef.current === null || (prevLen === 0 && timeline.length > 0);
+    prevPlaybackIndexRef.current = playbackIndex;
 
-    if (prevPlaybackIndexRef.current !== playbackIndex) {
-      prevPlaybackIndexRef.current = playbackIndex;
-      const activeEl = activeCursorRowRef.current;
-      if (activeEl && typeof activeEl.scrollIntoView === "function") {
-        activeEl.scrollIntoView({
-          block: "nearest",
-          behavior: resolveScrollBehavior(reducedMotion || isReducedMotionPreferred()),
-        });
-      }
+    if (firstHydration || !advanced || !logInteracting) return;
+
+    const activeEl = activeCursorRowRef.current;
+    if (activeEl && typeof activeEl.scrollIntoView === "function") {
+      activeEl.scrollIntoView({
+        block: "nearest",
+        behavior: resolveScrollBehavior(reducedMotion || isReducedMotionPreferred()),
+      });
     }
-  }, [playbackIndex, timeline.length, reducedMotion]);
+  }, [playbackIndex, timeline.length, reducedMotion, logInteracting]);
 
   // Keyboard shortcuts: Space (Play/Pause), ArrowRight (+1), ArrowLeft (-1)
   useEffect(() => {
@@ -955,7 +958,14 @@ export function ReplayPlayer({
         </section>
       )}
 
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 space-y-3">
+      <div
+        ref={eventLogRef}
+        onMouseEnter={() => setLogInteracting(true)}
+        onMouseLeave={() => setLogInteracting(false)}
+        onFocusCapture={() => setLogInteracting(true)}
+        onBlurCapture={() => setLogInteracting(false)}
+        className="max-w-6xl mx-auto px-4 sm:px-6 space-y-3"
+      >
         <h2 className="text-xs uppercase tracking-wider text-[var(--fg-ash)] pt-2">
           Event log
         </h2>

@@ -73,6 +73,9 @@ export function LayToRestModal({
   const closingRef = useRef(false);
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
+  // The outcome (Keep/Discard/Cancel) chosen for the in-flight close animation.
+  // Held so an unmount before the animation finishes cannot silently drop it.
+  const pendingActionRef = useRef<(() => void) | null>(null);
 
   const requestClose = useCallback((afterClose?: () => void) => {
     if (closingRef.current) return;
@@ -85,10 +88,12 @@ export function LayToRestModal({
       return;
     }
     closingRef.current = true;
+    pendingActionRef.current = finalize;
     setClosing(true);
     closeTimerRef.current = setTimeout(() => {
       closeTimerRef.current = null;
       if (mountedRef.current) {
+        pendingActionRef.current = null;
         finalize();
       }
     }, LAY_TO_REST_CLOSE_MS);
@@ -108,6 +113,11 @@ export function LayToRestModal({
         clearTimeout(closeTimerRef.current);
         closeTimerRef.current = null;
       }
+      // Flush any outcome still waiting on the exit animation: a navigation or
+      // unmount must never swallow a Keep/Discard the operator already chose.
+      const pending = pendingActionRef.current;
+      pendingActionRef.current = null;
+      if (pending) pending();
       const previous = restoreFocusRef.current;
       if (previous && typeof previous.focus === "function") previous.focus();
     };

@@ -91,7 +91,6 @@ export function TaskTable({ tasks, selectedTaskId, onSelectTask }: TaskTableProp
             return (
               <tr
                 key={t.taskId}
-                tabIndex={0}
                 data-testid={`task-table-row-${t.taskId}`}
                 data-task-id={t.taskId}
                 aria-selected={selected}
@@ -101,14 +100,7 @@ export function TaskTable({ tasks, selectedTaskId, onSelectTask }: TaskTableProp
                   }
                   onSelectTask?.(t.taskId);
                 }}
-                onKeyDown={(e) => {
-                  if (e.target !== e.currentTarget) return;
-                  if (isTaskRowActivationKey(e.key)) {
-                    e.preventDefault();
-                    onSelectTask?.(t.taskId);
-                  }
-                }}
-                className={`cursor-pointer transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--focus-ring)] ${
+                className={`cursor-pointer transition-colors duration-150 ${
                   selected
                     ? "bg-[var(--kiro-purple-soft)] hover:bg-[var(--kiro-purple-soft)]"
                     : "hover:bg-[var(--bg-slab-hover)]"

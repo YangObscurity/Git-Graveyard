@@ -216,7 +216,12 @@ export function TaskGraph({ tasks, selectedTaskId, onSelectTask }: TaskGraphProp
   const { positioned, width, height } = layout(tasks);
   const posById = new Map(positioned.map((p) => [p.node.taskId, p]));
   const orderedIds = positioned.map((p) => p.node.taskId);
-  const activeTaskId = hoveredTaskId ?? selectedTaskId ?? null;
+  // A stale hover (its node vanished from the current task list) must fall back
+  // to the selected task instead of dimming the whole graph to nothing.
+  const activeTaskId =
+    hoveredTaskId && tasks.some((t) => t.taskId === hoveredTaskId)
+      ? hoveredTaskId
+      : selectedTaskId ?? null;
   const relations = computeTaskRelations(tasks, activeTaskId);
   const { registerItemRef, getItemProps } = useRovingTabIndex<HTMLButtonElement>(
     orderedIds,

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { formatExpiryAdvanceWarning } from "./a11y/AriaAnnouncer";
 import { StateGlyph } from "./ui/StateGlyph";
 import { StatusPill } from "./ui/StatusPill";
@@ -19,6 +19,8 @@ export interface AskData {
 
 export interface LegionAskCardProps {
   ask: AskData;
+  /** Optional deadline in ms; falls back to `ask.expiresAt` when omitted. */
+  expiresAt?: number;
   /** Resolves true when the answer was accepted. */
   onAnswer?: (askId: string, answer: string) => Promise<boolean> | boolean | void;
   disabled?: boolean;
@@ -43,6 +45,7 @@ export function computeAskRemainingRatio(
  */
 export function LegionAskCard({
   ask,
+  expiresAt: expiresAtProp,
   onAnswer,
   disabled = false,
   referenceTimeMs,
@@ -52,7 +55,20 @@ export function LegionAskCard({
   const [liveNowMs, setLiveNowMs] = useState<number | null>(() =>
     typeof referenceTimeMs === "number" ? referenceTimeMs : null
   );
-  const windowMsRef = useRef<number>(60_000);
+  // Window baseline for the remaining-time meter. Held as render-derived state
+  // (never a ref mutated during render) so an aborted concurrent render cannot
+  // commit a window that pollutes the bar for the question actually shown.
+  const askId = ask.askId;
+  const deadline = expiresAtProp ?? ask.expiresAt;
+  const expiresAt = typeof deadline === "number" ? deadline : null;
+  const [windowState, setWindowState] = useState<{
+    id: string;
+    expiresAt: number | null;
+    windowMs: number;
+  }>(() => ({ id: askId, expiresAt, windowMs: 60_000 }));
+  if (windowState.id !== askId || windowState.expiresAt !== expiresAt) {
+    setWindowState({ id: askId, expiresAt, windowMs: 60_000 });
+  }
 
   useEffect(() => {
     if (typeof referenceTimeMs === "number") {
@@ -61,24 +77,31 @@ export function LegionAskCard({
     // Seed the wall clock only after mount so SSR never calls Date.now() during
     // the initial render, which would make the markup non-deterministic.
     setLiveNowMs(Date.now());
-    if (!ask.expiresAt) {
+    if (expiresAt === null) {
       return;
     }
     const interval = setInterval(() => setLiveNowMs(Date.now()), 1000);
     return () => clearInterval(interval);
-  }, [ask.expiresAt, referenceTimeMs]);
+  }, [expiresAt, referenceTimeMs]);
 
   const isAnswered = ask.status === "answered";
   const effectiveNow =
     typeof referenceTimeMs === "number" ? referenceTimeMs : liveNowMs;
   const diffMs =
-    typeof ask.expiresAt === "number" && effectiveNow !== null
-      ? ask.expiresAt - effectiveNow
-      : null;
-  if (diffMs !== null && diffMs > windowMsRef.current) {
-    windowMsRef.current = diffMs;
+    expiresAt !== null && effectiveNow !== null ? expiresAt - effectiveNow : null;
+  const windowMs =
+    windowState.id === askId && windowState.expiresAt === expiresAt
+      ? windowState.windowMs
+      : 60_000;
+  if (
+    diffMs !== null &&
+    diffMs > windowMs &&
+    windowState.id === askId &&
+    windowState.expiresAt === expiresAt
+  ) {
+    setWindowState({ id: askId, expiresAt, windowMs: diffMs });
   }
-  const remainingRatio = computeAskRemainingRatio(diffMs, windowMsRef.current);
+  const remainingRatio = computeAskRemainingRatio(diffMs, windowMs);
   const isExpiredByTime = !isAnswered && diffMs !== null && diffMs <= 0;
   const expiryWarning =
     !isAnswered && diffMs !== null && diffMs > 0
@@ -113,7 +136,6 @@ export function LegionAskCard({
       data-testid={`legion-ask-${ask.askId}`}
       data-ui-element="legion-ask-card"
       data-ui-state={uiState}
-      aria-busy={submitting || undefined}
       className={`crypt-panel rounded-2xl p-4 sm:p-5 space-y-3.5 text-sm transition-[border-color,box-shadow,opacity] duration-200 ${
         isAnswered
           ? "border-[var(--border-hairline)]"
@@ -122,6 +144,9 @@ export function LegionAskCard({
           : "border-l-4 border-l-[var(--arcane-amber)] border-[var(--arcane-amber-border)] bg-[var(--arcane-amber-dim)]/25"
       } ${submitting ? "opacity-85" : ""}`.trim()}
     >
+      {/* aria-busy marks only the actionable card body so the live expiry region
+          below is never delayed while an answer is submitting. */}
+      <div aria-busy={submitting || undefined} className="space-y-3.5">
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-2 flex-wrap">
           <StatusPill
@@ -197,16 +222,6 @@ export function LegionAskCard({
         </div>
       )}
 
-      {/* Discrete non-ticking threshold announcement (Req 46.8) */}
-      <div
-        data-testid="ask-expiry-live"
-        role="status"
-        aria-live="polite"
-        className="sr-only"
-      >
-        {discreteExpiryLiveMessage}
-      </div>
-
       <p className="text-[var(--fg-bone)] whitespace-pre-wrap leading-relaxed text-sm">
         {ask.question}
       </p>
@@ -264,6 +279,18 @@ export function LegionAskCard({
           </form>
         </div>
       )}
+      </div>
+
+      {/* Discrete non-ticking threshold announcement (Req 46.8), kept outside the
+          aria-busy action container so it is not delayed during submission. */}
+      <div
+        data-testid="ask-expiry-live"
+        role="status"
+        aria-live="polite"
+        className="sr-only"
+      >
+        {discreteExpiryLiveMessage}
+      </div>
     </div>
   );
 }

@@ -80,10 +80,12 @@ import {
   buildCryptMap,
   buildChannelGraph,
   type ChannelGraph as ChannelGraphModel,
+  type CurrentEventDetail,
 } from "@/lib/ui/crypt-map-model";
 import { REPLAY_STAGE_MULTI_TASK_EVENTS } from "@/lib/debug/ui-fixtures";
 import type { EventEnvelope } from "@/lib/events/types";
 import type { RunEvent } from "@/lib/ui/run-model";
+import { buildRunView } from "@/lib/ui/run-model";
 
 const REPO_ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -383,7 +385,7 @@ describe("LayToRestModal, ApprovalCard, AskCard, RunControls & Channel", () => {
     assert.ok(!/data-testid="approval-remaining-bar"[^>]*aria-live/.test(apprHtml));
     assert.ok(apprHtml.includes('data-testid="approval-expiry-live"'));
     assert.ok(
-      apprHtml.includes("Approval expires in under 15 seconds. Answer before the deadline.")
+      apprHtml.includes("Approval expires in 15 seconds or less. Answer before the deadline.")
     );
     assert.ok(!/data-testid="approval-expiry-live"[^>]*>[^<]*10 seconds/.test(apprHtml));
 
@@ -467,7 +469,7 @@ describe("TaskGraph & TaskTable: dependency highlight and keyboard activation", 
     assert.ok(html.includes("crypt-card-interactive"));
   });
 
-  it("supports Enter and Space activation on TaskTable rows", () => {
+  it("gives each TaskTable row exactly one Tab stop (the native button) with zero duplicate row tabindex", () => {
     assert.equal(isTaskRowActivationKey("Enter"), true);
     assert.equal(isTaskRowActivationKey(" "), true);
     assert.equal(isTaskRowActivationKey("Spacebar"), true);
@@ -476,7 +478,28 @@ describe("TaskGraph & TaskTable: dependency highlight and keyboard activation", 
     const html = render(<TaskTable tasks={tasks} selectedTaskId="T2" />);
     assert.ok(html.includes('data-testid="task-table-row-T2"'));
     assert.ok(html.includes('aria-selected="true"'));
-    assert.ok(html.includes('tabindex="0"') || html.includes('tabIndex="0"'));
+
+    // Each row is a single Tab stop: the native button in cell 1. The <tr> itself
+    // carries no tabIndex and no keydown handler (it keeps its mouse onClick).
+    const rowMatch = html.match(/<tr[^>]*data-testid="task-table-row-T2"[^>]*>/);
+    assert.ok(rowMatch, "row renders");
+    assert.ok(
+      !/\btabindex=|\btabIndex=/.test(rowMatch![0]),
+      "task table row must not carry tabIndex"
+    );
+    assert.equal(
+      (html.match(/tabindex="0"/g) ?? []).length,
+      0,
+      "no duplicate row tab stops anywhere in the table"
+    );
+    assert.ok(
+      /<button[^>]*data-testid="task-table-select-T2"/.test(html),
+      "the native select button in cell 1 is the row's Tab stop"
+    );
+    assert.equal(
+      (html.match(/data-testid="task-table-select-T2"/g) ?? []).length,
+      1
+    );
   });
 });
 
@@ -722,6 +745,162 @@ describe("ReplayStage, CryptMap, ChannelGraph & Roster: click-to-pin & Escape cl
 });
 
 // ---------------------------------------------------------------------------
+// 5b. PR #74 review fixes: expiry, header badge, map pin, channel dimming, replay
+// ---------------------------------------------------------------------------
+
+describe("PR #74 review fixes", () => {
+  it("stores ask.raised expiresAt and drives the remaining-time bar from it", () => {
+    const view = buildRunView([
+      {
+        seq: 1,
+        ts: 1_000,
+        kind: "ask.raised",
+        data: { askId: "ask-x", question: "Proceed?", expiresAt: 1_700_000_010_000 },
+      },
+    ]);
+    assert.equal(view.asks[0].expiresAt, 1_700_000_010_000);
+
+    const html = render(
+      <LegionAskCard
+        ask={view.asks[0]}
+        expiresAt={view.asks[0].expiresAt}
+        referenceTimeMs={1_700_000_000_000}
+      />
+    );
+    assert.ok(html.includes('data-testid="ask-remaining-bar"'));
+    assert.ok(html.includes('data-testid="ask-expiry-live"'));
+
+    // The window baseline is render-derived state, never a ref mutated in render.
+    const askSrc = readSource("components/LegionAskCard.tsx");
+    assert.ok(!askSrc.includes("windowMsRef"));
+    assert.ok(askSrc.includes("setWindowState"));
+  });
+
+  it("derives the approval colour window without a render-time ref mutation and uses the <=15s wording", () => {
+    const apprSrc = readSource("components/LegionApprovalCard.tsx");
+    assert.ok(!apprSrc.includes("windowMsRef"));
+    assert.ok(apprSrc.includes("setWindowState"));
+    assert.ok(apprSrc.includes("15 seconds or less"));
+    assert.ok(!apprSrc.includes("under 15 seconds"));
+  });
+
+  it("renders a non-interactive Needs-you status badge for follow-only headers, never a dead button", () => {
+    const followHtml = render(
+      <LegionRunHeader
+        runId="run-follow"
+        phase="pact_review"
+        followRun
+        pendingActionsCount={2}
+        pendingActionDescription="Approval required: npm test"
+      />
+    );
+    assert.ok(followHtml.includes('data-testid="legion-header-needs-you-status"'));
+    assert.ok(followHtml.includes('role="status"'));
+    assert.ok(!followHtml.includes('data-testid="legion-header-needs-you-btn"'));
+
+    const dashHtml = render(
+      <LegionRunHeader
+        runId="run-dash"
+        phase="legion"
+        pendingActionsCount={1}
+        pendingActionDescription="Approval required: npm test"
+      />
+    );
+    assert.ok(dashHtml.includes('data-testid="legion-header-needs-you-btn"'));
+    assert.ok(!dashHtml.includes('data-testid="legion-header-needs-you-status"'));
+  });
+
+  it("marks pinned residents with aria-pressed + Pin/Unpin label without nesting an interactive role in the slot", () => {
+    const map = buildCryptMap(
+      REPLAY_STAGE_MULTI_TASK_EVENTS,
+      REPLAY_STAGE_MULTI_TASK_EVENTS.length
+    );
+    const html = render(<CryptMap map={map} pinnedSkeletonId="skel-T1-01" />);
+    assert.ok(
+      /data-testid="crypt-resident-[^"]*"[^>]*aria-pressed="true"[^>]*aria-label="Unpin /.test(
+        html
+      ),
+      "pinned resident exposes aria-pressed and an Unpin label"
+    );
+    assert.ok(!/data-testid="crypt-plot-slot-[^"]*"[^>]*role="button"/.test(html));
+    assert.ok(!/data-testid="crypt-plot-slot-[^"]*"[^>]*tabindex=/i.test(html));
+
+    const unpinned = render(<CryptMap map={map} />);
+    assert.ok(
+      /data-testid="crypt-resident-[^"]*"[^>]*aria-pressed="false"[^>]*aria-label="Pin /.test(
+        unpinned
+      )
+    );
+    assert.ok(readSource("components/crypt-map/CryptMap.tsx").includes("if (e.repeat) return;"));
+  });
+
+  it("does not dim every ChannelGraph edge when the pinned node is hidden by Hide retired", () => {
+    const graph: ChannelGraphModel = {
+      nodes: [
+        { id: "necromancer", role: "necromancer", taskId: null, label: "Necromancer", retired: false, interacted: true },
+        { id: "owner", role: "owner", taskId: null, label: "You", retired: false, interacted: true },
+        { id: "sk-new", role: "bonesetter", taskId: "T1", label: "bonesetter", retired: false, interacted: true },
+        { id: "sk-old", role: "bonesetter", taskId: "T2", label: "bonesetter", retired: true, interacted: true },
+      ],
+      edges: [
+        { from: "necromancer", to: "sk-new", kind: "dispatch", count: 1, firstSeq: 1, lastSeq: 1 },
+        { from: "sk-new", to: "owner", kind: "message", count: 1, firstSeq: 2, lastSeq: 2 },
+        { from: "necromancer", to: "owner", kind: "message", count: 1, firstSeq: 3, lastSeq: 3 },
+      ],
+      current: null,
+    };
+
+    // Pin a retired node that Hide retired removes: nothing may dim to black.
+    const hiddenHtml = render(
+      <ChannelGraph graph={graph} hideRetired={true} pinnedSkeletonId="sk-old" />
+    );
+    assert.ok((hiddenHtml.match(/data-focused="true"/g) ?? []).length >= 1);
+    assert.equal((hiddenHtml.match(/data-focused="false"/g) ?? []).length, 0);
+
+    // Pinning a visible node still dims the edges that do not touch it.
+    const visibleHtml = render(
+      <ChannelGraph graph={graph} hideRetired={true} pinnedSkeletonId="sk-new" />
+    );
+    assert.ok((visibleHtml.match(/data-focused="false"/g) ?? []).length >= 1);
+  });
+
+  it("ignores a stale TaskGraph hover, drops the duplicate ReplayStage Escape root handler, and confines ReplayPlayer auto-scroll", () => {
+    assert.ok(
+      readSource("components/TaskGraph.tsx").includes(
+        "tasks.some((t) => t.taskId === hoveredTaskId)"
+      )
+    );
+
+    const stageSrc = readSource("components/replay/ReplayStage.tsx");
+    assert.ok(!/onKeyDown=\{\(e\) => \{[\s\S]{0,120}?Escape/.test(stageSrc));
+    assert.ok(stageSrc.includes("stageRef.current?.focus()"));
+
+    const stageHtml = render(<ReplayStage events={REPLAY_STAGE_MULTI_TASK_EVENTS} />);
+    assert.ok(
+      /data-testid="replay-stage"[^>]*tabindex="-1"/.test(stageHtml) ||
+        /tabindex="-1"[^>]*data-testid="replay-stage"/.test(stageHtml)
+    );
+
+    const playerSrc = readSource("components/ReplayPlayer.tsx");
+    assert.ok(playerSrc.includes("logInteracting"));
+    assert.ok(playerSrc.includes("eventLogRef"));
+  });
+
+  it("labels collapsed log announcements as paused and wires Escape + focus fallback (source contract)", () => {
+    const skelSrc = readSource("components/LegionSkeletonCard.tsx");
+    assert.ok(skelSrc.includes("Log announcements: Paused (collapsed)"));
+    assert.ok(skelSrc.includes("reclaimFocusFromInterrupt"));
+    assert.ok(skelSrc.includes("titleId = `skeleton-card-title-"));
+    assert.ok(skelSrc.includes('data-testid={`skeleton-composer-${skeleton.skeletonId}`}'));
+
+    const modalSrc = readSource("components/LayToRestModal.tsx");
+    assert.ok(modalSrc.includes("pendingActionRef"));
+    assert.ok(modalSrc.includes("if (pending) pending();"));
+  });
+});
+
+
+// ---------------------------------------------------------------------------
 // 6. Static Redline Audit across all 17 owned UI files
 // ---------------------------------------------------------------------------
 
@@ -748,7 +927,7 @@ describe("UX3 owned components: static privacy, typography, and motion redlines"
 
   it("contains zero purple text, zero stale reveal classes, and zero <12px font sizes", () => {
     const purpleText = /\btext-(?:violet|purple)-\d+|text-\[var\(--(?:spectral-violet|kiro-purple)[^)]*\)\]/;
-    const smallSvgFont = /fontSize=\{?(\d+)\}?/g;
+    const smallSvgFont = /fontSize=(?:\{\s*)?["']?(\d+)/g;
 
     for (const file of OWNED_COMPONENT_FILES) {
       const src = readSource(file);
@@ -762,11 +941,13 @@ describe("UX3 owned components: static privacy, typography, and motion redlines"
       }
     }
 
-    // LegionDashboard passes live={!isReplayOrStatic}, referenceTimeMs to LegionAskCard, and uses <Link transitionTypes>
+    // LegionDashboard keys the live/done ReplayStage, passes referenceTimeMs into
+    // LegionAskCard, and keeps the kept-event-log link a plain <a> (full nav).
     const dashSrc = readSource("components/LegionDashboard.tsx");
     assert.ok(dashSrc.includes("live={!isReplayOrStatic}"));
     assert.ok(dashSrc.includes("referenceTimeMs={referenceTimeMs}"));
-    assert.ok(!/<a\s+href=\{routes\./.test(dashSrc));
+    assert.ok(dashSrc.includes("href={routes.eventLog(runId)}"));
+    assert.ok(!/<a\s+href=\{routes\.(?!eventLog)/.test(dashSrc));
   });
 });
 
@@ -780,6 +961,7 @@ function createMinimalDomEnv() {
     type: string;
     key?: string;
     shiftKey: boolean;
+    repeat: boolean;
     target: unknown;
     currentTarget: unknown;
     defaultPrevented: boolean;
@@ -1081,12 +1263,13 @@ function createMinimalDomEnv() {
   function makeEvent(
     type: string,
     target: unknown,
-    opts: { key?: string; shiftKey?: boolean } = {}
+    opts: { key?: string; shiftKey?: boolean; repeat?: boolean } = {}
   ): FakeEvent {
     return {
       type,
       key: opts.key,
       shiftKey: opts.shiftKey ?? false,
+      repeat: opts.repeat ?? false,
       target,
       currentTarget: target,
       defaultPrevented: false,
@@ -1605,5 +1788,384 @@ describe("Mounted React 19 DOM behavior (createRoot + React.act)", () => {
       }
     });
   });
+
+  it("LegionRunHeader never leaves the flame stuck igniting once pending actions resolve", async () => {
+    await withMountedEnv(async ({ container, createRoot }) => {
+      const root = createRoot(container as unknown as HTMLElement);
+      try {
+        await React.act(async () => {
+          root.render(
+            <LegionRunHeader runId="run-flame" phase="legion" pendingActionsCount={0} />
+          );
+        });
+        await React.act(async () => {
+          root.render(
+            <LegionRunHeader
+              runId="run-flame"
+              phase="legion"
+              pendingActionsCount={1}
+              pendingActionDescription="Approval required: npm test"
+            />
+          );
+        });
+        const needs = container.findByAttribute("data-needs", "true")!;
+        assert.ok(needs);
+        assert.equal(needs.getAttribute("data-igniting"), "true");
+
+        // Resolve the pending action before the 600ms flash would elapse.
+        await React.act(async () => {
+          root.render(
+            <LegionRunHeader runId="run-flame" phase="legion" pendingActionsCount={0} />
+          );
+        });
+        const resolved = container.findByAttribute("data-needs", "false")!;
+        assert.equal(
+          resolved.getAttribute("data-igniting"),
+          "false",
+          "flame must clear the moment nothing needs the user"
+        );
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+
+  it("LegionRunControls keeps Kill enabled + Pause focusable while Stop is pending, and force-kill overrides it", async () => {
+    await withMountedEnv(async ({ makeEvent, container, createRoot, flushRafs }) => {
+      const root = createRoot(container as unknown as HTMLElement);
+      let resolveStop: (() => void) | null = null;
+      const killed: number[] = [];
+      try {
+        await React.act(async () => {
+          root.render(
+            <LegionRunControls
+              runId="run-kill"
+              isPaused={false}
+              phase="legion"
+              isAdmin
+              onStop={() =>
+                new Promise<void>((resolve) => {
+                  resolveStop = resolve;
+                })
+              }
+              onKill={() => {
+                killed.push(1);
+              }}
+            />
+          );
+        });
+
+        const stopBtn = container.findButtonByText("Stop run")!;
+        await React.act(async () => {
+          stopBtn.dispatchEvent(makeEvent("click", stopBtn));
+        });
+        const confirmStop = container.findButtonByText("Confirm stop")!;
+        await React.act(async () => {
+          confirmStop.dispatchEvent(makeEvent("click", confirmStop));
+        });
+        await flushRafs();
+
+        const killBtn = container.findButtonByText("Kill");
+        assert.ok(killBtn, "Kill button is present for an admin");
+        assert.equal(killBtn!.disabled, false, "Kill stays enabled while Stop is pending");
+
+        const pauseBtn = container.findButtonByText("Pause run");
+        assert.ok(pauseBtn, "Pause button is present");
+        assert.equal(pauseBtn!.disabled, false, "Pause stays focusable while an action is pending");
+        assert.equal(pauseBtn!.getAttribute("aria-disabled"), "true");
+
+        await React.act(async () => {
+          killBtn!.dispatchEvent(makeEvent("click", killBtn!));
+        });
+        const confirmKill = container.findButtonByText("Confirm kill")!;
+        assert.ok(confirmKill);
+        await React.act(async () => {
+          confirmKill.dispatchEvent(makeEvent("click", confirmKill));
+        });
+        assert.deepEqual(killed, [1], "force-Kill fires even while Stop is hung");
+        void resolveStop;
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+
+  it("ReplayStage exposes a focusable stage container and drops the duplicate root Escape handler", () => {
+    const stageHtml = render(<ReplayStage events={REPLAY_STAGE_MULTI_TASK_EVENTS} />);
+    assert.ok(
+      /data-testid="replay-stage"[^>]*tabindex="-1"/.test(stageHtml) ||
+        /tabindex="-1"[^>]*data-testid="replay-stage"/.test(stageHtml)
+    );
+    const stageSrc = readSource("components/replay/ReplayStage.tsx");
+    assert.ok(!/onKeyDown=\{\(e\) => \{[\s\S]{0,120}?Escape/.test(stageSrc));
+    assert.ok(stageSrc.includes("stageRef.current?.focus()"));
+    // The single window Escape listener keeps its defaultPrevented + dialog guard.
+    assert.ok(stageSrc.includes("e.defaultPrevented"));
+    assert.ok(stageSrc.includes('document.querySelector(\'[role="dialog"]\')'));
+  });
+
+
+  it("LayToRestModal flushes a pending Keep when unmounted mid-animation", async () => {
+    await withMountedEnv(async ({ makeEvent, container, createRoot }) => {
+      const root = createRoot(container as unknown as HTMLElement);
+      const keepCalls: number[] = [];
+      await React.act(async () => {
+        root.render(
+          <LayToRestModal
+            skeletonId="sk-flush"
+            onKeep={() => keepCalls.push(1)}
+            onDiscard={() => {}}
+            onCancel={() => {}}
+          />
+        );
+      });
+      const keepBtn = container.findByTestId("lay-to-rest-keep")!;
+      await React.act(async () => {
+        keepBtn.dispatchEvent(makeEvent("click", keepBtn));
+      });
+      assert.ok(container.findByTestId("lay-to-rest-scrim")?.className.includes("is-closing"));
+      assert.equal(keepCalls.length, 0, "onKeep waits for the animation");
+      // Unmount (e.g. navigation) before the 240ms exit finishes: the chosen
+      // outcome must still fire rather than being dropped silently.
+      await React.act(async () => {
+        root.unmount();
+      });
+      assert.equal(keepCalls.length, 1, "pending Keep is flushed on unmount");
+    });
+  });
+
+  it("EventPanel keeps keyboard focus on the event-panel-body across cursor changes", async () => {
+    await withMountedEnv(async ({ doc, container, createRoot }) => {
+      const root = createRoot(container as unknown as HTMLElement);
+      const curA: CurrentEventDetail = {
+        seq: 1,
+        ts: 1000,
+        actor: "necromancer",
+        kind: "run.phase",
+        target: null,
+        title: "Phase",
+        bodyMarkdown: "phase legion",
+      };
+      const curB: CurrentEventDetail = {
+        seq: 2,
+        ts: 2000,
+        actor: "bonesetter",
+        kind: "skeleton.raised",
+        target: "warden",
+        title: "Raised",
+        bodyMarkdown: "raised",
+      };
+      try {
+        await React.act(async () => {
+          root.render(<EventPanel current={curA} />);
+        });
+        const body = container.findByTestId("event-panel-body")!;
+        body.focus();
+        assert.equal(doc.activeElement, body);
+
+        await React.act(async () => {
+          root.render(<EventPanel current={curB} />);
+        });
+        const bodyAfter = container.findByTestId("event-panel-body")!;
+        assert.equal(bodyAfter, body, "the focusable body node is preserved");
+        assert.equal(doc.activeElement, body, "focus is not lost when the header key changes");
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+
+  it("LegionApprovalCard keeps approval-expiry-live outside the aria-busy action container", async () => {
+    await withMountedEnv(async ({ container, createRoot }) => {
+      const root = createRoot(container as unknown as HTMLElement);
+      try {
+        await React.act(async () => {
+          root.render(
+            <LegionApprovalCard
+              approval={{
+                approvalId: "ap-busy",
+                command: "npm test",
+                expiresAt: 1_700_000_012_000,
+                status: "pending",
+              }}
+              referenceTimeMs={1_700_000_000_000}
+              submitting
+            />
+          );
+        });
+        const live = container.findByTestId("approval-expiry-live")!;
+        assert.ok(live);
+        let insideBusy = false;
+        let node: {
+          parentNode: unknown;
+          getAttribute?: (name: string) => string | null;
+        } | null = live as unknown as typeof node;
+        while (node) {
+          if (node.getAttribute && node.getAttribute("aria-busy") === "true") {
+            insideBusy = true;
+            break;
+          }
+          node = (node.parentNode as typeof node) ?? null;
+        }
+        assert.equal(insideBusy, false, "live region must not sit inside aria-busy");
+        assert.ok(container.findByAttribute("aria-busy", "true"), "busy wrapper exists");
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+
+
+  it("CryptMap Altar ignores auto-repeat Enter/Space so holding the key cannot flicker the pin", async () => {
+    await withMountedEnv(async ({ makeEvent, container, createRoot }) => {
+      const root = createRoot(container as unknown as HTMLElement);
+      const pins: Array<string | null> = [];
+      try {
+        await React.act(async () => {
+          root.render(
+            <CryptMap
+              map={buildCryptMap(
+                REPLAY_STAGE_MULTI_TASK_EVENTS,
+                REPLAY_STAGE_MULTI_TASK_EVENTS.length
+              )}
+              onPinSkeleton={(id) => pins.push(id)}
+            />
+          );
+        });
+        const altar = container.findByTestId("crypt-altar-slot")!;
+        await React.act(async () => {
+          altar.dispatchEvent(makeEvent("keydown", altar, { key: "Enter", repeat: true }));
+        });
+        assert.equal(pins.length, 0, "auto-repeat Enter is ignored");
+        await React.act(async () => {
+          altar.dispatchEvent(makeEvent("keydown", altar, { key: "Enter", repeat: false }));
+        });
+        assert.deepEqual(pins, ["necromancer"]);
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+
+  it("LegionSkeletonCard closes the composer on Escape and labels collapsed log announcements as paused", async () => {
+    await withMountedEnv(async ({ doc, makeEvent, container, createRoot, flushRafs }) => {
+      const root = createRoot(container as unknown as HTMLElement);
+      const skel = {
+        skeletonId: "sk-esc",
+        role: "soul-stitcher",
+        state: "running",
+        taskIds: ["T1"],
+        attempt: 1,
+        currentToolCall: { tool: "sandbox_exec", toolCallId: "tc-1", startedAt: 1000 },
+        toolCallsCount: 1,
+        logs: [],
+        elapsedSeconds: 5,
+        credits: null,
+        worktree: "wt-1",
+        lastEvent: null,
+      };
+      try {
+        await React.act(async () => {
+          root.render(<LegionSkeletonCard skeleton={skel} />);
+        });
+        const sendBtn = container.findByAttribute(
+          "aria-controls",
+          "skeleton-composer-collapse-sk-esc"
+        )!;
+        await React.act(async () => {
+          sendBtn.dispatchEvent(makeEvent("click", sendBtn));
+        });
+        await flushRafs();
+        const form = container.findByTestId("skeleton-composer-sk-esc")!;
+        assert.equal(sendBtn.getAttribute("aria-expanded"), "true");
+        await React.act(async () => {
+          form.dispatchEvent(makeEvent("keydown", form, { key: "Escape" }));
+        });
+        assert.equal(sendBtn.getAttribute("aria-expanded"), "false");
+        assert.equal(doc.activeElement, sendBtn, "Escape restores focus to the composer trigger");
+
+        const announce = container.findByTestId("skeleton-log-announce-toggle-sk-esc")!;
+        await React.act(async () => {
+          announce.dispatchEvent(makeEvent("click", announce));
+        });
+        const logToggle = container.findByTestId("skeleton-log-toggle-sk-esc")!;
+        await React.act(async () => {
+          logToggle.dispatchEvent(makeEvent("click", logToggle));
+        });
+        assert.ok(
+          container
+            .findByTestId("skeleton-log-announce-toggle-sk-esc")!
+            .textContent.includes("Paused (collapsed)")
+        );
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+
+  it("LegionSkeletonCard reclaims focus to the card title when an interrupt confirmation auto-closes on a disabled trigger", async () => {
+    await withMountedEnv(async ({ doc, makeEvent, container, createRoot }) => {
+      const root = createRoot(container as unknown as HTMLElement);
+      const running = {
+        skeletonId: "sk-int",
+        role: "soul-stitcher",
+        state: "running",
+        taskIds: ["T1"],
+        attempt: 1,
+        currentToolCall: { tool: "sandbox_exec", toolCallId: "tc-1", startedAt: 1000 },
+        toolCallsCount: 1,
+        logs: [],
+        elapsedSeconds: 5,
+        credits: null,
+        worktree: "wt-1",
+        lastEvent: null,
+      };
+      try {
+        await React.act(async () => {
+          root.render(<LegionSkeletonCard skeleton={running} />);
+        });
+        const interruptBtn = container.findByAttribute(
+          "aria-controls",
+          "skeleton-interrupt-collapse-sk-int"
+        )!;
+        interruptBtn.focus();
+        assert.ok(doc.activeElement === interruptBtn, "Interrupt button holds focus");
+        await React.act(async () => {
+          interruptBtn.dispatchEvent(makeEvent("click", interruptBtn));
+        });
+        assert.equal(interruptBtn.getAttribute("aria-expanded"), "true");
+
+        // The tool call finishes: the confirmation auto-closes and Interrupt disables.
+        await React.act(async () => {
+          root.render(
+            <LegionSkeletonCard skeleton={{ ...running, currentToolCall: null }} />
+          );
+        });
+        const title = doc.getElementById("skeleton-card-title-sk-int")!;
+        assert.ok(title, "card title exists");
+        assert.ok(
+          doc.activeElement === title,
+          "focus falls back to the card title rather than document.body"
+        );
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+
 
 });

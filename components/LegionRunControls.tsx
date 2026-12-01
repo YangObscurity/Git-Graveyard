@@ -60,6 +60,20 @@ export function LegionRunControls({
   const restoreStopFocusRef = useRef(false);
   const restoreKillFocusRef = useRef(false);
 
+  // True only while focus is still inside the controls (or has not been placed
+  // anywhere yet). If the operator moved focus elsewhere we must not yank it
+  // back to a trigger button when an async action finally settles.
+  function focusRestoreStillCurrent(): boolean {
+    const controls = controlsRef.current;
+    if (!controls || typeof controls.contains !== "function") return true;
+    const active =
+      typeof document !== "undefined"
+        ? (document.activeElement as HTMLElement | null)
+        : null;
+    if (!active || active === document.body) return true;
+    return controls.contains(active);
+  }
+
   useEffect(() => {
     if (showStopConfirm) {
       const frame = requestAnimationFrame(() => {
@@ -75,6 +89,7 @@ export function LegionRunControls({
         return;
       }
       restoreStopFocusRef.current = false;
+      if (!focusRestoreStillCurrent()) return;
       const frame = requestAnimationFrame(() => {
         const btn = stopBtnRef.current;
         if (btn && !btn.disabled) {
@@ -103,6 +118,7 @@ export function LegionRunControls({
         return;
       }
       restoreKillFocusRef.current = false;
+      if (!focusRestoreStillCurrent()) return;
       const frame = requestAnimationFrame(() => {
         const btn = killBtnRef.current;
         if (btn && !btn.disabled) {
@@ -126,18 +142,28 @@ export function LegionRunControls({
       : "running";
   const isBusy = pendingAction !== null;
   const controlsDisabled = disabled || uiState === "terminal" || isBusy;
+  // Force-Kill must stay usable while another action (e.g. a hung Stop) is in
+  // flight: it is disabled only when it is itself pending or the run is over.
+  const killDisabled = disabled || uiState === "terminal" || pendingAction === "kill";
+  // Pause/Resume stay focusable while an action is pending so focus is not lost;
+  // the handler guard below turns a second click into a no-op instead.
+  const pauseResumeDisabled = disabled || uiState === "terminal";
   const pendingLabel = pendingControlActionLabel(pendingAction);
 
   async function triggerControl(
     action: PendingControlAction,
     handler?: () => void | Promise<unknown>
   ) {
-    if (!handler || isBusy) return;
+    if (!handler) return;
+    // A pending Pause/Resume/Stop never blocks a force-Kill.
+    if (isBusy && !(action === "kill" && pendingAction !== "kill")) return;
     setPendingAction(action);
     try {
       await handler();
     } finally {
-      setPendingAction(null);
+      // Only clear the action we started: a force-Kill that overrode a pending
+      // Stop must not be wiped out when the Stop handler finally settles.
+      setPendingAction((cur) => (cur === action ? null : cur));
     }
   }
 
@@ -191,7 +217,8 @@ export function LegionRunControls({
             <button
               type="button"
               onClick={() => triggerControl("resume", onResume)}
-              disabled={controlsDisabled}
+              disabled={pauseResumeDisabled}
+              aria-disabled={isBusy ? true : undefined}
               className="crypt-btn-primary crypt-btn-sm"
             >
               {pendingAction === "resume" ? "Resuming..." : "Resume"}
@@ -200,7 +227,8 @@ export function LegionRunControls({
             <button
               type="button"
               onClick={() => triggerControl("pause", onPause)}
-              disabled={controlsDisabled}
+              disabled={pauseResumeDisabled}
+              aria-disabled={isBusy ? true : undefined}
               className="crypt-btn-ghost crypt-btn-sm"
             >
               {pendingAction === "pause" ? "Pausing..." : "Pause run"}
@@ -287,7 +315,7 @@ export function LegionRunControls({
                     setShowKillConfirm(false);
                     void triggerControl("kill", onKill);
                   }}
-                  disabled={controlsDisabled}
+                  disabled={killDisabled}
                   className="crypt-btn-danger crypt-btn-sm"
                 >
                   {pendingAction === "kill" ? "Killing..." : "Confirm kill"}
@@ -313,7 +341,7 @@ export function LegionRunControls({
                   setShowStopConfirm(false);
                   setShowKillConfirm(true);
                 }}
-                disabled={controlsDisabled}
+                disabled={killDisabled}
                 className="crypt-btn-danger crypt-btn-sm"
                 title="Admin only command"
               >

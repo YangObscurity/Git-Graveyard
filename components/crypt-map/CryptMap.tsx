@@ -203,6 +203,8 @@ export function CryptMap({
               }
               if (e.key === "Enter" || e.key === " ") {
                 e.preventDefault();
+                // Ignore auto-repeat: holding Enter/Space must not flicker the pin.
+                if (e.repeat) return;
                 onPinSkeleton?.("necromancer");
               }
             }}
@@ -301,6 +303,7 @@ export function CryptMap({
                   width={placed.rect.width}
                   height={placed.rect.height}
                   hoveredSkeletonId={effectiveFocusedId}
+                  pinnedSkeletonId={pinnedSkeletonId}
                   brieflyWorkingId={brieflyWorkingId}
                   mergeDraw={recentlyMergedPlotIds?.has(placed.plot.id) ?? false}
                   reducedMotion={reducedMotion}

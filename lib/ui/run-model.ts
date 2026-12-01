@@ -132,6 +132,8 @@ export interface RunAsk {
   options?: string[];
   skeletonId?: string;
   taskId?: string;
+  /** Recorded deadline timestamp in ms for the question, when one was reported. */
+  expiresAt?: number;
   status: "open" | "answered";
   answer?: string;
 }
@@ -847,6 +849,7 @@ function applyOne(draft: Draft, event: RunEvent) {
           options,
           skeletonId,
           taskId: str(event.taskId) ?? str(data.taskId),
+          expiresAt: num(data.expiresAt),
           status: "open",
         },
       ];

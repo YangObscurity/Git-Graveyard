@@ -558,15 +558,11 @@ export function ReplayStage({
   return (
     <div
       ref={stageRef}
+      tabIndex={-1}
       data-testid="replay-stage"
       data-reduced-motion={reducedMotion ? "true" : "false"}
       data-intro-active={introActive ? "true" : "false"}
       data-pinned-skeleton={pinnedSkeletonId ?? ""}
-      onKeyDown={(e) => {
-        if (e.key === "Escape" && pinnedSkeletonId !== null) {
-          setPinnedSkeletonId(null);
-        }
-      }}
       className={`space-y-4 ${className}`.trim()}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -591,7 +587,10 @@ export function ReplayStage({
             <button
               type="button"
               data-testid="replay-stage-clear-pin"
-              onClick={() => setPinnedSkeletonId(null)}
+              onClick={() => {
+                setPinnedSkeletonId(null);
+                stageRef.current?.focus();
+              }}
               className="crypt-btn-ghost crypt-btn-sm rounded-md"
             >
               Clear pin (Esc)

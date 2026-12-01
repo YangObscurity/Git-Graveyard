@@ -385,11 +385,18 @@ export function ChannelGraph({
   }, [filtered.edges, nodeRects, layout, graph.current]);
 
   const currentHop = graph.current;
-  const focusedNodeId =
+  const focusCandidate =
     hoveredSkeletonId !== null && hoveredSkeletonId !== undefined
       ? hoveredSkeletonId
       : pinnedSkeletonId !== null && pinnedSkeletonId !== undefined
       ? pinnedSkeletonId
+      : null;
+  // Only dim by focus when the focused node is actually rendered: a pin on a
+  // node hidden by "Hide retired" must not dim every visible edge to black.
+  const renderedNodeIds = new Set(filtered.nodes.map((n) => n.id));
+  const focusedNodeId =
+    focusCandidate !== null && renderedNodeIds.has(focusCandidate)
+      ? focusCandidate
       : null;
 
   function isEdgeFocused(from: string, to: string): boolean {

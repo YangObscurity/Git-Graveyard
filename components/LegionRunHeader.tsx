@@ -51,6 +51,13 @@ export interface LegionRunHeaderProps {
   budgetPercents?: Record<string, number> | null;
   /** When true, follow `/api/runs/[runId]/events` directly (used on Pact and Reliquary pages). */
   followRun?: boolean;
+  /**
+   * Whether the current route actually renders the `#needs-you-slot` anchor.
+   * When false (e.g. the shared Pact / Reliquary header) the Needs-you chip
+   * renders as a non-interactive status badge instead of a dead click button.
+   * Defaults to `!followRun`.
+   */
+  canScrollToNeedsYou?: boolean;
 }
 
 const PHASES: readonly string[] = [
@@ -179,9 +186,13 @@ function LegionRunHeaderView({
   budgetPercent = null,
   budgetPercents = null,
   followRun = false,
+  canScrollToNeedsYou,
 }: LegionRunHeaderProps) {
   const phaseLower = (phase || "queued").toLowerCase();
   const currentPhaseIndex = PHASES.indexOf(phaseLower);
+  // A follow-only header (Pact / Reliquary) has no `#needs-you-slot` to scroll
+  // to, so it defaults to a non-interactive badge rather than a dead button.
+  const canScrollNeedsYou = canScrollToNeedsYou ?? !followRun;
 
   const prevPendingCountRef = useRef(pendingActionsCount);
   const [igniteCounter, setIgniteCounter] = useState(0);
@@ -190,14 +201,24 @@ function LegionRunHeaderView({
   useEffect(() => {
     const prevCount = prevPendingCountRef.current;
     prevPendingCountRef.current = pendingActionsCount;
-    if (!shouldIgnitePendingActions(prevCount, pendingActionsCount)) {
+    // When nothing needs the user, the flame can never stay ignited.
+    if (pendingActionsCount === 0) {
+      setIsIgniting(false);
       return;
     }
+    if (shouldIgnitePendingActions(prevCount, pendingActionsCount)) {
+      setIgniteCounter((c) => c + 1);
+    }
+  }, [pendingActionsCount]);
+
+  // The 600ms flame flash is driven only by a genuine ignition counter bump, so
+  // a later drop in pendingActionsCount never clears (and thus strands) the timer.
+  useEffect(() => {
+    if (igniteCounter === 0) return;
     setIsIgniting(true);
-    setIgniteCounter((c) => c + 1);
     const timer = setTimeout(() => setIsIgniting(false), 600);
     return () => clearTimeout(timer);
-  }, [pendingActionsCount]);
+  }, [igniteCounter]);
 
   const headerUiState: "connected" | "reconnecting" | "offline" | "completed" =
     phaseLower === "done"
@@ -496,25 +517,42 @@ function LegionRunHeaderView({
             [You]
           </span>
           {pendingActionsCount > 0 ? (
-            <button
-              type="button"
-              data-testid="legion-header-needs-you-btn"
-              onClick={() => scrollToNeedsYouSlot()}
-              title="Jump to Needs you"
-              className="flex items-center gap-2 min-w-0 text-left cursor-pointer rounded-lg hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
-            >
-              <span
-                key={`pending-badge-${igniteCounter}`}
-                className={`${
-                  igniteCounter > 0 ? "crypt-enter " : ""
-                }crypt-tag crypt-tag--wait font-bold shrink-0`.trim()}
+            canScrollNeedsYou ? (
+              <button
+                type="button"
+                data-testid="legion-header-needs-you-btn"
+                onClick={() => scrollToNeedsYouSlot()}
+                title="Jump to Needs you"
+                className="flex items-center gap-2 min-w-0 text-left cursor-pointer rounded-lg hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
               >
-                [!] {pendingActionsCount} action{pendingActionsCount === 1 ? "" : "s"}
+                <span
+                  key={`pending-badge-${igniteCounter}`}
+                  className={`${
+                    igniteCounter > 0 ? "crypt-enter " : ""
+                  }crypt-tag crypt-tag--wait font-bold shrink-0`.trim()}
+                >
+                  [!] {pendingActionsCount} action{pendingActionsCount === 1 ? "" : "s"}
+                </span>
+                <span className="text-sm font-medium text-[var(--fg-bone)] truncate">
+                  {pendingActionDescription || "Action required"}
+                </span>
+              </button>
+            ) : (
+              // Routes without a `#needs-you-slot` (Pact / Reliquary) show a
+              // non-interactive status badge, never a dead click button.
+              <span
+                role="status"
+                data-testid="legion-header-needs-you-status"
+                className="flex items-center gap-2 min-w-0"
+              >
+                <span className="crypt-tag crypt-tag--wait font-bold shrink-0">
+                  [!] {pendingActionsCount} action{pendingActionsCount === 1 ? "" : "s"}
+                </span>
+                <span className="text-sm font-medium text-[var(--fg-bone)] truncate">
+                  {pendingActionDescription || "Action required"}
+                </span>
               </span>
-              <span className="text-sm font-medium text-[var(--fg-bone)] truncate">
-                {pendingActionDescription || "Action required"}
-              </span>
-            </button>
+            )
           ) : (
             <span className="text-sm text-[var(--fg-ash)]">
               No actions needed right now
