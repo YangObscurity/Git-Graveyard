@@ -62,6 +62,33 @@ function getStageIndex(stage: NavStage): number {
   return PIPELINE_STAGES.findIndex((s) => s.key === stage);
 }
 
+/**
+ * Directional transition type for a pipeline stage link. Moving to a stage that
+ * precedes the active one is a "back" move; everything else moves "forward".
+ * When no pipeline stage is active (`activeIndex === -1`, e.g. a utility page)
+ * the Gate is reached by going back and every other stage by going forward.
+ * Exported so the direction is unit-testable without a DOM/Link harness.
+ */
+export function stageTransitionTypes(
+  idx: number,
+  activeIndex: number,
+  key: PipelineKey
+): string[] {
+  if (activeIndex === -1) {
+    return key === "gate" ? ["ritual-back"] : ["ritual-forward"];
+  }
+  return idx < activeIndex ? ["ritual-back"] : ["ritual-forward"];
+}
+
+/**
+ * Directional transition type for the brand link, which always returns to the
+ * Gate: a "back" move unless we are already on the Gate (no transition needed).
+ * Exported so the direction is unit-testable without a DOM/Link harness.
+ */
+export function brandTransitionTypes(activeStage: NavStage): string[] | undefined {
+  return activeStage === "gate" ? undefined : ["ritual-back"];
+}
+
 interface StageLink {
   href: string | null;
   lockedReason: string | null;
@@ -79,7 +106,7 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
   const activeStage = resolveActiveStage(pathname);
   const activeIndex = getStageIndex(activeStage);
   // Brand link returns to the Gate: a "back" move unless we are already there.
-  const brandTransitionTypes = activeStage === "gate" ? undefined : ["ritual-back"];
+  const brandTransition = brandTransitionTypes(activeStage);
   const pathRunId = runId || runIdFromPath(pathname) || undefined;
 
   const [uiDebugParam, setUiDebugParam] = useState(false);
@@ -192,8 +219,8 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
         {/* Left Cluster: Brand Sigil */}
         <Link
           href="/"
-          transitionTypes={brandTransitionTypes}
-          className="flex items-center gap-2.5 whitespace-nowrap group focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white rounded-lg"
+          transitionTypes={brandTransition}
+          className="flex items-center gap-2.5 whitespace-nowrap group transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white rounded-lg"
         >
           <Mascot role="necromancer" size={28} />
           <span className="text-sm font-bold tracking-wider text-white">
@@ -213,14 +240,7 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
             const isActive = activeStage === stage.key;
             const isCompleted = activeIndex > idx;
             const { href, lockedReason } = resolveStage(stage.key);
-            const stageTransitionTypes =
-              activeIndex === -1
-                ? stage.key === "gate"
-                  ? ["ritual-back"]
-                  : ["ritual-forward"]
-                : idx < activeIndex
-                ? ["ritual-back"]
-                : ["ritual-forward"];
+            const stageTransition = stageTransitionTypes(idx, activeIndex, stage.key);
 
             const stageClasses = isActive
               ? "px-3 py-1.5 rounded-xl border border-white bg-[#13141a] text-white font-semibold shadow-sm"
@@ -241,7 +261,7 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
                   <Link
                     href={href}
                     data-nav-stage={stage.key}
-                    transitionTypes={stageTransitionTypes}
+                    transitionTypes={stageTransition}
                     title={stage.key === "relic" ? glossary.Reliquary : undefined}
                     className={`${stageClasses} transition-colors`}
                   >

@@ -5,10 +5,16 @@ import * as path from "node:path";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { CryptNav } from "@/components/ui/CryptNav";
-import { RitualRibbon } from "@/components/ui/RitualRibbon";
+import { CryptNav, stageTransitionTypes, brandTransitionTypes } from "@/components/ui/CryptNav";
+import { RitualRibbon, linkTransitionTypes } from "@/components/ui/RitualRibbon";
+import { RitualStageTransition } from "@/components/ui/RitualStageTransition";
 import { SealBadge } from "@/components/ui/SealBadge";
-import { GlossProvider, GlossedTerm } from "@/components/GlossedTerm";
+import {
+  GlossProvider,
+  GlossedTerm,
+  resolveGlossActivation,
+  prefersReducedMotion,
+} from "@/components/GlossedTerm";
 
 const ROOT = process.cwd();
 
@@ -73,6 +79,20 @@ describe("RitualStageTransition stage wrapper", () => {
       !layout.includes("RitualStageTransition"),
       "app/layout.tsx must not use RitualStageTransition"
     );
+  });
+
+  it("actually renders its children with no extra DOM wrapper", () => {
+    const html = render(
+      <RitualStageTransition>
+        <main>
+          <h1>Hi</h1>
+        </main>
+      </RitualStageTransition>
+    );
+    // Whether the ViewTransition symbol is present or the fragment fallback is
+    // used, the rendered markup must be exactly the children — proving the
+    // wrapper renders (not a string match) and never injects a wrapper element.
+    assert.equal(html, "<main><h1>Hi</h1></main>");
   });
 });
 
@@ -186,5 +206,119 @@ describe("GlossedTerm SSR popover contract", () => {
     assert.ok(html.includes('data-glossed-term="Necromancer"'));
     assert.ok(html.includes("title="));
     assert.ok(html.includes('tabindex="0"'));
+  });
+
+  it("renders the open popover as an inline span tooltip (never a div)", () => {
+    const html = render(<GlossedTerm term="Grimoire" defaultOpen />);
+    assert.ok(html.includes("<abbr"), "first appearance keeps the abbr");
+    assert.ok(html.includes('data-glossed-term="Grimoire"'));
+    assert.ok(html.includes('role="tooltip"'), "the open state renders the tooltip");
+    assert.ok(html.includes("<span"), "the tooltip is a <span>");
+    assert.ok(!html.includes("<div"), "the popover must never render a <div>");
+    // The tooltip span is the only <span> in the open first-appearance render.
+    const spanCount = (html.match(/<span/g) ?? []).length;
+    assert.equal(spanCount, 1, "exactly one tooltip <span> when open");
+
+    // Rendered ARIA wiring (asserted on markup, not a source grep): the term is an
+    // expanded disclosure whose aria-describedby points at the tooltip's own id.
+    assert.ok(
+      html.includes('aria-expanded="true"'),
+      "open term reports aria-expanded=true"
+    );
+    const idMatch = html.match(/id="(gloss-tooltip-[^"]+)"/);
+    assert.ok(idMatch, "the tooltip carries a gloss-tooltip id");
+    assert.ok(
+      html.includes(`aria-describedby="${idMatch![1]}"`),
+      "abbr aria-describedby references the rendered tooltip id"
+    );
+  });
+
+  it("gives each showOnce={false} term a unique tooltip id", () => {
+    const html = render(
+      <GlossProvider>
+        <GlossedTerm term="Grimoire" showOnce={false} defaultOpen />
+        <GlossedTerm term="Grimoire" showOnce={false} defaultOpen />
+      </GlossProvider>
+    );
+    const ids = Array.from(html.matchAll(/id="(gloss-tooltip-[^"]+)"/g)).map(
+      (m) => m[1]
+    );
+    assert.equal(ids.length, 2, "both open terms render a tooltip id");
+    assert.notEqual(ids[0], ids[1], "tooltip ids must be unique per instance");
+  });
+
+  it("defaults to closed so SSR renders no tooltip span", () => {
+    const html = render(<GlossedTerm term="Grimoire" />);
+    assert.ok(!html.includes('role="tooltip"'), "no tooltip during SSR by default");
+    const spanCount = (html.match(/<span/g) ?? []).length;
+    assert.equal(spanCount, 0, "no extra <span> for a single closed term");
+  });
+});
+
+describe("directional transitionTypes (behavioral, not source-grep)", () => {
+  it("CryptNav: back when the target stage precedes the active one, forward otherwise", () => {
+    // Pipeline indices: gate 0, tomb 1, pact 2, legion 3, relic 4. Active = pact (2).
+    assert.deepEqual(stageTransitionTypes(0, 2, "gate"), ["ritual-back"]);
+    assert.deepEqual(stageTransitionTypes(1, 2, "tomb"), ["ritual-back"]);
+    assert.deepEqual(stageTransitionTypes(3, 2, "legion"), ["ritual-forward"]);
+    assert.deepEqual(stageTransitionTypes(4, 2, "relic"), ["ritual-forward"]);
+    // No active pipeline stage (utility page): Gate is a back move, the rest forward.
+    assert.deepEqual(stageTransitionTypes(0, -1, "gate"), ["ritual-back"]);
+    assert.deepEqual(stageTransitionTypes(2, -1, "pact"), ["ritual-forward"]);
+  });
+
+  it("CryptNav: the brand link is a back move unless we are already on the Gate", () => {
+    assert.equal(brandTransitionTypes("gate"), undefined);
+    assert.deepEqual(brandTransitionTypes("pact"), ["ritual-back"]);
+    assert.deepEqual(brandTransitionTypes("history"), ["ritual-back"]);
+    assert.deepEqual(brandTransitionTypes("relic"), ["ritual-back"]);
+  });
+
+  it("RitualRibbon: back when the station precedes the current one, forward otherwise", () => {
+    // Current = pact (index 2).
+    assert.deepEqual(linkTransitionTypes(0, 2), ["ritual-back"]);
+    assert.deepEqual(linkTransitionTypes(1, 2), ["ritual-back"]);
+    assert.deepEqual(linkTransitionTypes(2, 2), ["ritual-forward"]);
+    assert.deepEqual(linkTransitionTypes(3, 2), ["ritual-forward"]);
+    // No known current station: every link moves forward.
+    assert.deepEqual(linkTransitionTypes(0, -1), ["ritual-forward"]);
+  });
+});
+
+describe("GlossedTerm interaction logic (behavioral)", () => {
+  it("Enter/Space toggle the disclosure, Escape closes, other keys are inert", () => {
+    assert.equal(resolveGlossActivation("Enter"), "toggle");
+    assert.equal(resolveGlossActivation(" "), "toggle");
+    assert.equal(resolveGlossActivation("Escape"), "close");
+    assert.equal(resolveGlossActivation("a"), "none");
+    assert.equal(resolveGlossActivation("Tab"), "none");
+  });
+
+  it("reduced motion is honoured from the OS or the app toggle (immediate close)", () => {
+    assert.equal(prefersReducedMotion(true, false), true);
+    assert.equal(prefersReducedMotion(false, true), true);
+    assert.equal(prefersReducedMotion(true, true), true);
+    assert.equal(prefersReducedMotion(false, false), false);
+  });
+
+  it("the open term is a disclosure: aria-expanded + aria-controls + aria-describedby all target the tooltip", () => {
+    const html = render(<GlossedTerm term="Grimoire" defaultOpen />);
+    assert.ok(html.includes('role="button"'), "the trigger keeps the disclosure button role");
+    assert.ok(html.includes('aria-expanded="true"'), "open term reports aria-expanded=true");
+    const idMatch = html.match(/id="(gloss-tooltip-[^"]+)"/);
+    assert.ok(idMatch, "the tooltip carries a gloss-tooltip id");
+    const id = idMatch![1];
+    assert.ok(html.includes(`aria-controls="${id}"`), "aria-controls references the tooltip id");
+    assert.ok(
+      html.includes(`aria-describedby="${id}"`),
+      "aria-describedby references the tooltip id"
+    );
+  });
+
+  it("the closed term keeps a native title for SSR a11y and omits aria-controls", () => {
+    const html = render(<GlossedTerm term="Necromancer" />);
+    assert.ok(html.includes("title="), "closed term keeps a native title for SSR a11y");
+    assert.ok(!html.includes("aria-controls="), "no aria-controls while the popover is closed");
+    assert.ok(!html.includes('role="tooltip"'), "no tooltip while closed");
   });
 });

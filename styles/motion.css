@@ -162,6 +162,23 @@
   to   { opacity: 1; transform: none; }
 }
 
+@keyframes crypt-popover-out {
+  from { opacity: 1; transform: none; }
+  to   { opacity: 0; transform: translateY(4px) scale(0.98); }
+}
+
+/* Modal exit mirrors the entrance so the scrim + panel can dismiss smoothly
+   (the `.is-closing` hook the entrance rules lacked). GPU-only. */
+@keyframes crypt-scrim-out {
+  from { opacity: 1; }
+  to   { opacity: 0; }
+}
+
+@keyframes crypt-modal-out {
+  from { opacity: 1; transform: none; }
+  to   { opacity: 0; transform: translateY(8px) scale(0.96); }
+}
+
 /* ---------- Static end states -------------------------------------- */
 .crypt-node {
   position: relative;
@@ -372,25 +389,49 @@
     transition: opacity var(--dur-quick) var(--ease-standard);
   }
 
-  /* Enter / overlay / modal / tab / popover entrances (GPU-only) */
-  html:not([data-ui-reduced-motion="true"]) .crypt-enter {
+  /* Enter / overlay / modal / tab / popover entrances (GPU-only).
+     Selectors also cover markup that already ships — the parchment sheet body,
+     the kill-switch .modal-scrim + engraved panel, and any ARIA tabpanel — so
+     the primitives animate without per-consumer edits. */
+  html:not([data-ui-reduced-motion="true"]) .crypt-enter,
+  html:not([data-ui-reduced-motion="true"]) .crypt-sheet__body {
     animation: crypt-enter-in var(--dur-base) var(--ease-out) both;
   }
 
-  html:not([data-ui-reduced-motion="true"]) .crypt-modal-scrim {
+  html:not([data-ui-reduced-motion="true"]) .crypt-modal-scrim,
+  html:not([data-ui-reduced-motion="true"]) .modal-scrim {
     animation: crypt-scrim-in var(--dur-quick) var(--ease-standard) both;
   }
 
-  html:not([data-ui-reduced-motion="true"]) .crypt-modal-panel {
+  html:not([data-ui-reduced-motion="true"]) .crypt-modal-panel,
+  html:not([data-ui-reduced-motion="true"]) .modal-scrim .crypt-panel-engraved {
     animation: crypt-modal-in var(--dur-base) var(--ease-out) both;
   }
 
-  html:not([data-ui-reduced-motion="true"]) .crypt-tab-panel {
+  html:not([data-ui-reduced-motion="true"]) .crypt-tab-panel,
+  html:not([data-ui-reduced-motion="true"]) [role="tabpanel"] {
     animation: crypt-tab-in var(--dur-quick) var(--ease-out) both;
   }
 
   html:not([data-ui-reduced-motion="true"]) .crypt-popover {
     animation: crypt-popover-in var(--dur-quick) var(--ease-out) both;
+  }
+
+  html:not([data-ui-reduced-motion="true"]) .crypt-popover.is-closing {
+    animation: crypt-popover-out var(--dur-quick) var(--ease-out) both;
+  }
+
+  /* Modal exit (scrim + panel) — pairs with the entrances above so a modal
+     helper can play a closing state via `.is-closing` without per-consumer
+     keyframes. */
+  html:not([data-ui-reduced-motion="true"]) .crypt-modal-scrim.is-closing,
+  html:not([data-ui-reduced-motion="true"]) .modal-scrim.is-closing {
+    animation: crypt-scrim-out var(--dur-quick) var(--ease-standard) both;
+  }
+
+  html:not([data-ui-reduced-motion="true"]) .crypt-modal-panel.is-closing,
+  html:not([data-ui-reduced-motion="true"]) .modal-scrim.is-closing .crypt-panel-engraved {
+    animation: crypt-modal-out var(--dur-base) var(--ease-out) both;
   }
   /* View transitions between stages (nav stays fixed) */
   html:not([data-ui-reduced-motion="true"])::view-transition-old(.ritual-forward),

@@ -69,6 +69,19 @@ function inferStationState(
   return "later";
 }
 
+/**
+ * Directional transition type for a reachable station link. A station that
+ * precedes the current one is a "back" move; the current station and everything
+ * after it move "forward". When no current station is known (`currentIdx < 0`)
+ * every link moves forward. Exported so the direction is unit-testable without a
+ * DOM/Link harness.
+ */
+export function linkTransitionTypes(idx: number, currentIdx: number): string[] {
+  return currentIdx >= 0 && idx < currentIdx
+    ? ["ritual-back"]
+    : ["ritual-forward"];
+}
+
 export function RitualRibbon({
   currentStation,
   reachableStations,
@@ -150,10 +163,7 @@ export function RitualRibbon({
       <ol className="crypt-ribbon">
         {resolved.map((station, idx) => {
           const prevState = idx > 0 ? resolved[idx - 1].state : undefined;
-          const linkTransitionTypes =
-            currentIdx >= 0 && idx < currentIdx
-              ? ["ritual-back"]
-              : ["ritual-forward"];
+          const linkTransition = linkTransitionTypes(idx, currentIdx);
           const display = STATE_DISPLAY[station.state];
           const mascotState =
             station.state === "done"
@@ -191,7 +201,7 @@ export function RitualRibbon({
               {station.isReachable && station.href ? (
                 <Link
                   href={station.href}
-                  transitionTypes={linkTransitionTypes}
+                  transitionTypes={linkTransition}
                   aria-current={station.isCurrent ? "step" : undefined}
                   className="crypt-ribbon__link"
                 >

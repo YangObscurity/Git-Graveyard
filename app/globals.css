@@ -2,6 +2,8 @@
 
 :root {
   color-scheme: dark;
+  /* Allow native <details> block-size to animate between 0 and auto. */
+  interpolate-size: allow-keywords;
 
   /* Core Surfaces — Cool stone for machine output, warm vellum for documents */
   --bg-abyss: #0a0a0c;          /* Page backdrop */
@@ -936,6 +938,11 @@ h1.font-serif-ritual {
     background: rgba(241, 236, 226, 0.05);
   }
 
+  .crypt-ribbon__link:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+
   .crypt-ribbon__name {
     font: 700 var(--text-caption)/1.1 var(--font-body);
     color: var(--fg-parchment);
@@ -1085,21 +1092,26 @@ h1.font-serif-ritual {
     transform: translateY(1px) scale(0.985);
   }
 
-  /* Interactive card lift (transition gated below) */
+  /* Interactive card lift (transition gated below). Only genuinely interactive
+     cards lift on hover — non-interactive plot cards never imply an affordance. */
   .crypt-card-interactive:hover {
     transform: translateY(-1px);
   }
 
-  /* ---------- Smooth grid collapse (auto height via 0fr / 1fr) ---------- */
+  /* ---------- Smooth grid collapse (auto height via 0fr / 1fr) ----------
+     The closed state also sets visibility: hidden so collapsed content leaves the
+     accessibility tree and the tab order once the collapse animation finishes. */
   .crypt-collapse {
     display: grid;
     grid-template-rows: 0fr;
     opacity: 0;
+    visibility: hidden;
   }
 
   .crypt-collapse[data-open="true"] {
     grid-template-rows: 1fr;
     opacity: 1;
+    visibility: visible;
   }
 
   .crypt-collapse__inner {
@@ -1155,11 +1167,31 @@ h1.font-serif-ritual {
 
     html:not([data-ui-reduced-motion="true"]) .crypt-collapse {
       transition: grid-template-rows var(--dur-base) var(--ease-out),
-        opacity var(--dur-quick) var(--ease-standard);
+        opacity var(--dur-quick) var(--ease-standard),
+        visibility 0s linear var(--dur-base);
+    }
+
+    html:not([data-ui-reduced-motion="true"]) .crypt-collapse[data-open="true"] {
+      transition: grid-template-rows var(--dur-base) var(--ease-out),
+        opacity var(--dur-quick) var(--ease-standard),
+        visibility 0s;
     }
 
     html:not([data-ui-reduced-motion="true"]) .crypt-chevron {
       transition: transform var(--dur-quick) var(--ease-out);
+    }
+
+    /* Native <details> (event log, diff viewer) open smoothly instead of
+       snapping. Progressive enhancement: browsers without ::details-content
+       support simply snap, exactly as before. */
+    html:not([data-ui-reduced-motion="true"]) details::details-content {
+      block-size: 0;
+      overflow: hidden;
+      transition: block-size var(--dur-base) var(--ease-out);
+    }
+
+    html:not([data-ui-reduced-motion="true"]) details[open]::details-content {
+      block-size: auto;
     }
   }
 }
