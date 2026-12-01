@@ -1,7 +1,101 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { StatusPill, type StatusPillProps } from "@/components/ui/StatusPill";
+
+/** Selector covering the standard focusable controls inside the output dialog. */
+export const OUTPUT_MODAL_FOCUSABLE_SELECTOR =
+  'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
+
+/** How long the "Copied" confirmation stays before resetting (ms). */
+export const OUTPUT_COPY_RESET_MS = 2000;
+
+/** Duration (ms) of the modal closing animation before unmounting. */
+export const MODAL_CLOSE_ANIMATION_MS = 240;
+
+/**
+ * Returns true when reduced motion is active via OS preference or the app
+ * toggle (`html[data-ui-reduced-motion="true"]`). SSR-safe.
+ */
+export function isReducedMotionActive(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    if (
+      typeof document !== "undefined" &&
+      document.documentElement?.getAttribute("data-ui-reduced-motion") === "true"
+    ) {
+      return true;
+    }
+    if (typeof window.matchMedia === "function") {
+      return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+/**
+ * Returns the focusable elements inside an output dialog container, in DOM
+ * order. Returns an empty list when there is no container (SSR / tests).
+ */
+export function getOutputModalFocusableElements(
+  container: HTMLElement | null
+): HTMLElement[] {
+  if (!container) return [];
+  return Array.from(
+    container.querySelectorAll<HTMLElement>(OUTPUT_MODAL_FOCUSABLE_SELECTOR)
+  ).filter(
+    (el) => !el.hasAttribute("disabled") && el.getAttribute("aria-hidden") !== "true"
+  );
+}
+
+/** True when a backdrop click (target === currentTarget) should close the modal. */
+export function outputModalBackdropCloses(
+  target: EventTarget | null,
+  currentTarget: EventTarget | null
+): boolean {
+  return Boolean(target) && target === currentTarget;
+}
+
+/** True when a keyboard event key should close the output dialog. */
+export function outputModalClosesOnEscape(key: string): boolean {
+  return key === "Escape";
+}
+
+/**
+ * Returns the index of the element that should receive focus next when Tab is
+ * pressed inside the dialog, cycling through `total` focusable controls and
+ * wrapping at both ends. Returns -1 when there is nothing to focus.
+ */
+export function outputModalNextFocusIndex(
+  currentIndex: number,
+  total: number,
+  backward: boolean
+): number {
+  if (total <= 0) return -1;
+  if (currentIndex < 0) return backward ? total - 1 : 0;
+  const delta = backward ? -1 : 1;
+  return (currentIndex + delta + total) % total;
+}
+
+/**
+ * Writes `value` to the clipboard and reports the outcome. Kept as a pure,
+ * exported helper so the copy behaviour can be exercised without a DOM.
+ */
+export async function copyOutputValue(
+  value: string
+): Promise<"copied" | "failed"> {
+  if (typeof navigator === "undefined" || !navigator.clipboard) {
+    return "failed";
+  }
+  try {
+    await navigator.clipboard.writeText(value);
+    return "copied";
+  } catch {
+    return "failed";
+  }
+}
 
 export interface BeforeAfterCellData {
   status: string;
@@ -82,6 +176,150 @@ export function ReliquaryBeforeAfterTable({
     phase: "Before" | "After";
     cell: BeforeAfterCellData;
   } | null>(null);
+  const [closing, setClosing] = useState<boolean>(false);
+  const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle");
+  const [statusMessage, setStatusMessage] = useState<string>("");
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const previousActiveRef = useRef<HTMLElement | null>(null);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const closingRef = useRef<boolean>(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const announceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isMountedRef = useRef<boolean>(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+      const timer = copyTimerRef.current;
+      if (timer) clearTimeout(timer);
+      if (announceTimerRef.current) clearTimeout(announceTimerRef.current);
+    };
+  }, []);
+
+  // Reset copy feedback and timers whenever the inspected cell changes or modal closes.
+  useEffect(() => {
+    if (copyTimerRef.current) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    if (announceTimerRef.current) {
+      clearTimeout(announceTimerRef.current);
+      announceTimerRef.current = null;
+    }
+    setCopyStatus("idle");
+    setStatusMessage("");
+  }, [activeOutput]);
+
+  // Focus management: focus the close button on open and restore the trigger
+  // element on close/unmount.
+  useEffect(() => {
+    if (!activeOutput) return;
+    try {
+      previousActiveRef.current =
+        typeof document !== "undefined"
+          ? (document.activeElement as HTMLElement | null)
+          : null;
+    } catch {
+      previousActiveRef.current = null;
+    }
+    closeButtonRef.current?.focus?.();
+    return () => {
+      try {
+        previousActiveRef.current?.focus?.();
+      } catch {
+        // Ignore focus restore failures in non-DOM environments.
+      }
+    };
+  }, [activeOutput]);
+
+  const openOutputModal = useCallback(
+    (entry: { label: string; phase: "Before" | "After"; cell: BeforeAfterCellData }) => {
+      if (closeTimerRef.current) {
+        clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+      closingRef.current = false;
+      setClosing(false);
+      setActiveOutput(entry);
+    },
+    []
+  );
+
+  const requestClose = useCallback(() => {
+    if (!activeOutput || closingRef.current) return;
+    if (isReducedMotionActive()) {
+      closingRef.current = false;
+      setClosing(false);
+      setActiveOutput(null);
+      return;
+    }
+    closingRef.current = true;
+    setClosing(true);
+    if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+    closeTimerRef.current = setTimeout(() => {
+      closeTimerRef.current = null;
+      if (!isMountedRef.current) return;
+      closingRef.current = false;
+      setClosing(false);
+      setActiveOutput(null);
+    }, MODAL_CLOSE_ANIMATION_MS);
+  }, [activeOutput]);
+
+  const handleDialogKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (outputModalClosesOnEscape(event.key)) {
+        event.stopPropagation();
+        requestClose();
+        return;
+      }
+      if (event.key === "Tab") {
+        const panel = panelRef.current;
+        if (!panel) return;
+        const focusable = getOutputModalFocusableElements(panel);
+        if (focusable.length === 0) {
+          event.preventDefault();
+          return;
+        }
+        const currentIndex = focusable.indexOf(
+          document.activeElement as HTMLElement
+        );
+        const nextIndex = outputModalNextFocusIndex(
+          currentIndex,
+          focusable.length,
+          event.shiftKey
+        );
+        event.preventDefault();
+        focusable[nextIndex]?.focus?.();
+      }
+    },
+    [requestClose]
+  );
+
+  async function handleCopyOutput(label: string, phase: "Before" | "After", text: string) {
+    const result = await copyOutputValue(text);
+    if (!isMountedRef.current) return;
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    if (announceTimerRef.current) clearTimeout(announceTimerRef.current);
+    setCopyStatus(result);
+    const announcement =
+      result === "copied"
+        ? `Copied output for ${label} (${phase}).`
+        : `Could not copy output for ${label} (${phase}) to the clipboard.`;
+    setStatusMessage("");
+    announceTimerRef.current = setTimeout(() => {
+      announceTimerRef.current = null;
+      if (isMountedRef.current) setStatusMessage(announcement);
+    }, 10);
+    copyTimerRef.current = setTimeout(() => {
+      copyTimerRef.current = null;
+      if (!isMountedRef.current) return;
+      setCopyStatus("idle");
+      setStatusMessage("");
+    }, OUTPUT_COPY_RESET_MS);
+  }
 
   const defaultRows: BeforeAfterRowData[] = [
     {
@@ -310,7 +548,7 @@ export function ReliquaryBeforeAfterTable({
           <button
             type="button"
             data-testid={`view-output-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${phase.toLowerCase()}`}
-            onClick={() => setActiveOutput({ label, phase, cell })}
+            onClick={() => openOutputModal({ label, phase, cell })}
             className="text-xs text-[var(--state-risen-fg)] hover:text-bone underline underline-offset-2 cursor-pointer font-mono transition-colors"
           >
             View output
@@ -374,23 +612,59 @@ export function ReliquaryBeforeAfterTable({
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+          aria-labelledby="output-modal-title"
+          tabIndex={-1}
+          onKeyDown={handleDialogKeyDown}
+          className={`crypt-modal-scrim${closing ? " is-closing" : ""} fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4`}
           data-testid="output-modal"
+          onMouseDown={(event) => {
+            if (outputModalBackdropCloses(event.target, event.currentTarget)) {
+              requestClose();
+            }
+          }}
         >
-          <div className="w-full max-w-2xl crypt-panel-engraved rounded-2xl p-6 space-y-4 font-mono">
-            <div className="flex justify-between items-center border-b border-[var(--border-hairline)] pb-3">
-              <h3 className="text-sm font-semibold text-bone">
+          <div
+            ref={panelRef}
+            className={`crypt-modal-panel${closing ? " is-closing" : ""} w-full max-w-2xl crypt-panel-engraved rounded-2xl p-6 space-y-4 font-mono`}
+          >
+            <div className="flex justify-between items-center gap-3 border-b border-[var(--border-hairline)] pb-3">
+              <h3 id="output-modal-title" className="text-sm font-semibold text-bone">
                 Output: {activeOutput.label} ({activeOutput.phase})
               </h3>
-              <button
-                type="button"
-                onClick={() => setActiveOutput(null)}
-                className="crypt-btn-ghost crypt-btn-sm rounded-xl"
-                data-testid="close-output-modal"
-              >
-                Close
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const text = activeOutput.cell.output || "No output recorded.";
+                    void handleCopyOutput(activeOutput.label, activeOutput.phase, text);
+                  }}
+                  data-testid="copy-output-button"
+                  data-copy-status={copyStatus}
+                  aria-label={`Copy output for ${activeOutput.label} (${activeOutput.phase})`}
+                  className={`crypt-btn-ghost crypt-btn-sm rounded-xl ${
+                    copyStatus === "copied" ? "crypt-stamp is-pressing" : ""
+                  }`}
+                >
+                  {copyStatus === "copied"
+                    ? "Copied"
+                    : copyStatus === "failed"
+                    ? "Copy failed"
+                    : "Copy output"}
+                </button>
+                <button
+                  ref={closeButtonRef}
+                  type="button"
+                  onClick={requestClose}
+                  className="crypt-btn-ghost crypt-btn-sm rounded-xl"
+                  data-testid="close-output-modal"
+                >
+                  Close
+                </button>
+              </div>
             </div>
+            <span role="status" aria-live="polite" className="sr-only">
+              {statusMessage}
+            </span>
 
             <div className="text-xs space-y-1.5 text-ash">
               {activeOutput.cell.command && (

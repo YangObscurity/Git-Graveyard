@@ -60,6 +60,7 @@ export function BuiltWithKiroView({ bundle }: BuiltWithKiroViewProps) {
           <nav className="flex flex-wrap items-center gap-2 text-xs">
             <Link
               href={routes.history()}
+              transitionTypes={["ritual-back"]}
               data-testid="built-with-kiro-history-link"
               className="crypt-btn-ghost px-3.5 py-2 rounded-xl"
             >
@@ -67,6 +68,7 @@ export function BuiltWithKiroView({ bundle }: BuiltWithKiroViewProps) {
             </Link>
             <Link
               href={routes.admin()}
+              transitionTypes={["ritual-forward"]}
               data-testid="built-with-kiro-admin-link"
               className="crypt-btn-ghost px-3.5 py-2 rounded-xl"
             >
@@ -77,7 +79,7 @@ export function BuiltWithKiroView({ bundle }: BuiltWithKiroViewProps) {
       </header>
 
       <section
-        className="kiro-panel rounded-2xl p-6 space-y-4"
+        className="kiro-panel crypt-reveal rounded-2xl p-6 space-y-4"
         data-testid="built-with-kiro-summary"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">

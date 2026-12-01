@@ -1,7 +1,21 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import { StatusPill } from "@/components/ui/StatusPill";
+
+const DIFF_COPY_RESET_MS = 2000;
+
+async function copyDiffText(value: string): Promise<"copied" | "failed"> {
+  if (typeof navigator === "undefined" || !navigator.clipboard) {
+    return "failed";
+  }
+  try {
+    await navigator.clipboard.writeText(value);
+    return "copied";
+  } catch {
+    return "failed";
+  }
+}
 
 export interface DiffHunk {
   id?: string;
@@ -102,6 +116,73 @@ export function parseDiffIntoHunks(rawDiff: string): DiffHunk[] {
 
 const LOCKFILE_RE = /(?:^|\/)(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml|Cargo\.lock|poetry\.lock|Gemfile\.lock)$/;
 
+interface LockfileDiffHunkProps {
+  idx: number;
+  fileName: string;
+  lineCount: number;
+  tagLabel: string;
+  children: React.ReactNode;
+}
+
+function LockfileDiffHunk({
+  idx,
+  fileName,
+  lineCount,
+  tagLabel,
+  children,
+}: LockfileDiffHunkProps) {
+  const [expanded, setExpanded] = useState(false);
+  const bodyId = useId();
+
+  return (
+    <div
+      className="border border-[var(--border-hairline)] rounded-xl bg-[var(--bg-crypt)] p-3.5"
+      data-testid={`diff-hunk-${idx}`}
+    >
+      <button
+        type="button"
+        data-testid={`diff-lockfile-toggle-${idx}`}
+        aria-expanded={expanded}
+        aria-controls={bodyId}
+        onClick={() => setExpanded((prev) => !prev)}
+        className="w-full cursor-pointer flex flex-wrap items-center justify-between text-xs text-ash gap-2 text-left rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+      >
+        <span className="inline-flex items-center gap-2 font-semibold text-parchment">
+          <span aria-hidden="true" className="crypt-chevron inline-block">
+            ▸
+          </span>
+          <span>
+            Generated lockfile: <span className="text-bone">{fileName}</span>{" "}
+            <span className="text-dust font-normal">
+              ({lineCount} lines, {expanded ? "click to collapse" : "click to expand"})
+            </span>
+          </span>
+        </span>
+        <span
+          className="px-2.5 py-0.5 rounded-md bg-amber-950/45 border border-[var(--arcane-amber-border)] text-[var(--state-wait-fg)] font-semibold text-xs"
+          data-testid={`hunk-tag-${idx}`}
+        >
+          <span aria-hidden="true">[#] </span>
+          {tagLabel}
+        </span>
+      </button>
+      <div
+        id={bodyId}
+        data-open={expanded ? "true" : "false"}
+        aria-hidden={!expanded}
+        inert={!expanded}
+        className="crypt-collapse"
+      >
+        <div className="crypt-collapse__inner">
+          <div className="mt-3 pt-2 border-t border-[var(--border-hairline)] space-y-2">
+            {children}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function ReliquaryDiffViewer({
   diff,
   hunks: initialHunks,
@@ -112,7 +193,45 @@ export function ReliquaryDiffViewer({
   const [monacoError, setMonacoError] = useState<boolean>(false);
   const [usePlainPre, setUsePlainPre] = useState<boolean>(false);
   const [selectedFile, setSelectedFile] = useState<string>("all");
+  const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle");
+  const [statusMessage, setStatusMessage] = useState<string>("");
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const announceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isMountedRef = useRef<boolean>(true);
   const [MonacoEditorComponent, setMonacoEditorComponent] = useState<React.ComponentType<Record<string, unknown>> | null>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      const timer = copyTimerRef.current;
+      if (timer) clearTimeout(timer);
+      if (announceTimerRef.current) clearTimeout(announceTimerRef.current);
+    };
+  }, []);
+
+  async function handleCopyDiff(text: string) {
+    const result = await copyDiffText(text);
+    if (!isMountedRef.current) return;
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    if (announceTimerRef.current) clearTimeout(announceTimerRef.current);
+    setCopyStatus(result);
+    const announcement =
+      result === "copied"
+        ? "Copied diff to clipboard."
+        : "Could not copy diff to the clipboard. The browser did not allow clipboard access.";
+    setStatusMessage("");
+    announceTimerRef.current = setTimeout(() => {
+      announceTimerRef.current = null;
+      if (isMountedRef.current) setStatusMessage(announcement);
+    }, 10);
+    copyTimerRef.current = setTimeout(() => {
+      copyTimerRef.current = null;
+      if (!isMountedRef.current) return;
+      setCopyStatus("idle");
+      setStatusMessage("");
+    }, DIFF_COPY_RESET_MS);
+  }
 
   // Requirement 38.6: Using Monaco when Monaco loads and a plain <pre> view otherwise
   useEffect(() => {
@@ -202,20 +321,43 @@ export function ReliquaryDiffViewer({
             className="text-xs px-2.5 py-0.5 normal-case tracking-normal"
           />
         </div>
-        <div className="flex items-center space-x-2.5 text-xs">
+        <div className="flex flex-wrap items-center gap-2.5 text-xs">
           <span className="text-dust">
             View: {monacoLoaded && !monacoError && !usePlainPre ? "Monaco Editor" : "Plain View (<pre>)"}
           </span>
           {monacoLoaded && !monacoError && (
             <button
               type="button"
-              onClick={() => setUsePlainPre(!usePlainPre)}
+              onClick={() => {
+                React.startTransition(() => {
+                  setUsePlainPre((prev) => !prev);
+                });
+              }}
               className="crypt-btn-ghost crypt-btn-sm rounded-xl"
               data-testid="toggle-diff-view"
             >
               Switch to {usePlainPre ? "Monaco" : "Plain pre"}
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => void handleCopyDiff(fullRawText)}
+            className={`crypt-btn-ghost crypt-btn-sm rounded-xl ${
+              copyStatus === "copied" ? "crypt-stamp is-pressing" : ""
+            }`}
+            data-testid="copy-diff-button"
+            data-copy-status={copyStatus}
+            aria-label="Copy unified diff to clipboard"
+          >
+            {copyStatus === "copied"
+              ? "Copied"
+              : copyStatus === "failed"
+              ? "Copy failed"
+              : "Copy diff"}
+          </button>
+          <span role="status" aria-live="polite" className="sr-only">
+            {statusMessage}
+          </span>
         </div>
       </div>
 
@@ -224,7 +366,12 @@ export function ReliquaryDiffViewer({
           <span className="text-dust uppercase tracking-wider mr-1">Files:</span>
           <button
             type="button"
-            onClick={() => setSelectedFile("all")}
+            aria-pressed={selectedFile === "all"}
+            onClick={() => {
+              React.startTransition(() => {
+                setSelectedFile("all");
+              });
+            }}
             className={`px-2.5 py-1 rounded-lg border transition-colors cursor-pointer ${
               selectedFile === "all"
                 ? "bg-[var(--kiro-purple-soft)] border-[var(--kiro-purple)] text-[var(--fg-bone)] font-semibold"
@@ -240,7 +387,12 @@ export function ReliquaryDiffViewer({
               <button
                 key={file}
                 type="button"
-                onClick={() => setSelectedFile(file)}
+                aria-pressed={active}
+                onClick={() => {
+                  React.startTransition(() => {
+                    setSelectedFile(file);
+                  });
+                }}
                 className={`px-2.5 py-1 rounded-lg border transition-colors cursor-pointer ${
                   active
                     ? "bg-[var(--kiro-purple-soft)] border-[var(--kiro-purple)] text-[var(--fg-bone)] font-semibold"
@@ -255,7 +407,7 @@ export function ReliquaryDiffViewer({
       )}
 
       {monacoLoaded && !monacoError && !usePlainPre && MonacoEditorComponent ? (
-        <div className="overflow-hidden" data-testid="monaco-diff-container">
+        <div className="crypt-tab-panel overflow-hidden" data-testid="monaco-diff-container">
           <MonacoEditorComponent
             height="500px"
             defaultLanguage="diff"
@@ -283,7 +435,8 @@ export function ReliquaryDiffViewer({
         </div>
       ) : (
         <div
-          className="crypt-well rounded-xl m-4 p-4 max-h-[600px] overflow-auto space-y-4"
+          key={selectedFile}
+          className="crypt-tab-panel crypt-well rounded-xl m-4 p-4 max-h-[600px] overflow-auto space-y-4"
           data-testid="pre-diff-container"
         >
           {visibleHunks.map((hunk, idx) => {
@@ -330,30 +483,15 @@ export function ReliquaryDiffViewer({
 
             if (collapseLockfile) {
               return (
-                <details
+                <LockfileDiffHunk
                   key={hunk.id ?? idx}
-                  className="border border-[var(--border-hairline)] rounded-xl bg-[var(--bg-crypt)] p-3.5"
-                  data-testid={`diff-hunk-${idx}`}
+                  idx={idx}
+                  fileName={fileName}
+                  lineCount={(hunk.lines ?? []).length}
+                  tagLabel={tagLabel}
                 >
-                  <summary className="cursor-pointer flex flex-wrap items-center justify-between text-xs text-ash gap-2">
-                    <span className="font-semibold text-parchment">
-                      Generated lockfile: <span className="text-bone">{fileName}</span>{" "}
-                      <span className="text-dust font-normal">
-                        ({(hunk.lines ?? []).length} lines, click to expand)
-                      </span>
-                    </span>
-                    <span
-                      className="px-2.5 py-0.5 rounded-md bg-amber-950/45 border border-[var(--arcane-amber-border)] text-[var(--state-wait-fg)] font-semibold text-xs"
-                      data-testid={`hunk-tag-${idx}`}
-                    >
-                      <span aria-hidden="true">[#] </span>
-                      {tagLabel}
-                    </span>
-                  </summary>
-                  <div className="mt-3 pt-2 border-t border-[var(--border-hairline)] space-y-2">
-                    {hunkBody}
-                  </div>
-                </details>
+                  {hunkBody}
+                </LockfileDiffHunk>
               );
             }
 

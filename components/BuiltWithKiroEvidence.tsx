@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import { StateGlyph } from "@/components/ui/StateGlyph";
 import { StatusPill } from "@/components/ui/StatusPill";
 import { describeOutcome } from "@/lib/ui/run-routes";
@@ -13,6 +13,20 @@ import type {
   KiroEvidenceDoc,
   PublishedRunEvidence,
 } from "@/lib/evidence/evidence-service";
+
+const COMMIT_COPY_RESET_MS = 2000;
+
+async function copyCommitShaValue(value: string): Promise<"copied" | "failed"> {
+  if (typeof navigator === "undefined" || !navigator.clipboard) {
+    return "failed";
+  }
+  try {
+    await navigator.clipboard.writeText(value);
+    return "copied";
+  } catch {
+    return "failed";
+  }
+}
 
 export interface BuiltWithKiroEvidenceProps {
   bundle?: EvidenceBundle;
@@ -46,7 +60,7 @@ function SpecsSection({ build }: { build: KiroEvidenceDoc }): React.ReactElement
     return true;
   });
   return (
-    <section className="crypt-panel crypt-kiro-rim rounded-2xl p-6 space-y-3" data-testid="evidence-specs">
+    <section className="crypt-panel crypt-kiro-rim crypt-reveal rounded-2xl p-6 space-y-3" data-testid="evidence-specs">
       <SectionHeading index="01" title="Specs (.kiro/specs)" />
       {specs.length === 0 ? (
         <EmptyLine label="specs" />
@@ -66,7 +80,7 @@ function SpecsSection({ build }: { build: KiroEvidenceDoc }): React.ReactElement
 
 function SteeringSection({ build }: { build: KiroEvidenceDoc }): React.ReactElement {
   return (
-    <section className="crypt-panel crypt-kiro-rim rounded-2xl p-6 space-y-3" data-testid="evidence-steering">
+    <section className="crypt-panel crypt-kiro-rim crypt-reveal rounded-2xl p-6 space-y-3" data-testid="evidence-steering">
       <SectionHeading index="02" title="Steering files (.kiro/steering)" />
       {build.steering.length === 0 ? (
         <EmptyLine label="steering" />
@@ -93,7 +107,7 @@ function SteeringSection({ build }: { build: KiroEvidenceDoc }): React.ReactElem
 
 function HooksSection({ build }: { build: KiroEvidenceDoc }): React.ReactElement {
   return (
-    <section className="crypt-panel crypt-kiro-rim rounded-2xl p-6 space-y-3" data-testid="evidence-hooks">
+    <section className="crypt-panel crypt-kiro-rim crypt-reveal rounded-2xl p-6 space-y-3" data-testid="evidence-hooks">
       <SectionHeading index="03" title="Build hooks (.kiro/hooks)" />
       {build.hooks.length === 0 ? (
         <EmptyLine label="hooks" />
@@ -120,7 +134,7 @@ function HooksSection({ build }: { build: KiroEvidenceDoc }): React.ReactElement
 
 function AgentsSection({ build }: { build: KiroEvidenceDoc }): React.ReactElement {
   return (
-    <section className="crypt-panel crypt-kiro-rim rounded-2xl p-6 space-y-4" data-testid="evidence-agents">
+    <section className="crypt-panel crypt-kiro-rim crypt-reveal rounded-2xl p-6 space-y-4" data-testid="evidence-agents">
       <SectionHeading index="04" title="Role agent templates (lib/agents/templates)" />
       {build.agents.length === 0 ? (
         <EmptyLine label="agents" />
@@ -189,7 +203,7 @@ function AgentsSection({ build }: { build: KiroEvidenceDoc }): React.ReactElemen
 
 function RuntimeRunsSection({ runs }: { runs: PublishedRunEvidence[] }): React.ReactElement {
   return (
-    <section className="crypt-panel crypt-kiro-rim rounded-2xl p-6 space-y-4" data-testid="evidence-runtime-runs">
+    <section className="crypt-panel crypt-kiro-rim crypt-reveal rounded-2xl p-6 space-y-4" data-testid="evidence-runtime-runs">
       <SectionHeading index="05" title="Recent published runs (runtime Skeleton records)" />
       {runs.length === 0 ? (
         <EmptyLine label="runtime-runs" />
@@ -258,15 +272,67 @@ function RuntimeRunsSection({ runs }: { runs: PublishedRunEvidence[] }): React.R
 
 function CommitLinksSection({ commits }: { commits: EvidenceCommitLink[] }): React.ReactElement {
   const [showAll, setShowAll] = useState(false);
+  const [copyStatusBySha, setCopyStatusBySha] = useState<Record<string, "copied" | "failed">>({});
+  const [statusMessage, setStatusMessage] = useState<string>("");
+  const timersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const announceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isMountedRef = useRef<boolean>(true);
+  const listId = useId();
   const visible = showAll ? commits : commits.slice(0, 8);
 
+  useEffect(() => {
+    isMountedRef.current = true;
+    const timers = timersRef.current;
+    return () => {
+      isMountedRef.current = false;
+      if (announceTimerRef.current) clearTimeout(announceTimerRef.current);
+      for (const timer of Object.values(timers)) {
+        clearTimeout(timer);
+      }
+    };
+  }, []);
+
+  async function handleCopyCommitSha(shaKey: string, fullSha: string) {
+    const result = await copyCommitShaValue(fullSha);
+    if (!isMountedRef.current) return;
+    if (timersRef.current[shaKey]) {
+      clearTimeout(timersRef.current[shaKey]);
+    }
+    if (announceTimerRef.current) {
+      clearTimeout(announceTimerRef.current);
+    }
+    setCopyStatusBySha((prev) => ({ ...prev, [shaKey]: result }));
+    const announcement =
+      result === "copied"
+        ? `Copied commit SHA ${fullSha}.`
+        : `Could not copy commit SHA ${fullSha} to the clipboard.`;
+    setStatusMessage("");
+    announceTimerRef.current = setTimeout(() => {
+      announceTimerRef.current = null;
+      if (isMountedRef.current) setStatusMessage(announcement);
+    }, 10);
+    timersRef.current[shaKey] = setTimeout(() => {
+      delete timersRef.current[shaKey];
+      if (!isMountedRef.current) return;
+      setCopyStatusBySha((prev) => {
+        const next = { ...prev };
+        delete next[shaKey];
+        return next;
+      });
+      setStatusMessage("");
+    }, COMMIT_COPY_RESET_MS);
+  }
+
   return (
-    <section className="crypt-panel crypt-kiro-rim rounded-2xl p-6 space-y-3" data-testid="evidence-commit-links">
+    <section className="crypt-panel crypt-kiro-rim crypt-reveal rounded-2xl p-6 space-y-3" data-testid="evidence-commit-links">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <SectionHeading index="06" title="Spec and task commit links" />
         {commits.length > 8 && (
           <button
             type="button"
+            data-testid="evidence-commits-toggle"
+            aria-expanded={showAll}
+            aria-controls={listId}
             onClick={() => setShowAll((prev) => !prev)}
             className="crypt-btn-ghost crypt-btn-sm rounded-xl"
           >
@@ -274,19 +340,48 @@ function CommitLinksSection({ commits }: { commits: EvidenceCommitLink[] }): Rea
           </button>
         )}
       </div>
+      <span role="status" aria-live="polite" className="sr-only">
+        {statusMessage}
+      </span>
       {commits.length === 0 ? (
         <EmptyLine label="commit-links" />
       ) : (
-        <ul className="commit-list text-xs font-mono text-parchment">
-          {visible.map((c) => (
-            <li key={c.sha} className="flex flex-wrap items-baseline gap-2.5">
-              <span className="crypt-well rounded px-2 py-0.5 text-[var(--state-risen-fg)]">
-                {c.shortSha}
-              </span>
-              <span className="text-bone">{c.subject}</span>
-              {c.refs && <span className="text-dust">({c.refs})</span>}
-            </li>
-          ))}
+        <ul id={listId} className="commit-list text-xs font-mono text-parchment space-y-1.5">
+          {visible.map((c, idx) => {
+            const shaToCopy = c.sha || c.shortSha;
+            const shaKey = c.sha || c.shortSha;
+            const status = copyStatusBySha[shaKey];
+            return (
+              <li
+                key={c.sha}
+                className={`flex flex-wrap items-center gap-2.5 rounded-lg px-2 py-1 -mx-2 hover:bg-[var(--bg-slab-hover)] transition-colors motion-reduce:transition-none ${
+                  showAll && idx >= 8 ? "crypt-enter" : ""
+                }`}
+              >
+                <span className="crypt-well rounded px-2 py-0.5 text-[var(--state-risen-fg)]">
+                  {c.shortSha}
+                </span>
+                <span className="text-bone flex-1 min-w-0">{c.subject}</span>
+                {c.refs && <span className="text-dust">({c.refs})</span>}
+                <button
+                  type="button"
+                  data-testid={`copy-commit-sha-${c.shortSha}`}
+                  data-copy-status={status ?? "idle"}
+                  onClick={() => void handleCopyCommitSha(shaKey, shaToCopy)}
+                  aria-label={`Copy commit SHA ${shaToCopy}`}
+                  className={`crypt-btn-ghost crypt-btn-sm rounded-lg shrink-0 ${
+                    status === "copied" ? "crypt-stamp is-pressing" : ""
+                  }`}
+                >
+                  {status === "copied"
+                    ? "Copied"
+                    : status === "failed"
+                    ? "Copy failed"
+                    : "Copy SHA"}
+                </button>
+              </li>
+            );
+          })}
         </ul>
       )}
     </section>
@@ -296,7 +391,7 @@ function CommitLinksSection({ commits }: { commits: EvidenceCommitLink[] }): Rea
 function NotKiroSection(): React.ReactElement {
   return (
     <section
-      className="crypt-panel rounded-2xl p-6 space-y-3 border-l-2 border-l-[var(--arcane-amber)]"
+      className="crypt-panel crypt-reveal rounded-2xl p-6 space-y-3 border-l-2 border-l-[var(--arcane-amber)]"
       data-testid="evidence-not-kiro"
     >
       <SectionHeading index="07" title="What does not use Kiro" />
