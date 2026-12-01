@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { announcePolite, formatExpiryAdvanceWarning } from "./a11y/AriaAnnouncer";
+import { formatExpiryAdvanceWarning } from "./a11y/AriaAnnouncer";
 import { SealBadge } from "./ui/SealBadge";
 import { StateGlyph } from "./ui/StateGlyph";
 import { StatusPill } from "./ui/StatusPill";
@@ -32,6 +32,17 @@ export interface LegionApprovalCardProps {
   referenceTimeMs?: number | null;
 }
 
+/** Computes a clamped 0..1 remaining-time scaleX ratio for GPU meters. */
+export function computeRemainingRatio(
+  diffMs: number | null,
+  windowMs: number = 60_000
+): number | null {
+  if (diffMs === null || !Number.isFinite(diffMs)) return null;
+  if (diffMs <= 0) return 0;
+  const safeWindow = windowMs > 0 ? windowMs : 60_000;
+  return Math.max(0, Math.min(1, diffMs / safeWindow));
+}
+
 export function LegionApprovalCard({
   approval,
   onDecision,
@@ -42,6 +53,7 @@ export function LegionApprovalCard({
   const [liveNowMs, setLiveNowMs] = useState<number>(() =>
     typeof referenceTimeMs === "number" ? referenceTimeMs : Date.now()
   );
+  const windowMsRef = useRef<number>(60_000);
 
   useEffect(() => {
     if (typeof referenceTimeMs === "number") {
@@ -61,6 +73,10 @@ export function LegionApprovalCard({
     typeof approval.expiresAt === "number"
       ? approval.expiresAt - effectiveNow
       : null;
+  if (diffMs !== null && diffMs > windowMsRef.current) {
+    windowMsRef.current = diffMs;
+  }
+  const remainingRatio = computeRemainingRatio(diffMs, windowMsRef.current);
   const isExpiredByTime = diffMs !== null && diffMs <= 0;
 
   let remainingText = "Not reported";
@@ -74,15 +90,6 @@ export function LegionApprovalCard({
       remainingText = `Expires in ${mins}m ${secs.toString().padStart(2, "0")}s`;
     }
   }
-
-  const announcedExpiredRef = useRef(false);
-  useEffect(() => {
-    if (typeof referenceTimeMs === "number") return;
-    if (isExpiredByTime && approval.status !== "resolved" && !announcedExpiredRef.current) {
-      announcedExpiredRef.current = true;
-      announcePolite("Approval expired; automatically denied.");
-    }
-  }, [approval.status, isExpiredByTime, referenceTimeMs]);
 
   const exactCommand = approval.command || "Not reported";
   const workingDir = approval.cwd || "Not reported";
@@ -102,6 +109,14 @@ export function LegionApprovalCard({
     !isResolved && diffMs !== null && diffMs > 0
       ? formatExpiryAdvanceWarning(diffMs / 1000, 15, "Approval")
       : null;
+
+  const discreteExpiryLiveMessage = isResolved
+    ? ""
+    : isExpiredByTime
+    ? "Approval expired; automatically denied."
+    : expiryWarning
+    ? "Approval expires in under 15 seconds. Answer before the deadline."
+    : "";
 
   const uiState: "pending" | "submitting" | "approved" | "rejected" = submitting
     ? "submitting"
@@ -137,16 +152,21 @@ export function LegionApprovalCard({
       data-ui-element="legion-approval-card"
       data-ui-state={uiState}
       data-approval-id={approval.approvalId}
-      className={`crypt-panel-engraved rounded-2xl p-4 sm:p-5 space-y-4 text-[var(--fg-bone)] ${cardToneClass}`}
+      aria-busy={submitting || undefined}
+      className={`crypt-panel-engraved rounded-2xl p-4 sm:p-5 space-y-4 text-[var(--fg-bone)] transition-[border-color,box-shadow,opacity] duration-200 ${cardToneClass} ${
+        submitting ? "opacity-85" : ""
+      }`.trim()}
     >
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between border-b border-[var(--border-hairline)] pb-3 gap-2">
         <div className="flex items-center gap-2.5 flex-wrap">
           <SealBadge variant={isApproved ? "check" : "shield"} size={28} />
           <StatusPill
             tone={isApproved ? "emerald" : isRejected ? "crimson" : "amber"}
-            pulse={!isResolved && !isExpiredByTime}
+            pulse={submitting || (!isResolved && !isExpiredByTime)}
             label={
-              isResolved
+              submitting
+                ? "Sending decision..."
+                : isResolved
                 ? isApproved
                   ? "Seal Approved"
                   : "Seal Denied"
@@ -183,11 +203,30 @@ export function LegionApprovalCard({
         </div>
       </div>
 
+      {/* Smooth GPU scaleX remaining-time bar kept outside aria-live (Req 46.8) */}
+      {!isResolved && remainingRatio !== null && (
+        <div
+          data-testid="approval-remaining-bar"
+          aria-hidden="true"
+          className="crypt-meter__bar w-full"
+        >
+          <div
+            className={`crypt-meter__fill ${
+              isExpiredByTime
+                ? "crypt-meter__fill--fail"
+                : expiryWarning
+                ? "crypt-meter__fill--wait"
+                : ""
+            }`.trim()}
+            style={{ transform: `scaleX(${remainingRatio})` }}
+          />
+        </div>
+      )}
+
       {expiryWarning && (
         <div
           data-testid="approval-expiry-warning"
-          role="alert"
-          className="crypt-notice crypt-notice--wait rounded-xl text-xs text-[var(--state-wait-fg)]"
+          className="crypt-enter crypt-notice crypt-notice--wait rounded-xl text-xs text-[var(--state-wait-fg)]"
         >
           <StateGlyph family="wait" variant="flame" />
           <span>
@@ -200,12 +239,22 @@ export function LegionApprovalCard({
       {isExpiredByTime && !isResolved && (
         <div
           data-testid="approval-expired-notice"
-          className="crypt-notice crypt-notice--fail rounded-xl text-xs text-[var(--state-fail-fg)]"
+          className="crypt-enter crypt-notice crypt-notice--fail rounded-xl text-xs text-[var(--state-fail-fg)]"
         >
           <StateGlyph family="fail" variant="clock" />
           <span>Approval expired; automatically denied.</span>
         </div>
       )}
+
+      {/* Discrete non-ticking threshold announcement (Req 46.8) */}
+      <div
+        data-testid="approval-expiry-live"
+        role="status"
+        aria-live="polite"
+        className="sr-only"
+      >
+        {discreteExpiryLiveMessage}
+      </div>
 
       <div className="space-y-3 text-sm">
         <div>

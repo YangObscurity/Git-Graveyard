@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { formatExpiryAdvanceWarning } from "./a11y/AriaAnnouncer";
 import { StateGlyph } from "./ui/StateGlyph";
 import { StatusPill } from "./ui/StatusPill";
 
@@ -12,6 +13,8 @@ export interface AskData {
   taskId?: string;
   status?: "open" | "answered";
   answer?: string;
+  /** Optional deadline timestamp in ms when recorded by the run. */
+  expiresAt?: number;
 }
 
 export interface LegionAskCardProps {
@@ -19,22 +22,76 @@ export interface LegionAskCardProps {
   /** Resolves true when the answer was accepted. */
   onAnswer?: (askId: string, answer: string) => Promise<boolean> | boolean | void;
   disabled?: boolean;
+  /** Event/replay clock timestamp in ms; when provided, expiry is judged against it. */
+  referenceTimeMs?: number | null;
+}
+
+/** Computes a clamped 0..1 remaining-time scaleX ratio for GPU meters. */
+export function computeAskRemainingRatio(
+  diffMs: number | null,
+  windowMs: number = 60_000
+): number | null {
+  if (diffMs === null || !Number.isFinite(diffMs)) return null;
+  if (diffMs <= 0) return 0;
+  const safeWindow = windowMs > 0 ? windowMs : 60_000;
+  return Math.max(0, Math.min(1, diffMs / safeWindow));
 }
 
 /**
  * A question raised by the Necromancer or a Skeleton that waits for the user
  * (Requirement 28). The answer is sent to POST /api/runs/[runId]/asks.
  */
-export function LegionAskCard({ ask, onAnswer, disabled = false }: LegionAskCardProps) {
+export function LegionAskCard({
+  ask,
+  onAnswer,
+  disabled = false,
+  referenceTimeMs,
+}: LegionAskCardProps) {
   const [draft, setDraft] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [liveNowMs, setLiveNowMs] = useState<number>(() =>
+    typeof referenceTimeMs === "number" ? referenceTimeMs : Date.now()
+  );
+  const windowMsRef = useRef<number>(60_000);
+
+  useEffect(() => {
+    if (typeof referenceTimeMs === "number" || !ask.expiresAt) {
+      return;
+    }
+    setLiveNowMs(Date.now());
+    const interval = setInterval(() => setLiveNowMs(Date.now()), 1000);
+    return () => clearInterval(interval);
+  }, [ask.expiresAt, referenceTimeMs]);
 
   const isAnswered = ask.status === "answered";
+  const effectiveNow =
+    typeof referenceTimeMs === "number" ? referenceTimeMs : liveNowMs;
+  const diffMs =
+    typeof ask.expiresAt === "number" ? ask.expiresAt - effectiveNow : null;
+  if (diffMs !== null && diffMs > windowMsRef.current) {
+    windowMsRef.current = diffMs;
+  }
+  const remainingRatio = computeAskRemainingRatio(diffMs, windowMsRef.current);
+  const isExpiredByTime = !isAnswered && diffMs !== null && diffMs <= 0;
+  const expiryWarning =
+    !isAnswered && diffMs !== null && diffMs > 0
+      ? formatExpiryAdvanceWarning(diffMs / 1000, 15, "Question")
+      : null;
+
+  const discreteExpiryLiveMessage = isAnswered
+    ? ""
+    : isExpiredByTime
+    ? "Question expired before an answer was recorded."
+    : expiryWarning
+    ? "Question expires in under 15 seconds. Answer before the deadline."
+    : "";
+
   const uiState = isAnswered ? "answered" : submitting ? "submitting" : "open";
+  const controlsDisabled = disabled || submitting || isExpiredByTime;
 
   async function send(answer: string) {
     const clean = answer.trim();
-    if (!clean || !onAnswer || submitting) return;
+    if (!clean || !onAnswer || submitting || isExpiredByTime) return;
     setSubmitting(true);
     try {
       const accepted = await onAnswer(ask.askId, clean);
@@ -49,22 +106,33 @@ export function LegionAskCard({ ask, onAnswer, disabled = false }: LegionAskCard
       data-testid={`legion-ask-${ask.askId}`}
       data-ui-element="legion-ask-card"
       data-ui-state={uiState}
-      className={`crypt-panel rounded-2xl p-4 sm:p-5 space-y-3.5 text-sm ${
+      aria-busy={submitting || undefined}
+      className={`crypt-panel rounded-2xl p-4 sm:p-5 space-y-3.5 text-sm transition-[border-color,box-shadow,opacity] duration-200 ${
         isAnswered
           ? "border-[var(--border-hairline)]"
+          : isExpiredByTime
+          ? "border-[var(--crimson-seal-border)]"
           : "border-l-4 border-l-[var(--arcane-amber)] border-[var(--arcane-amber-border)] bg-[var(--arcane-amber-dim)]/25"
-      }`}
+      } ${submitting ? "opacity-85" : ""}`.trim()}
     >
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-2 flex-wrap">
           <StatusPill
-            tone={isAnswered ? "neutral" : "amber"}
-            pulse={!isAnswered}
-            label={isAnswered ? "Answered" : "Needs your answer"}
+            tone={isAnswered ? "neutral" : isExpiredByTime ? "crimson" : "amber"}
+            pulse={submitting || (!isAnswered && !isExpiredByTime)}
+            label={
+              isAnswered
+                ? "Answered"
+                : submitting
+                ? "Sending..."
+                : isExpiredByTime
+                ? "Expired"
+                : "Needs your answer"
+            }
             icon={
               <StateGlyph
-                family={isAnswered ? "idle" : "wait"}
-                variant={isAnswered ? "check" : "flame"}
+                family={isAnswered ? "idle" : isExpiredByTime ? "fail" : "wait"}
+                variant={isAnswered ? "check" : isExpiredByTime ? "clock" : "flame"}
               />
             }
             uiState={uiState}
@@ -82,12 +150,62 @@ export function LegionAskCard({ ask, onAnswer, disabled = false }: LegionAskCard
         </div>
       </div>
 
+      {/* Smooth GPU scaleX remaining-time bar kept outside aria-live (Req 46.8) */}
+      {!isAnswered && remainingRatio !== null && (
+        <div
+          data-testid="ask-remaining-bar"
+          aria-hidden="true"
+          className="crypt-meter__bar w-full"
+        >
+          <div
+            className={`crypt-meter__fill ${
+              isExpiredByTime
+                ? "crypt-meter__fill--fail"
+                : expiryWarning
+                ? "crypt-meter__fill--wait"
+                : ""
+            }`.trim()}
+            style={{ transform: `scaleX(${remainingRatio})` }}
+          />
+        </div>
+      )}
+
+      {expiryWarning && (
+        <div
+          data-testid="ask-expiry-warning"
+          className="crypt-enter crypt-notice crypt-notice--wait rounded-xl text-xs text-[var(--state-wait-fg)]"
+        >
+          <StateGlyph family="wait" variant="flame" />
+          <span>{expiryWarning}</span>
+        </div>
+      )}
+
+      {isExpiredByTime && (
+        <div
+          data-testid="ask-expired-notice"
+          className="crypt-enter crypt-notice crypt-notice--fail rounded-xl text-xs text-[var(--state-fail-fg)]"
+        >
+          <StateGlyph family="fail" variant="clock" />
+          <span>Question expired before an answer was recorded.</span>
+        </div>
+      )}
+
+      {/* Discrete non-ticking threshold announcement (Req 46.8) */}
+      <div
+        data-testid="ask-expiry-live"
+        role="status"
+        aria-live="polite"
+        className="sr-only"
+      >
+        {discreteExpiryLiveMessage}
+      </div>
+
       <p className="text-[var(--fg-bone)] whitespace-pre-wrap leading-relaxed text-sm">
         {ask.question}
       </p>
 
       {isAnswered ? (
-        <p className="text-xs text-[var(--fg-parchment)] crypt-well rounded-xl p-3">
+        <p className="crypt-enter text-xs text-[var(--fg-parchment)] crypt-well rounded-xl p-3">
           <span className="text-[var(--fg-ash)] uppercase text-xs font-bold tracking-wider mr-2">
             Answer
           </span>
@@ -101,7 +219,7 @@ export function LegionAskCard({ ask, onAnswer, disabled = false }: LegionAskCard
                 <button
                   key={option}
                   type="button"
-                  disabled={disabled || submitting}
+                  disabled={controlsDisabled}
                   onClick={() => send(option)}
                   className="crypt-btn-ghost crypt-btn-sm"
                 >
@@ -125,13 +243,13 @@ export function LegionAskCard({ ask, onAnswer, disabled = false }: LegionAskCard
               type="text"
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
-              disabled={disabled || submitting}
+              disabled={controlsDisabled}
               placeholder="Type your answer"
               className="crypt-input flex-1 text-xs"
             />
             <button
               type="submit"
-              disabled={disabled || submitting || !draft.trim()}
+              disabled={controlsDisabled || !draft.trim()}
               className="crypt-btn-primary crypt-btn-sm"
             >
               {submitting ? "Sending..." : "Send answer"}

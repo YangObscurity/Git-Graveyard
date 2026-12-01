@@ -91,6 +91,13 @@ export function handleTimelineKeyDown(
   return false;
 }
 
+/** Normalized 0..1 progress ratio for GPU scaleX timeline scrubber fills. */
+export function computeTimelineProgressRatio(cursor: number, total: number): number {
+  if (!Number.isFinite(total) || total <= 0) return 0;
+  if (!Number.isFinite(cursor) || cursor <= 0) return 0;
+  return Math.max(0, Math.min(1, cursor / total));
+}
+
 export interface TimelineProps {
   events: readonly unknown[];
   cursor: number;
@@ -105,6 +112,7 @@ export interface TimelineProps {
   isFollowingLive?: boolean;
   onJumpLive?: () => void;
   onUserInteract?: () => void;
+  reducedMotion?: boolean;
   className?: string;
 }
 
@@ -122,10 +130,12 @@ export function Timeline({
   isFollowingLive = false,
   onJumpLive,
   onUserInteract,
+  reducedMotion = false,
   className = "",
 }: TimelineProps) {
   const total = events.length;
   const clampedCursor = Math.max(0, Math.min(total, Math.floor(cursor)));
+  const progressRatio = computeTimelineProgressRatio(clampedCursor, total);
   const immediateReadout = formatReplayReadout(events, clampedCursor);
 
   const currentEvent =
@@ -275,7 +285,9 @@ export function Timeline({
                 onUserInteract?.();
                 onPacingChange(e.target.value as ReplayPacing);
               }}
-              className="rounded-md bg-[var(--bg-recessed)] border border-[var(--border-control)] px-2 py-1 text-xs text-bone focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
+              className={`rounded-md bg-[var(--bg-recessed)] border border-[var(--border-control)] px-2 py-1 text-xs text-bone hover:border-[var(--border-engraved)] cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] ${
+                reducedMotion ? "" : "transition-colors"
+              }`.trim()}
             >
               <option value="real">Real</option>
               <option value="even">Even</option>
@@ -298,7 +310,9 @@ export function Timeline({
                   parsed === 2 || parsed === 4 ? parsed : 1
                 );
               }}
-              className="rounded-md bg-[var(--bg-recessed)] border border-[var(--border-control)] px-2 py-1 text-xs text-bone focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
+              className={`rounded-md bg-[var(--bg-recessed)] border border-[var(--border-control)] px-2 py-1 text-xs text-bone hover:border-[var(--border-engraved)] cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] ${
+                reducedMotion ? "" : "transition-colors"
+              }`.trim()}
             >
               <option value="1">1x</option>
               <option value="2">2x</option>
@@ -309,25 +323,36 @@ export function Timeline({
       </div>
 
       <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-        <input
-          type="range"
-          data-testid="timeline-slider"
-          aria-label="Event cursor"
-          min={0}
-          max={total}
-          step={1}
-          value={clampedCursor}
-          aria-valuemin={0}
-          aria-valuemax={total}
-          aria-valuenow={clampedCursor}
-          aria-valuetext={immediateReadout}
-          disabled={total === 0}
-          onChange={(e) => {
-            onUserInteract?.();
-            onCursorChange(Number(e.target.value));
-          }}
-          className="w-full accent-[var(--kiro-purple)] cursor-pointer"
-        />
+        <div className="flex-1 space-y-1.5">
+          <input
+            type="range"
+            data-testid="timeline-slider"
+            aria-label="Event cursor"
+            min={0}
+            max={total}
+            step={1}
+            value={clampedCursor}
+            aria-valuemin={0}
+            aria-valuemax={total}
+            aria-valuenow={clampedCursor}
+            aria-valuetext={immediateReadout}
+            disabled={total === 0}
+            onChange={(e) => {
+              onUserInteract?.();
+              onCursorChange(Number(e.target.value));
+            }}
+            className="w-full accent-[var(--kiro-purple)] cursor-pointer"
+          />
+          <div className="crypt-meter__bar" aria-hidden="true">
+            <div
+              className="crypt-meter__fill"
+              style={{
+                transform: `scaleX(${progressRatio})`,
+                background: "var(--kiro-purple)",
+              }}
+            />
+          </div>
+        </div>
 
         <div
           data-testid="timeline-readout"

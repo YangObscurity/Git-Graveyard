@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   activeRunningCommand,
   elapsedSeconds as runElapsedSeconds,
@@ -11,6 +11,7 @@ import {
   type RunView,
 } from "@/lib/ui/run-model";
 import { useRunStream } from "@/lib/ui/use-run-stream";
+import { isReducedMotionPreferred } from "@/components/ReplayPlayer";
 import { StateGlyph } from "./ui/StateGlyph";
 import { StatusPill } from "./ui/StatusPill";
 import { GlossedTerm } from "@/components/GlossedTerm";
@@ -70,14 +71,44 @@ function formatClock(seconds: number): string {
   return `${mins.toString().padStart(2, "0")}:${secs.toString().padStart(2, "0")}`;
 }
 
-function getBurnBarColor(ratio: number): string {
+/** Clamps a recorded percentage (0-100) into a GPU scaleX(0..1) factor. */
+export function budgetScaleX(percent: number): number {
+  if (!Number.isFinite(percent)) return 0;
+  return Math.max(0, Math.min(1, percent / 100));
+}
+
+/** Returns true when pending actions increased into or within a positive count. */
+export function shouldIgnitePendingActions(
+  prevCount: number,
+  nextCount: number
+): boolean {
+  return nextCount > prevCount && nextCount > 0;
+}
+
+/** Smoothly scrolls to `#needs-you-slot`, honoring reduced-motion preference. */
+export function scrollToNeedsYouSlot(reducedMotion?: boolean): boolean {
+  if (typeof document === "undefined") return false;
+  const target = document.getElementById("needs-you-slot");
+  if (!target) return false;
+  const preferAuto = reducedMotion ?? isReducedMotionPreferred();
+  target.scrollIntoView({
+    behavior: preferAuto ? "auto" : "smooth",
+    block: "start",
+  });
+  if (typeof target.focus === "function") {
+    target.focus({ preventScroll: true });
+  }
+  return true;
+}
+
+function getBurnBarFillClass(ratio: number): string {
   if (ratio > 0.9) {
-    return "bg-[var(--crimson-seal)] shadow-[var(--glow-crimson)]";
+    return "crypt-meter__fill crypt-meter__fill--fail shadow-[var(--glow-crimson)]";
   }
   if (ratio >= 0.75) {
-    return "bg-[var(--arcane-amber)] shadow-[var(--glow-amber)]";
+    return "crypt-meter__fill crypt-meter__fill--wait shadow-[var(--glow-amber)]";
   }
-  return "bg-[var(--state-risen)]";
+  return "crypt-meter__fill";
 }
 
 function getPhaseTone(
@@ -151,6 +182,22 @@ function LegionRunHeaderView({
 }: LegionRunHeaderProps) {
   const phaseLower = (phase || "queued").toLowerCase();
   const currentPhaseIndex = PHASES.indexOf(phaseLower);
+
+  const prevPendingCountRef = useRef(pendingActionsCount);
+  const [igniteCounter, setIgniteCounter] = useState(0);
+  const [isIgniting, setIsIgniting] = useState(false);
+
+  useEffect(() => {
+    const prevCount = prevPendingCountRef.current;
+    prevPendingCountRef.current = pendingActionsCount;
+    if (!shouldIgnitePendingActions(prevCount, pendingActionsCount)) {
+      return;
+    }
+    setIsIgniting(true);
+    setIgniteCounter((c) => c + 1);
+    const timer = setTimeout(() => setIsIgniting(false), 600);
+    return () => clearTimeout(timer);
+  }, [pendingActionsCount]);
 
   const headerUiState: "connected" | "reconnecting" | "offline" | "completed" =
     phaseLower === "done"
@@ -426,28 +473,48 @@ function LegionRunHeaderView({
 
         <div
           data-needs={pendingActionsCount > 0 ? "true" : "false"}
-          className={`rounded-xl p-3.5 flex items-center gap-2.5 min-w-0 border ${
+          data-igniting={isIgniting ? "true" : "false"}
+          className={`rounded-xl p-3.5 flex items-center gap-2.5 min-w-0 border transition-[border-color,box-shadow,background-color] duration-200 ${
             pendingActionsCount > 0
               ? "border-[var(--arcane-amber-border)] bg-[var(--arcane-amber-dim)] shadow-[var(--glow-amber)]"
               : "border-[var(--border-engraved)] bg-[var(--bg-recessed)]/70"
-          }`}
+          } ${isIgniting ? "is-igniting" : ""}`.trim()}
         >
-          <StateGlyph
-            family={pendingActionsCount > 0 ? "wait" : "idle"}
-            variant={pendingActionsCount > 0 ? "flame" : "dash"}
-          />
+          <span
+            className={`crypt-candle inline-flex shrink-0 ${
+              isIgniting ? "is-igniting" : ""
+            }`.trim()}
+          >
+            <span className="flame inline-flex">
+              <StateGlyph
+                family={pendingActionsCount > 0 ? "wait" : "idle"}
+                variant={pendingActionsCount > 0 ? "flame" : "dash"}
+              />
+            </span>
+          </span>
           <span className="font-mono text-xs font-bold text-[var(--fg-ash)] shrink-0">
             [You]
           </span>
           {pendingActionsCount > 0 ? (
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="crypt-tag crypt-tag--wait font-bold shrink-0">
+            <button
+              type="button"
+              data-testid="legion-header-needs-you-btn"
+              onClick={() => scrollToNeedsYouSlot()}
+              title="Jump to Needs you"
+              className="flex items-center gap-2 min-w-0 text-left cursor-pointer rounded-lg hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+            >
+              <span
+                key={`pending-badge-${igniteCounter}`}
+                className={`${
+                  igniteCounter > 0 ? "crypt-enter " : ""
+                }crypt-tag crypt-tag--wait font-bold shrink-0`.trim()}
+              >
                 [!] {pendingActionsCount} action{pendingActionsCount === 1 ? "" : "s"}
               </span>
               <span className="text-sm font-medium text-[var(--fg-bone)] truncate">
                 {pendingActionDescription || "Action required"}
               </span>
-            </div>
+            </button>
           ) : (
             <span className="text-sm text-[var(--fg-ash)]">
               No actions needed right now
@@ -482,11 +549,14 @@ function LegionRunHeaderView({
                 {Math.round(overallBudgetPercent)}%
               </span>
             </div>
-            <div className="h-1.5 w-full rounded-full bg-[var(--bg-abyss)] overflow-hidden border border-[var(--border-hairline)]">
+            <div className="crypt-meter__bar relative w-full">
               <div
-                className={`h-full rounded-full transition-all duration-300 ${getBurnBarColor(
-                  overallBudgetPercent / 100
-                )}`}
+                className={getBurnBarFillClass(overallBudgetPercent / 100)}
+                style={{ transform: `scaleX(${budgetScaleX(overallBudgetPercent)})` }}
+              />
+              <span
+                aria-hidden="true"
+                className="hidden"
                 style={{ width: `${Math.round(overallBudgetPercent)}%` }}
               />
             </div>
@@ -510,11 +580,14 @@ function LegionRunHeaderView({
               ) : null}
             </div>
             {toolCallsPercent !== null ? (
-              <div className="h-1.5 w-full rounded-full bg-[var(--bg-abyss)] overflow-hidden border border-[var(--border-hairline)]">
+              <div className="crypt-meter__bar relative w-full">
                 <div
-                  className={`h-full rounded-full transition-all duration-300 ${getBurnBarColor(
-                    toolCallsPercent / 100
-                  )}`}
+                  className={getBurnBarFillClass(toolCallsPercent / 100)}
+                  style={{ transform: `scaleX(${budgetScaleX(toolCallsPercent)})` }}
+                />
+                <span
+                  aria-hidden="true"
+                  className="hidden"
                   style={{ width: `${Math.round(toolCallsPercent)}%` }}
                 />
               </div>
@@ -539,11 +612,14 @@ function LegionRunHeaderView({
               ) : null}
             </div>
             {wallClockPercent !== null ? (
-              <div className="h-1.5 w-full rounded-full bg-[var(--bg-abyss)] overflow-hidden border border-[var(--border-hairline)]">
+              <div className="crypt-meter__bar relative w-full">
                 <div
-                  className={`h-full rounded-full transition-all duration-300 ${getBurnBarColor(
-                    wallClockPercent / 100
-                  )}`}
+                  className={getBurnBarFillClass(wallClockPercent / 100)}
+                  style={{ transform: `scaleX(${budgetScaleX(wallClockPercent)})` }}
+                />
+                <span
+                  aria-hidden="true"
+                  className="hidden"
                   style={{ width: `${Math.round(wallClockPercent)}%` }}
                 />
               </div>
@@ -564,11 +640,14 @@ function LegionRunHeaderView({
               ) : null}
             </div>
             {creditsPercent !== null ? (
-              <div className="h-1.5 w-full rounded-full bg-[var(--bg-abyss)] overflow-hidden border border-[var(--border-hairline)]">
+              <div className="crypt-meter__bar relative w-full">
                 <div
-                  className={`h-full rounded-full transition-all duration-300 ${getBurnBarColor(
-                    creditsPercent / 100
-                  )}`}
+                  className={getBurnBarFillClass(creditsPercent / 100)}
+                  style={{ transform: `scaleX(${budgetScaleX(creditsPercent)})` }}
+                />
+                <span
+                  aria-hidden="true"
+                  className="hidden"
                   style={{ width: `${Math.round(creditsPercent)}%` }}
                 />
               </div>

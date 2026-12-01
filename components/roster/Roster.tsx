@@ -13,7 +13,10 @@ import { StateGlyph, type StateFamily } from "@/components/ui/StateGlyph";
 export interface RosterProps {
   roster: CryptRoster;
   hoveredSkeletonId?: string | null;
+  pinnedSkeletonId?: string | null;
   onHoverSkeleton?: (skeletonId: string | null) => void;
+  onPinSkeleton?: (skeletonId: string | null) => void;
+  reducedMotion?: boolean;
   className?: string;
 }
 
@@ -86,9 +89,13 @@ interface SharedRowProps {
   lastSummary: string | null;
   retired?: boolean;
   isPinned?: boolean;
+  pinnedFocus?: boolean;
+  dimmed?: boolean;
+  reducedMotion?: boolean;
   groupKey?: GroupKey;
   highlighted?: boolean;
   onHover?: (id: string | null) => void;
+  onPin?: (id: string | null) => void;
 }
 
 function RosterItemRow({
@@ -101,9 +108,13 @@ function RosterItemRow({
   lastSummary,
   retired = false,
   isPinned = false,
+  pinnedFocus = false,
+  dimmed = false,
+  reducedMotion = false,
   groupKey,
   highlighted = false,
   onHover,
+  onPin,
 }: SharedRowProps) {
   const badge = stateBadgeMeta(mascotState, groupKey);
   const roleLabel = isPinned ? "Necromancer" : role ?? "Not reported";
@@ -120,16 +131,30 @@ function RosterItemRow({
     <div
       data-testid={`roster-row-${id}`}
       data-highlighted={highlighted ? "true" : "false"}
+      data-pinned={pinnedFocus ? "true" : "false"}
+      role="button"
+      aria-pressed={pinnedFocus}
       tabIndex={0}
       onMouseEnter={() => onHover?.(id)}
       onMouseLeave={() => onHover?.(null)}
       onFocus={() => onHover?.(id)}
       onBlur={() => onHover?.(null)}
-      className={`rounded-lg border px-2.5 py-2 space-y-1.5 transition-colors focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] ${
-        retired ? "opacity-70" : ""
+      onClick={() => onPin?.(id)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onPin?.(id);
+        }
+      }}
+      className={`rounded-lg border px-2.5 py-2 space-y-1.5 cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] ${
+        reducedMotion ? "" : "crypt-card-interactive transition-colors"
       } ${
         highlighted
           ? "border-[var(--candle-flame)] bg-[var(--bg-slab-hover)]"
+          : dimmed
+          ? "border-white/5 bg-[var(--bg-recessed)]/55 hover:border-white/20"
+          : retired
+          ? "border-white/10 bg-[var(--bg-recessed)]/65 hover:border-white/25"
           : "border-white/10 bg-[var(--bg-recessed)]/75 hover:border-white/25"
       }`.trim()}
     >
@@ -150,6 +175,14 @@ function RosterItemRow({
               <span className="font-mono text-xs text-ash truncate">
                 · {taskLabel}
               </span>
+              {pinnedFocus && (
+                <span
+                  data-testid={`roster-pinned-badge-${id}`}
+                  className="font-mono text-xs px-1.5 py-0.5 rounded border border-[var(--arcane-amber-border)] bg-[var(--arcane-amber-dim)] text-[var(--state-wait-fg)]"
+                >
+                  Pinned
+                </span>
+              )}
             </div>
             <div className="mt-0.5">
               <span className={badge.tagClass}>
@@ -190,9 +223,13 @@ function RosterItemRow({
 export function Roster({
   roster,
   hoveredSkeletonId = null,
+  pinnedSkeletonId = null,
   onHoverSkeleton,
+  onPinSkeleton,
+  reducedMotion = false,
   className = "",
 }: RosterProps) {
+  const effectiveFocusedId = hoveredSkeletonId ?? pinnedSkeletonId ?? null;
   const totalMembers =
     roster.groups.active.length +
     roster.groups.needsYou.length +
@@ -227,8 +264,15 @@ export function Roster({
           lastEventSeq={roster.pinned.lastEventSeq}
           lastSummary={roster.pinned.lastSummary}
           isPinned
-          highlighted={hoveredSkeletonId === roster.pinned.id}
+          pinnedFocus={pinnedSkeletonId === roster.pinned.id}
+          dimmed={
+            effectiveFocusedId !== null &&
+            effectiveFocusedId !== roster.pinned.id
+          }
+          reducedMotion={reducedMotion}
+          highlighted={effectiveFocusedId === roster.pinned.id}
           onHover={onHoverSkeleton}
+          onPin={onPinSkeleton}
         />
       </div>
 
@@ -261,26 +305,36 @@ export function Roster({
                 </div>
               ) : (
                 <div className="space-y-1.5">
-                  {rows.map((row) => (
-                    <RosterItemRow
-                      key={row.id}
-                      id={row.id}
-                      role={row.role}
-                      taskId={row.taskId}
-                      mascotState={row.mascotState}
-                      modelId={row.modelId}
-                      lastEventSeq={row.lastEventSeq}
-                      lastSummary={row.lastSummary}
-                      retired={row.retired}
-                      groupKey={group.key}
-                      highlighted={
-                        hoveredSkeletonId !== null &&
-                        (hoveredSkeletonId === row.id ||
-                          hoveredSkeletonId === row.skeletonId)
-                      }
-                      onHover={onHoverSkeleton}
-                    />
-                  ))}
+                  {rows.map((row) => {
+                    const rowHighlighted =
+                      effectiveFocusedId !== null &&
+                      (effectiveFocusedId === row.id ||
+                        effectiveFocusedId === row.skeletonId);
+                    const rowPinned =
+                      pinnedSkeletonId !== null &&
+                      (pinnedSkeletonId === row.id ||
+                        pinnedSkeletonId === row.skeletonId);
+                    return (
+                      <RosterItemRow
+                        key={row.id}
+                        id={row.id}
+                        role={row.role}
+                        taskId={row.taskId}
+                        mascotState={row.mascotState}
+                        modelId={row.modelId}
+                        lastEventSeq={row.lastEventSeq}
+                        lastSummary={row.lastSummary}
+                        retired={row.retired}
+                        pinnedFocus={rowPinned}
+                        dimmed={effectiveFocusedId !== null && !rowHighlighted}
+                        reducedMotion={reducedMotion}
+                        groupKey={group.key}
+                        highlighted={rowHighlighted}
+                        onHover={onHoverSkeleton}
+                        onPin={onPinSkeleton}
+                      />
+                    );
+                  })}
                 </div>
               )}
             </div>

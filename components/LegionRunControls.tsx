@@ -1,19 +1,39 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { StateGlyph } from "./ui/StateGlyph";
 import { StatusPill } from "./ui/StatusPill";
+
+export type PendingControlAction = "pause" | "resume" | "stop" | "kill";
 
 export interface LegionRunControlsProps {
   runId: string;
   isPaused: boolean;
   isAdmin?: boolean;
   phase?: string;
-  onPause?: () => void;
-  onResume?: () => void;
-  onStop?: () => void;
-  onKill?: () => void;
+  onPause?: () => void | Promise<unknown>;
+  onResume?: () => void | Promise<unknown>;
+  onStop?: () => void | Promise<unknown>;
+  onKill?: () => void | Promise<unknown>;
   disabled?: boolean;
+}
+
+/** Human-readable in-flight status label for pending control actions. */
+export function pendingControlActionLabel(
+  action: PendingControlAction | null
+): string | null {
+  switch (action) {
+    case "pause":
+      return "Pausing...";
+    case "resume":
+      return "Resuming...";
+    case "stop":
+      return "Stopping...";
+    case "kill":
+      return "Killing...";
+    default:
+      return null;
+  }
 }
 
 export function LegionRunControls({
@@ -29,6 +49,47 @@ export function LegionRunControls({
 }: LegionRunControlsProps) {
   const [showStopConfirm, setShowStopConfirm] = useState(false);
   const [showKillConfirm, setShowKillConfirm] = useState(false);
+  const [pendingAction, setPendingAction] = useState<PendingControlAction | null>(
+    null
+  );
+  const stopBtnRef = useRef<HTMLButtonElement>(null);
+  const killBtnRef = useRef<HTMLButtonElement>(null);
+  const stopCancelBtnRef = useRef<HTMLButtonElement>(null);
+  const killCancelBtnRef = useRef<HTMLButtonElement>(null);
+  const restoreStopFocusRef = useRef(false);
+  const restoreKillFocusRef = useRef(false);
+
+  useEffect(() => {
+    if (showStopConfirm) {
+      const frame = requestAnimationFrame(() => {
+        stopCancelBtnRef.current?.focus();
+      });
+      return () => cancelAnimationFrame(frame);
+    }
+    if (restoreStopFocusRef.current) {
+      restoreStopFocusRef.current = false;
+      const frame = requestAnimationFrame(() => {
+        stopBtnRef.current?.focus();
+      });
+      return () => cancelAnimationFrame(frame);
+    }
+  }, [showStopConfirm]);
+
+  useEffect(() => {
+    if (showKillConfirm) {
+      const frame = requestAnimationFrame(() => {
+        killCancelBtnRef.current?.focus();
+      });
+      return () => cancelAnimationFrame(frame);
+    }
+    if (restoreKillFocusRef.current) {
+      restoreKillFocusRef.current = false;
+      const frame = requestAnimationFrame(() => {
+        killBtnRef.current?.focus();
+      });
+      return () => cancelAnimationFrame(frame);
+    }
+  }, [showKillConfirm]);
 
   const normalizedPhase = (phase || "").toLowerCase();
   const uiState =
@@ -39,7 +100,22 @@ export function LegionRunControls({
       : normalizedPhase === "queued"
       ? "queued"
       : "running";
-  const controlsDisabled = disabled || uiState === "terminal";
+  const isBusy = pendingAction !== null;
+  const controlsDisabled = disabled || uiState === "terminal" || isBusy;
+  const pendingLabel = pendingControlActionLabel(pendingAction);
+
+  async function triggerControl(
+    action: PendingControlAction,
+    handler?: () => void | Promise<unknown>
+  ) {
+    if (!handler || isBusy) return;
+    setPendingAction(action);
+    try {
+      await handler();
+    } finally {
+      setPendingAction(null);
+    }
+  }
 
   return (
     <div
@@ -47,7 +123,9 @@ export function LegionRunControls({
       data-ui-state={uiState}
       data-ui-variant={isAdmin ? "admin" : "standard"}
       data-run-id={runId}
-      className="crypt-panel rounded-2xl p-4 sm:p-5 text-[var(--fg-bone)]"
+      data-pending-action={pendingAction ?? undefined}
+      aria-busy={isBusy || undefined}
+      className="crypt-panel rounded-2xl p-4 sm:p-5 text-[var(--fg-bone)] transition-[border-color,box-shadow] duration-200"
     >
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3.5">
         <div className="flex items-center gap-3 flex-wrap">
@@ -60,17 +138,25 @@ export function LegionRunControls({
             </span>
           </div>
           <StatusPill
-            tone={isPaused ? "amber" : uiState === "terminal" ? "neutral" : "emerald"}
-            pulse={!isPaused && uiState !== "terminal"}
-            label={isPaused ? "Paused" : uiState === "terminal" ? "Concluded" : "Active"}
+            tone={isBusy ? "amber" : isPaused ? "amber" : uiState === "terminal" ? "neutral" : "emerald"}
+            pulse={isBusy || (!isPaused && uiState !== "terminal")}
+            label={pendingLabel ?? (isPaused ? "Paused" : uiState === "terminal" ? "Concluded" : "Active")}
             icon={
               <StateGlyph
-                family={isPaused ? "wait" : uiState === "terminal" ? "idle" : "risen"}
-                variant={isPaused ? "hourglass" : uiState === "terminal" ? "dash" : "play"}
+                family={isBusy || isPaused ? "wait" : uiState === "terminal" ? "idle" : "risen"}
+                variant={isBusy || isPaused ? "hourglass" : uiState === "terminal" ? "dash" : "play"}
               />
             }
             uiState={uiState}
           />
+          {pendingLabel && (
+            <span
+              data-testid="legion-controls-pending"
+              className="crypt-enter text-xs font-mono text-[var(--state-wait-fg)]"
+            >
+              {pendingLabel}
+            </span>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
@@ -78,43 +164,59 @@ export function LegionRunControls({
           {isPaused ? (
             <button
               type="button"
-              onClick={onResume}
+              onClick={() => triggerControl("resume", onResume)}
               disabled={controlsDisabled}
               className="crypt-btn-primary crypt-btn-sm"
             >
-              Resume
+              {pendingAction === "resume" ? "Resuming..." : "Resume"}
             </button>
           ) : (
             <button
               type="button"
-              onClick={onPause}
+              onClick={() => triggerControl("pause", onPause)}
               disabled={controlsDisabled}
               className="crypt-btn-ghost crypt-btn-sm"
             >
-              Pause run
+              {pendingAction === "pause" ? "Pausing..." : "Pause run"}
             </button>
           )}
 
           {/* Stop run behind confirmation */}
           {showStopConfirm ? (
-            <div className="crypt-well rounded-xl flex items-center gap-2 border-[var(--crimson-seal-border)] px-3 py-1.5">
+            <div
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  restoreStopFocusRef.current = true;
+                  setShowStopConfirm(false);
+                }
+              }}
+              className="crypt-enter crypt-well rounded-xl flex items-center gap-2 border-[var(--crimson-seal-border)] px-3 py-1.5"
+            >
               <span className="text-xs text-[var(--state-fail-fg)] font-semibold">
                 Stop run?
               </span>
               <button
                 type="button"
                 onClick={() => {
+                  restoreStopFocusRef.current = false;
                   setShowStopConfirm(false);
-                  onStop?.();
+                  void triggerControl("stop", onStop);
                 }}
                 disabled={controlsDisabled}
                 className="crypt-btn-danger crypt-btn-sm"
               >
-                Confirm stop
+                {pendingAction === "stop" ? "Stopping..." : "Confirm stop"}
               </button>
               <button
+                ref={stopCancelBtnRef}
                 type="button"
-                onClick={() => setShowStopConfirm(false)}
+                onClick={() => {
+                  restoreStopFocusRef.current = true;
+                  setShowStopConfirm(false);
+                }}
+                disabled={isBusy}
                 className="crypt-btn-ghost crypt-btn-sm"
               >
                 Cancel
@@ -122,36 +224,56 @@ export function LegionRunControls({
             </div>
           ) : (
             <button
+              ref={stopBtnRef}
               type="button"
-              onClick={() => setShowStopConfirm(true)}
+              onClick={() => {
+                setShowKillConfirm(false);
+                setShowStopConfirm(true);
+              }}
               disabled={controlsDisabled}
               className="crypt-btn-danger crypt-btn-sm"
             >
-              Stop run
+              {pendingAction === "stop" ? "Stopping..." : "Stop run"}
             </button>
           )}
 
           {/* Kill shown ONLY to Admin */}
           {isAdmin &&
             (showKillConfirm ? (
-              <div className="crypt-well rounded-xl flex items-center gap-2 border-[var(--crimson-seal-border)] bg-[var(--crimson-seal-dim)] px-3 py-1.5">
+              <div
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    restoreKillFocusRef.current = true;
+                    setShowKillConfirm(false);
+                  }
+                }}
+                className="crypt-enter crypt-well rounded-xl flex items-center gap-2 border-[var(--crimson-seal-border)] bg-[var(--crimson-seal-dim)] px-3 py-1.5"
+              >
                 <span className="text-xs text-[var(--state-fail-fg)] font-semibold">
                   Force kill run?
                 </span>
                 <button
                   type="button"
                   onClick={() => {
+                    restoreKillFocusRef.current = false;
                     setShowKillConfirm(false);
-                    onKill?.();
+                    void triggerControl("kill", onKill);
                   }}
                   disabled={controlsDisabled}
                   className="crypt-btn-danger crypt-btn-sm"
                 >
-                  Confirm kill
+                  {pendingAction === "kill" ? "Killing..." : "Confirm kill"}
                 </button>
                 <button
+                  ref={killCancelBtnRef}
                   type="button"
-                  onClick={() => setShowKillConfirm(false)}
+                  onClick={() => {
+                    restoreKillFocusRef.current = true;
+                    setShowKillConfirm(false);
+                  }}
+                  disabled={isBusy}
                   className="crypt-btn-ghost crypt-btn-sm"
                 >
                   Cancel
@@ -159,13 +281,17 @@ export function LegionRunControls({
               </div>
             ) : (
               <button
+                ref={killBtnRef}
                 type="button"
-                onClick={() => setShowKillConfirm(true)}
+                onClick={() => {
+                  setShowStopConfirm(false);
+                  setShowKillConfirm(true);
+                }}
                 disabled={controlsDisabled}
                 className="crypt-btn-danger crypt-btn-sm"
                 title="Admin only command"
               >
-                Kill
+                {pendingAction === "kill" ? "Killing..." : "Kill"}
               </button>
             ))}
         </div>

@@ -36,11 +36,16 @@ function verdictTone(verdict?: string | null): "emerald" | "amber" | "crimson" |
   return "amber";
 }
 
+/** Returns true when a keydown event should activate a task row selection. */
+export function isTaskRowActivationKey(key: string): boolean {
+  return key === "Enter" || key === " " || key === "Spacebar";
+}
+
 /**
  * Keyboard-navigable table view of the same tasks shown in TaskGraph. Each row
  * is a real button in the first cell (Tab to a row, Enter/Space to select) and
- * carries the identical state, dependencies, attempt number and Warden verdict
- * as the graph, so the two views never disagree.
+ * also supports row click and Enter/Space keyboard activation while carrying
+ * identical state, dependencies, attempt number and Warden verdict as the graph.
  */
 export function TaskTable({ tasks, selectedTaskId, onSelectTask }: TaskTableProps) {
   if (tasks.length === 0) {
@@ -86,10 +91,28 @@ export function TaskTable({ tasks, selectedTaskId, onSelectTask }: TaskTableProp
             return (
               <tr
                 key={t.taskId}
+                tabIndex={0}
                 data-testid={`task-table-row-${t.taskId}`}
                 data-task-id={t.taskId}
                 aria-selected={selected}
-                className={selected ? "bg-[var(--kiro-purple-soft)]" : ""}
+                onClick={(e) => {
+                  if ((e.target as HTMLElement | null)?.closest?.("button,a")) {
+                    return;
+                  }
+                  onSelectTask?.(t.taskId);
+                }}
+                onKeyDown={(e) => {
+                  if (e.target !== e.currentTarget) return;
+                  if (isTaskRowActivationKey(e.key)) {
+                    e.preventDefault();
+                    onSelectTask?.(t.taskId);
+                  }
+                }}
+                className={`cursor-pointer transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--focus-ring)] ${
+                  selected
+                    ? "bg-[var(--kiro-purple-soft)] hover:bg-[var(--kiro-purple-soft)]"
+                    : "hover:bg-[var(--bg-slab-hover)]"
+                }`}
               >
                 <td>
                   <button

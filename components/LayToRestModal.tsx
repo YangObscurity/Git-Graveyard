@@ -1,8 +1,11 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { isReducedMotionPreferred } from "@/components/ReplayPlayer";
 import { StateGlyph } from "./ui/StateGlyph";
 import { glossary } from "@/lib/copy/glossary";
+
+export const LAY_TO_REST_CLOSE_MS = 240;
 
 export interface LayToRestModalProps {
   /** Skeleton being laid to rest, shown in the heading for context. */
@@ -42,6 +45,14 @@ export function focusFirstElement(container: HTMLElement | null): void {
   if (first) first.focus();
 }
 
+/** Returns true when a backdrop click landed directly on the modal scrim. */
+export function layToRestBackdropCloses(
+  target: EventTarget | null,
+  currentTarget: EventTarget | null
+): boolean {
+  return target === currentTarget;
+}
+
 /**
  * Confirmation dialog for laying a Skeleton to rest. The user must choose what
  * happens to the Skeleton's work (keep its commits or discard it) or cancel.
@@ -58,96 +69,165 @@ export function LayToRestModal({
   const restoreFocusRef = useRef<HTMLElement | null>(null);
   const cancelRef = useRef(onCancel);
   cancelRef.current = onCancel;
+  const [closing, setClosing] = useState(false);
+  const closingRef = useRef(false);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+
+  const requestClose = useCallback(() => {
+    if (closingRef.current) return;
+    if (isReducedMotionPreferred()) {
+      cancelRef.current();
+      return;
+    }
+    closingRef.current = true;
+    setClosing(true);
+    closeTimerRef.current = setTimeout(() => {
+      closeTimerRef.current = null;
+      if (mountedRef.current) {
+        cancelRef.current();
+      }
+    }, LAY_TO_REST_CLOSE_MS);
+  }, []);
 
   // Move focus into the dialog on open and return it to the previous element on close.
   useEffect(() => {
+    mountedRef.current = true;
     restoreFocusRef.current =
       typeof document !== "undefined" && document.activeElement instanceof HTMLElement
         ? document.activeElement
         : null;
     focusFirstElement(dialogRef.current);
     return () => {
+      mountedRef.current = false;
+      if (closeTimerRef.current !== null) {
+        clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
       const previous = restoreFocusRef.current;
       if (previous && typeof previous.focus === "function") previous.focus();
     };
   }, []);
 
-  const handleKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape") {
-      event.stopPropagation();
-      cancelRef.current();
-      return;
-    }
-    if (event.key !== "Tab") return;
-    const focusable = getFocusableElements(dialogRef.current);
-    if (focusable.length === 0) {
-      event.preventDefault();
-      return;
-    }
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first.focus();
-    }
-  }, []);
+  // Fallback Escape handler on window if focus moves outside the dialog panel.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleWindowKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        requestClose();
+      }
+    };
+    window.addEventListener("keydown", handleWindowKeyDown);
+    return () => window.removeEventListener("keydown", handleWindowKeyDown);
+  }, [requestClose]);
+
+  const handleKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        requestClose();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const focusable = getFocusableElements(dialogRef.current);
+      if (focusable.length === 0) {
+        event.preventDefault();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement as HTMLElement | null;
+      if (!active || !focusable.includes(active)) {
+        event.preventDefault();
+        first.focus();
+        return;
+      }
+      if (event.shiftKey && active === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    },
+    [requestClose]
+  );
 
   return (
     <div
-      ref={dialogRef}
-      onKeyDown={handleKeyDown}
-      data-testid="lay-to-rest-modal"
-      data-ui-element="lay-to-rest-modal"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="lay-to-rest-title"
-      className="crypt-panel rounded-2xl border-[var(--crimson-seal-border)] bg-[var(--crimson-seal-dim)] p-5 space-y-4"
+      data-testid="lay-to-rest-scrim"
+      className={`crypt-modal-scrim${
+        closing ? " is-closing" : ""
+      } fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xs`}
+      onMouseDown={(event) => {
+        if (layToRestBackdropCloses(event.target, event.currentTarget)) {
+          requestClose();
+        }
+      }}
     >
-      <div className="space-y-1.5">
-        <div className="flex items-center gap-2">
-          <StateGlyph family="fail" variant="coffin" className="w-4 h-4" />
-          <h3
-            id="lay-to-rest-title"
-            title={glossary.Lay_to_rest}
-            className="text-sm font-bold text-[var(--state-fail-fg)] uppercase tracking-wider"
-          >
-            Lay this Skeleton to rest?
-          </h3>
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        onKeyDown={handleKeyDown}
+        data-testid="lay-to-rest-modal"
+        data-ui-element="lay-to-rest-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="lay-to-rest-title"
+        className={`crypt-modal-panel${
+          closing ? " is-closing" : ""
+        } crypt-panel-engraved rounded-2xl border-[var(--crimson-seal-border)] bg-[var(--bg-slab)] p-5 sm:p-6 space-y-4 w-full max-w-md shadow-[var(--shadow-slab),var(--glow-crimson)]`}
+      >
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-2">
+            <StateGlyph family="fail" variant="coffin" className="w-4 h-4" />
+            <h3
+              id="lay-to-rest-title"
+              title={glossary.Lay_to_rest}
+              className="text-sm font-bold text-[var(--state-fail-fg)] uppercase tracking-wider"
+            >
+              Lay this Skeleton to rest?
+            </h3>
+          </div>
+          <p className="text-xs text-[var(--fg-parchment)] leading-relaxed">
+            {role ? `${role} ` : "Skeleton "}
+            {skeletonId} will stop and its task will become abandoned. Choose what
+            to do with its work.
+          </p>
         </div>
-        <p className="text-xs text-[var(--fg-parchment)] leading-relaxed">
-          {role ? `${role} ` : "Skeleton "}
-          {skeletonId} will stop and its task will become abandoned. Choose what
-          to do with its work.
-        </p>
-      </div>
-      <div className="flex flex-wrap gap-2.5">
-        <button
-          type="button"
-          data-testid="lay-to-rest-keep"
-          onClick={onKeep}
-          className="crypt-btn-ghost crypt-btn-sm"
-        >
-          Keep its commits
-        </button>
-        <button
-          type="button"
-          data-testid="lay-to-rest-discard"
-          onClick={onDiscard}
-          className="crypt-btn-danger crypt-btn-sm"
-        >
-          Discard its work
-        </button>
-        <button
-          type="button"
-          data-testid="lay-to-rest-cancel"
-          onClick={onCancel}
-          className="crypt-btn-ghost crypt-btn-sm"
-        >
-          Cancel
-        </button>
+        <div className="flex flex-wrap gap-2.5">
+          <button
+            type="button"
+            data-testid="lay-to-rest-keep"
+            onClick={onKeep}
+            disabled={closing}
+            className="crypt-btn-ghost crypt-btn-sm"
+          >
+            Keep its commits
+          </button>
+          <button
+            type="button"
+            data-testid="lay-to-rest-discard"
+            onClick={onDiscard}
+            disabled={closing}
+            className="crypt-btn-danger crypt-btn-sm"
+          >
+            Discard its work
+          </button>
+          <button
+            type="button"
+            data-testid="lay-to-rest-cancel"
+            onClick={requestClose}
+            disabled={closing}
+            className="crypt-btn-ghost crypt-btn-sm"
+          >
+            Cancel
+          </button>
+        </div>
       </div>
     </div>
   );
