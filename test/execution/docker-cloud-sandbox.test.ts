@@ -54,6 +54,7 @@ import {
   type SdkSandbox,
   type SandboxesSdk,
 } from "../../lib/execution/docker-sandboxes-sdk-client";
+import { TimeoutError } from "@docker/sandboxes";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -1431,7 +1432,7 @@ describe("DockerSandboxesSdkClient: env credentials and offline lifecycle", () =
     assert.equal(sdk.launched[0].kit, "shell");
     assert.deepEqual(
       (sdk.launched[0].input as { resources?: unknown }).resources,
-      { cpus: 2, memoryMiB: 1024 }
+      { cpus: 2, memoryMib: 1024 }
     );
 
     // /workspace is ensured through safe argv execution.
@@ -1515,6 +1516,63 @@ describe("DockerSandboxesSdkClient: env credentials and offline lifecycle", () =
       runs: sdk.sandboxes.get(id)!.runs,
     });
     assert.ok(!serialized.includes("unit-test-pat"));
+  });
+});
+
+describe("DockerSandboxesSdkClient: resources casing and timeout mapping", () => {
+  it("forwards { cpus, memoryMib } (lowercase b) to the SDK when the spec sets memoryMiB", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    await client.createSandbox({
+      idempotencyKey: "res-1",
+      resources: { cpus: 4, memoryMiB: 2048 },
+    });
+
+    assert.equal(sdk.launched.length, 1);
+    const resources = (
+      sdk.launched[0].input as { resources?: Record<string, unknown> }
+    ).resources;
+    assert.equal(resources?.memoryMib, 2048);
+    assert.equal(resources?.memoryMiB, undefined);
+    assert.deepEqual(resources, { cpus: 4, memoryMib: 2048 });
+  });
+
+  it("maps a TimeoutError thrown by sandbox.run to a timed-out outcome", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({ idempotencyKey: "to-1" });
+
+    const sandbox = sdk.sandboxes.get(id)!;
+    sandbox.run = async () => {
+      throw new TimeoutError("exec timed out");
+    };
+
+    const outcome = await client.exec(id, ["sleep", "999"], { timeoutMs: 5 });
+    assert.equal(outcome.exitCode, null);
+    assert.equal(outcome.timedOut, true);
+    assert.equal(outcome.oomKilled, false);
+    assert.equal(outcome.separateStderr, true);
+    assert.deepEqual(outcome.chunks, []);
+    assert.equal(outcome.stdoutTail, "");
+    assert.equal(outcome.stderrTail, "");
+    assert.equal(outcome.logRef, `${id}:exec`);
+  });
+
+  it("re-throws non-timeout errors from sandbox.run untouched", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({ idempotencyKey: "err-1" });
+
+    const sandbox = sdk.sandboxes.get(id)!;
+    const boom = new Error("transport boom");
+    sandbox.run = async () => {
+      throw boom;
+    };
+
+    await assert.rejects(
+      () => client.exec(id, ["echo", "hi"]),
+      (err: unknown) => err === boom
+    );
   });
 });
 

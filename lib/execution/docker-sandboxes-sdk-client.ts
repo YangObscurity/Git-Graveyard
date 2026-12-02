@@ -7,7 +7,7 @@
 // commands, sandbox environment variables, or error messages.
 
 import path from "node:path";
-import { Sandboxes, pat } from "@docker/sandboxes";
+import { Sandboxes, pat, TimeoutError } from "@docker/sandboxes";
 import type {
   CloudExecChunk,
   CloudExecOutcome,
@@ -163,7 +163,9 @@ function buildResources(
   const out: Record<string, unknown> = {};
   if (typeof resources.cpus === "number") out.cpus = resources.cpus;
   if (typeof resources.memoryMiB === "number") {
-    out.memoryMiB = resources.memoryMiB;
+    // The SDK schema (docker.sandboxes.common.v1.Resources) spells this field
+    // `memoryMib` with a lowercase `b`.
+    out.memoryMib = resources.memoryMiB;
   }
   return Object.keys(out).length > 0 ? out : undefined;
 }
@@ -333,8 +335,30 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
         : undefined;
 
     // A non-zero exit code is a normal outcome and never throws; only genuine
-    // transport failures or an unknown sandbox reject.
-    const result = await sandbox.run(argv, runOptions, call);
+    // transport failures or an unknown sandbox reject. A run that exceeds its
+    // timeout surfaces as the SDK's TimeoutError, which maps to a timed-out
+    // outcome rather than a rejected promise.
+    let result: SdkRunResult;
+    try {
+      result = await sandbox.run(argv, runOptions, call);
+    } catch (err) {
+      if (
+        err instanceof TimeoutError ||
+        (err instanceof Error && err.name === "TimeoutError")
+      ) {
+        return {
+          exitCode: null,
+          timedOut: true,
+          oomKilled: false,
+          separateStderr: true,
+          chunks: [],
+          stdoutTail: "",
+          stderrTail: "",
+          logRef: `${id}:exec`,
+        };
+      }
+      throw err;
+    }
 
     let stdout = result.stdout ?? "";
     let stderr = result.stderr ?? "";
