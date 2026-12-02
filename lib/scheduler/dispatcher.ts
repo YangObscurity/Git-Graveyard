@@ -1855,7 +1855,7 @@ export class TaskDispatcher {
           task.acceptanceCommand || task.accept
             ? `Acceptance command: ${task.acceptanceCommand ?? task.accept}`
             : "",
-          "Work strictly inside your worktree (/workspace inside sandbox_exec). Make minimal, verified fixes using read/write and sandbox_exec, verify your Acceptance command (and npm test when applicable) exits 0 via sandbox_exec BEFORE calling report_task_result, and NEVER weaken or skip existing tests.",
+          "Work strictly inside your worktree (sandbox_exec starts in the workspace working directory — use relative paths rather than hardcoded /workspace prefixes). Make minimal, verified fixes using read/write and sandbox_exec, verify your Acceptance command (and npm test when applicable) exits 0 via sandbox_exec BEFORE calling report_task_result, and NEVER weaken or skip existing tests.",
           ...(() => {
             const prev = this.lastAuditFailure.get(task.id);
             if (!prev) return [] as string[];
@@ -1866,7 +1866,7 @@ export class TaskDispatcher {
                 : "",
             ];
           })(),
-          'IMPORTANT SANDBOX EXEC RULE: sandbox_exec runs directly in /workspace without a shell. Pass direct argv arrays such as ["npm", "install", "--ignore-scripts"], ["npm", "test"], ["npm", "run", "build"], ["node", "--version"], or ["ls"]. NEVER wrap commands in "sh -c", "bash -c", "cd", or "&&" (shell wrappers trigger approval_pending and do not auto-run). Run one command per sandbox_exec call.',
+          'IMPORTANT SANDBOX EXEC RULE: sandbox_exec starts directly in your workspace directory without a shell — use relative paths instead of hardcoded /workspace/... prefixes. Pass direct argv arrays such as ["npm", "install", "--ignore-scripts"], ["npm", "test"], ["npm", "run", "build"], ["node", "--version"], or ["ls"]. NEVER wrap commands in "sh -c", "bash -c", "cd", or "&&" (shell wrappers trigger approval_pending and do not auto-run). Run one command per sandbox_exec call.',
         ]
           .filter(Boolean)
           .join("\n");
@@ -3306,12 +3306,19 @@ export class TaskDispatcher {
       // `uid=1000(agent)`. Unless the caller pins an image explicitly, return
       // an empty string so `DockerSandboxesSdkClient` launches that pre-warmed
       // kit rather than forcing a separate OCI imageRef pull.
-      return (
+      const explicit =
         (typeof this.options.boxImage === "string" &&
           this.options.boxImage.trim()) ||
         process.env.DOCKER_SANDBOX_IMAGE?.trim() ||
-        ""
-      );
+        "";
+      // A non-empty explicit image MUST be digest-pinned so a mutable tag can
+      // never be silently swapped underneath a cloud sandbox.
+      if (explicit.length > 0 && !/@sha256:[0-9a-f]{64}$/i.test(explicit)) {
+        throw new Error(
+          `Cloud sandbox image '${explicit}' must be digest-pinned (@sha256:<64hex>)`
+        );
+      }
+      return explicit;
     }
     const raw =
       (typeof this.options.boxImage === "string" && this.options.boxImage.trim()) ||

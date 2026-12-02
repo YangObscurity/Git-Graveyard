@@ -40,9 +40,10 @@ export const SANDBOX_WORKSPACE_ROOT = "/home/agent/workspace";
  * Resolves a caller-supplied `cwd` to an absolute sandbox path. Callers still
  * pass the legacy `/workspace...` root, which maps transparently onto the real
  * writable workspace root (`workspaceRoot`, defaulting to
- * `SANDBOX_WORKSPACE_ROOT`) exposed by the `shell` kit. Absolute paths outside
- * `/workspace` pass through unchanged; a path that tries to escape the
- * workspace root is rejected.
+ * `SANDBOX_WORKSPACE_ROOT`) exposed by the `shell` kit. A `cwd` that already
+ * targets `workspaceRoot` (or a descendant) is normalized in place rather than
+ * double-prefixed. Absolute paths outside both roots pass through unchanged; a
+ * path that tries to escape the workspace root is rejected.
  *
  * Only genuine parent traversal (`..`/`../...`) is rejected. A directory whose
  * *name* merely begins with dots (e.g. `/workspace/..cache`) normalizes to a
@@ -58,12 +59,19 @@ export function resolveWorkingDir(
       `Invalid working directory '${cwd}': must be an absolute POSIX path`
     );
   }
-  if (cwd === "/workspace" || cwd === "/workspace/") {
-    return workspaceRoot;
-  }
-  if (cwd.startsWith("/workspace/")) {
+  // Normalize the root without a trailing slash so prefix/relative math is
+  // unambiguous (keep `/` itself intact).
+  const root =
+    workspaceRoot.length > 1 && workspaceRoot.endsWith("/")
+      ? workspaceRoot.replace(/\/+$/, "")
+      : workspaceRoot;
+
+  // First check whether `cwd` already targets `workspaceRoot` (or a descendant).
+  // This prevents double-prefixing when e.g. `workspaceRoot` is
+  // `/workspace/project` and `cwd` is `/workspace/project/src`.
+  if (cwd === root || cwd.startsWith(root + "/")) {
     const normalized = path.posix.normalize(cwd);
-    const rel = path.posix.relative("/workspace", normalized);
+    const rel = path.posix.relative(root, normalized);
     // Reject only real parent traversal or an absolute escape. A `..`-prefixed
     // directory name (`..cache`) is a legitimate member and must be allowed.
     if (rel === ".." || rel.startsWith("../") || path.posix.isAbsolute(rel)) {
@@ -71,26 +79,24 @@ export function resolveWorkingDir(
         `Invalid working directory '${cwd}': escapes workspace root`
       );
     }
-    if (rel === "" || rel === ".") return workspaceRoot;
-    return path.posix.join(workspaceRoot, rel);
+    return rel === "" || rel === "." ? root : path.posix.join(root, rel);
+  }
+
+  // Next check the legacy `/workspace` root.
+  if (cwd === "/workspace" || cwd === "/workspace/") {
+    return root;
+  }
+  if (cwd.startsWith("/workspace/")) {
+    const normalized = path.posix.normalize(cwd);
+    const rel = path.posix.relative("/workspace", normalized);
+    if (rel === ".." || rel.startsWith("../") || path.posix.isAbsolute(rel)) {
+      throw new SpecValidationError(
+        `Invalid working directory '${cwd}': escapes workspace root`
+      );
+    }
+    return rel === "" || rel === "." ? root : path.posix.join(root, rel);
   }
   return cwd;
-}
-
-/**
- * Remaps a legacy `/workspace...` argv argument onto a sandbox's real workspace
- * root. Arguments outside `/workspace` (and any that would escape the root) are
- * returned unchanged so flag values, host paths, and URLs are never rewritten.
- */
-export function remapWorkspaceArg(arg: string, workspaceRoot: string): string {
-  if (arg === "/workspace" || arg === "/workspace/") return workspaceRoot;
-  if (!arg.startsWith("/workspace/")) return arg;
-  const normalized = path.posix.normalize(arg);
-  const rel = path.posix.relative("/workspace", normalized);
-  if (!rel.startsWith("../") && rel !== ".." && !path.posix.isAbsolute(rel)) {
-    return rel === "" || rel === "." ? workspaceRoot : path.posix.join(workspaceRoot, rel);
-  }
-  return arg;
 }
 
 
@@ -405,9 +411,59 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
     return { ...remote, ...cached };
   }
 
-  /** Returns the cached workspace root for `id`, or the default fallback. */
-  private workspaceRootFor(id: string): string {
-    return this.workspaceRootById.get(id) ?? SANDBOX_WORKSPACE_ROOT;
+  /**
+   * Probes a sandbox's real writable workspace root via `WORKSPACE_DIR`. The
+   * command is deliberately strict (`${WORKSPACE_DIR:-}`) and never falls back
+   * to `$PWD`, so an image that leaves the variable unset keeps the default
+   * `SANDBOX_WORKSPACE_ROOT` rather than the (possibly unwritable) login dir.
+   * Only a non-empty, absolute result is adopted.
+   */
+  private async probeImageWorkspaceRoot(
+    sandbox: SdkSandbox,
+    nonRootUser?: string
+  ): Promise<string> {
+    const probeOptions: { user?: string } = {};
+    if (nonRootUser) probeOptions.user = nonRootUser;
+    try {
+      const probe = await sandbox.run(
+        ["/bin/sh", "-c", 'printf "%s" "${WORKSPACE_DIR:-}"'],
+        probeOptions
+      );
+      if (probe.exitCode === 0) {
+        const candidate = (probe.stdout ?? "").trim();
+        if (candidate.startsWith("/")) {
+          return path.posix.normalize(candidate);
+        }
+      }
+    } catch {
+      // Best effort: a sandbox that cannot report its root keeps the default.
+    }
+    return SANDBOX_WORKSPACE_ROOT;
+  }
+
+  /**
+   * Resolves (and caches) the writable workspace root for `id`. A cached value
+   * wins immediately; otherwise a sandbox carrying the persisted
+   * `gg.imageRef=1` label is re-probed for `WORKSPACE_DIR` (lazy re-attach),
+   * and every other sandbox keeps `SANDBOX_WORKSPACE_ROOT`.
+   */
+  private async resolveWorkspaceRootFor(
+    id: string,
+    sandbox: SdkSandbox
+  ): Promise<string> {
+    const cached = this.workspaceRootById.get(id);
+    if (cached !== undefined) return cached;
+    const labels = sandbox.core?.labels ?? this.labelsById.get(id);
+    if (labels?.["gg.imageRef"] === "1") {
+      const root = await this.probeImageWorkspaceRoot(
+        sandbox,
+        this.nonRootUserById.get(id)
+      );
+      this.workspaceRootById.set(id, root);
+      return root;
+    }
+    this.workspaceRootById.set(id, SANDBOX_WORKSPACE_ROOT);
+    return SANDBOX_WORKSPACE_ROOT;
   }
 
   async createSandbox(spec: SandboxSpec): Promise<{ id: string }> {
@@ -433,7 +489,21 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
     }
     const allowNetworks = extractAllowedHosts(network);
 
+    const imageSource = (
+      spec as SandboxSpec & { imageSource?: SandboxImageSource }
+    ).imageSource;
+    // A custom inline `imageRef` sandbox is probed for its own writable root at
+    // create time and on every lazy re-attach. Persist a stable marker label so
+    // a *different* client instance (empty local cache) knows to re-probe.
+    const isCustomInlineImage =
+      typeof spec.image === "string" &&
+      spec.image.length > 0 &&
+      imageSource !== "managed";
+
     const labels: Record<string, string> = { ...(spec.labels ?? {}) };
+    if (isCustomInlineImage) {
+      labels["gg.imageRef"] = "1";
+    }
     const input: Record<string, unknown> = { labels };
     const resources = buildResources(spec.resources);
     if (resources) input.resources = resources;
@@ -451,9 +521,6 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
 
     let sandbox: SdkSandbox;
     if (typeof spec.image === "string" && spec.image.length > 0) {
-      const imageSource = (
-        spec as SandboxSpec & { imageSource?: SandboxImageSource }
-      ).imageSource;
       if (imageSource === "managed") {
         // A server-managed image resource id (`images/...`) provisions from an
         // existing image; the SDK rejects `resources` on that path, so it is
@@ -508,31 +575,11 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
     if (nonRootUser) mkdirOptions.user = nonRootUser;
 
     // A custom inline `imageRef` sandbox may declare its own writable root via
-    // `WORKSPACE_DIR`. Probe it best-effort; if the probe fails or reports a
-    // non-absolute/empty value, keep the kit's default workspace root.
+    // `WORKSPACE_DIR`; probe it strictly (no `$PWD` fallback) and fall back to
+    // the kit's default root when the variable is unset or non-absolute.
     let workspaceRoot = SANDBOX_WORKSPACE_ROOT;
-    const imageSource = (
-      spec as SandboxSpec & { imageSource?: SandboxImageSource }
-    ).imageSource;
-    if (
-      typeof spec.image === "string" &&
-      spec.image.length > 0 &&
-      imageSource !== "managed"
-    ) {
-      try {
-        const probe = await sandbox.run(
-          ["/bin/sh", "-c", 'printf "%s" "${WORKSPACE_DIR:-$PWD}"'],
-          mkdirOptions
-        );
-        if (probe.exitCode === 0) {
-          const candidate = (probe.stdout ?? "").trim();
-          if (candidate.startsWith("/")) {
-            workspaceRoot = path.posix.normalize(candidate);
-          }
-        }
-      } catch {
-        // Best effort: a sandbox that cannot report its root keeps the default.
-      }
+    if (isCustomInlineImage) {
+      workspaceRoot = await this.probeImageWorkspaceRoot(sandbox, nonRootUser);
     }
     this.workspaceRootById.set(id, workspaceRoot);
 
@@ -608,7 +655,7 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
     }
   ): Promise<CloudExecOutcome> {
     const sandbox = await this.requireSandbox(id);
-    const workspaceRoot = this.workspaceRootFor(id);
+    const workspaceRoot = await this.resolveWorkspaceRootFor(id, sandbox);
     const runOptions: {
       workingDir?: string;
       env?: Record<string, string>;
@@ -638,9 +685,8 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
     // timeout surfaces as the SDK's TimeoutError, which maps to a timed-out
     // outcome rather than a rejected promise.
     let result: SdkRunResult;
-    const mappedArgv = argv.map((arg) => remapWorkspaceArg(arg, workspaceRoot));
     try {
-      result = await sandbox.run(mappedArgv, runOptions, call);
+      result = await sandbox.run(argv, runOptions, call);
     } catch (err) {
       if (
         err instanceof TimeoutError ||
@@ -700,8 +746,9 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
   }
 
   async readFile(id: string, relPath: string): Promise<Uint8Array | string> {
-    const target = resolveWorkspacePath(relPath, this.workspaceRootFor(id));
     const sandbox = await this.requireSandbox(id);
+    const workspaceRoot = await this.resolveWorkspaceRootFor(id, sandbox);
+    const target = resolveWorkspacePath(relPath, workspaceRoot);
     return await sandbox.files.read(target);
   }
 
@@ -710,9 +757,9 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
     relPath: string,
     data: Uint8Array | string
   ): Promise<void> {
-    const workspaceRoot = this.workspaceRootFor(id);
-    const target = resolveWorkspacePath(relPath, workspaceRoot);
     const sandbox = await this.requireSandbox(id);
+    const workspaceRoot = await this.resolveWorkspaceRootFor(id, sandbox);
+    const target = resolveWorkspacePath(relPath, workspaceRoot);
     const parent = path.posix.dirname(target);
     if (parent && parent !== workspaceRoot && parent !== ".") {
       try {
@@ -732,9 +779,9 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
 
   async removeFile(id: string, relPath: string): Promise<void> {
     validateSyncPathOrThrow(relPath);
-    const workspaceRoot = this.workspaceRootFor(id);
-    const target = resolveWorkspacePath(relPath, workspaceRoot);
     const sandbox = await this.requireSandbox(id);
+    const workspaceRoot = await this.resolveWorkspaceRootFor(id, sandbox);
+    const target = resolveWorkspacePath(relPath, workspaceRoot);
     if (typeof sandbox.files.remove === "function") {
       // Only the SDK filesystem remove gets the not-found tolerance: removing an
       // already-absent file through it is not an error.
@@ -764,11 +811,11 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
   }
 
   async listFiles(id: string, root?: string): Promise<SyncFileEntry[]> {
-    const workspaceRoot = this.workspaceRootFor(id);
+    const sandbox = await this.requireSandbox(id);
+    const workspaceRoot = await this.resolveWorkspaceRootFor(id, sandbox);
     const rootPath = root
       ? resolveWorkspacePath(root, workspaceRoot)
       : workspaceRoot;
-    const sandbox = await this.requireSandbox(id);
     const entries = await collectSdkEntries(sandbox.files.all(rootPath));
 
     const result: SyncFileEntry[] = [];
