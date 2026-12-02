@@ -1092,24 +1092,40 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
         }
       };
 
+      // Flush every path the step has attempted so far into the committed dirty
+      // set. A sandbox destroyed or being destroyed mid-flight is gone for good,
+      // so its sync state is never re-recorded.
+      let attemptFailed = false;
+      const mergeTouchedIntoDirty = (): void => {
+        if (this.destroyedIds.has(id) || this.destroyingIds.has(id)) return;
+        const pending = this.dirtyPaths.get(id) ?? new Set<string>();
+        for (const relPath of touchedPaths) pending.add(relPath);
+        this.dirtyPaths.set(id, pending);
+      };
+
       const stepPromise = step();
       stepStarted = true;
       // Release the barrier only when the step itself settles, not when the
-      // timeout rejects this attempt.
-      void stepPromise.catch(() => {}).finally(onStepSettled);
+      // timeout rejects this attempt. If this attempt already failed/timed out,
+      // a background step that keeps running can touch MORE paths after the
+      // catch below has run; flush those extra paths before unblocking the next
+      // queued sync so none are silently dropped.
+      void stepPromise
+        .catch(() => {})
+        .finally(() => {
+          if (attemptFailed) {
+            mergeTouchedIntoDirty();
+          }
+          onStepSettled();
+        });
 
       try {
         await this.withHostSyncTimeout(stepPromise);
       } catch (err) {
         // The step failed or timed out (possibly after a partial upload or
         // delete): remember every path it touched so the next sync re-does them.
-        // A sandbox destroyed or being destroyed mid-flight is gone for good, so
-        // its sync state is never re-recorded.
-        if (!this.destroyedIds.has(id) && !this.destroyingIds.has(id)) {
-          const pending = this.dirtyPaths.get(id) ?? new Set<string>();
-          for (const relPath of touchedPaths) pending.add(relPath);
-          this.dirtyPaths.set(id, pending);
-        }
+        attemptFailed = true;
+        mergeTouchedIntoDirty();
         throw err;
       }
       // Never commit sync state for a sandbox destroyed while the step ran.

@@ -3318,15 +3318,20 @@ describe("FsHostWorktree: dot-dot-prefixed root entries and parent escapes", () 
 
 describe("FsHostWorktree: O_NONBLOCK guard for non-regular files", () => {
   it("rejects a FIFO without blocking the event loop on open", async () => {
-    if (process.platform === "win32") return;
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gg-fifo-"));
     try {
       const fifo = path.join(dir, "pipe");
-      try {
-        execFileSync("mkfifo", [fifo]);
-      } catch {
-        return; // mkfifo unavailable on this platform.
+      if (process.platform === "win32") {
+        // FIFOs are POSIX-only; a directory exercises the same non-regular
+        // entry rejection path without silently skipping the assertions.
+        fs.mkdirSync(fifo);
+        await assert.rejects(
+          () => new FsHostWorktree(dir).readFile("pipe"),
+          (err: unknown) => err instanceof SandboxSyncValidationError
+        );
+        return;
       }
+      execFileSync("mkfifo", [fifo]);
       const worktree = new FsHostWorktree(dir);
       // A blocking open would hang forever on a writer-less FIFO; O_NONBLOCK
       // lets the read reject as a non-regular file instead.
@@ -3560,6 +3565,152 @@ describe("DockerCloudSandboxBackend: destroy during upload does not commit sync 
       // The destroyed sandbox's sync state must never be re-committed.
       assert.equal(internal.syncedFileStates.has(box.id), false);
       assert.equal(internal.dirtyPaths.has(box.id), false);
+    } finally {
+      fs.rmSync(hostDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("DockerCloudSandboxBackend: post-timeout background sync", () => {
+  it("re-offers a path the background step touched only after the timeout rejected", async () => {
+    const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), "gg-post-timeout-"));
+    try {
+      fs.writeFileSync(path.join(hostDir, "a.ts"), "v1");
+      fs.writeFileSync(path.join(hostDir, "b.ts"), "v1");
+
+      class PausingClient extends FakeCloudClient {
+        inFlight = 0;
+        maxInFlight = 0;
+        private stall = false;
+        private release!: () => void;
+        private gate: Promise<void> = Promise.resolve();
+
+        arm(): void {
+          this.gate = new Promise<void>((resolve) => {
+            this.release = resolve;
+          });
+          this.stall = true;
+        }
+
+        open(): void {
+          this.stall = false;
+          this.release();
+        }
+
+        override async writeFile(
+          id: string,
+          p: string,
+          data: Uint8Array | string
+        ): Promise<void> {
+          // Pause only the first upload (a.ts) past the sync timeout; the
+          // background step reaches b.ts only after the timeout already
+          // rejected the caller.
+          if (this.stall && p === "a.ts") {
+            this.inFlight += 1;
+            this.maxInFlight = Math.max(this.maxInFlight, this.inFlight);
+            await this.gate;
+            this.inFlight -= 1;
+          }
+          return super.writeFile(id, p, data);
+        }
+      }
+
+      const client = new PausingClient();
+      const backend = new DockerCloudSandboxBackend({
+        client,
+        probes: allProbesPass(),
+        networkPolicy: buildRunNetworkPolicy("run-post-timeout"),
+        // A tiny timeout so the test finishes in ~25ms rather than 60s.
+        syncTimeoutMs: 25,
+      });
+
+      const box = await backend.create({
+        idempotencyKey: "post-timeout",
+        image: PINNED_IMAGE,
+        workspace: { mode: "bind", hostPath: hostDir, mountAt: "/workspace" },
+      });
+
+      const internal = backend as unknown as {
+        syncedFileStates: Map<string, Map<string, { hash: string }>>;
+        dirtyPaths: Map<string, Set<string>>;
+      };
+
+      // The create-time sync committed v1 hashes for both files.
+      const states = internal.syncedFileStates.get(box.id)!;
+      assert.ok(states.has("a.ts"));
+      assert.ok(states.has("b.ts"));
+
+      // Both files change; the a.ts upload stalls so the sync times out while
+      // the background step is still in flight.
+      fs.writeFileSync(path.join(hostDir, "a.ts"), "v2");
+      fs.writeFileSync(path.join(hostDir, "b.ts"), "v2");
+      client.arm();
+
+      const first = box.run({ argv: ["true"] });
+      // Attach a handler immediately so the rejection is never unhandled.
+      const firstOutcome = first.then(
+        () => ({ ok: true as const, err: undefined }),
+        (err: unknown) => ({ ok: false as const, err })
+      );
+      let spins = 0;
+      while (client.inFlight === 0 && spins < 500) {
+        await new Promise((r) => setTimeout(r, 1));
+        spins += 1;
+      }
+      assert.ok(client.inFlight >= 1, "a.ts upload should be in flight");
+
+      // The sync-timeout timer is unref'd, so a ref'd wait keeps the event loop
+      // alive long enough for the timeout to reject the caller.
+      await new Promise((r) => setTimeout(r, 80));
+      const outcome = await firstOutcome;
+      assert.equal(outcome.ok, false);
+      assert.match(String((outcome.err as Error).message), /timed out/);
+      assert.equal(client.maxInFlight, 1);
+
+      // Immediately after the timeout only the paused path is known dirty; b.ts
+      // has not been reached by the still-running background step yet.
+      assert.ok(internal.dirtyPaths.get(box.id)?.has("a.ts"));
+      assert.equal(internal.dirtyPaths.get(box.id)?.has("b.ts"), false);
+
+      // Release the paused upload: the background step now uploads a.ts, then
+      // b.ts, then settles — flushing b.ts into dirtyPaths before the barrier is
+      // released for the next queued sync.
+      client.open();
+      let flushes = 0;
+      while (!internal.dirtyPaths.get(box.id)?.has("b.ts") && flushes < 600) {
+        await new Promise((r) => setTimeout(r, 5));
+        flushes += 1;
+      }
+      assert.ok(
+        internal.dirtyPaths.get(box.id)?.has("b.ts"),
+        "b.ts must be merged into dirtyPaths after the background step settles"
+      );
+      // The background step genuinely uploaded b.ts to "v2".
+      assert.equal(
+        Buffer.from(
+          client.files.get(box.id)!.get("b.ts") as Uint8Array
+        ).toString(),
+        "v2"
+      );
+
+      // Revert both files to the create-time v1 content, matching the committed
+      // syncedFileStates hash. Without the post-timeout merge only a.ts would be
+      // re-offered, so a re-upload of b.ts proves it was made dirty too.
+      fs.writeFileSync(path.join(hostDir, "a.ts"), "v1");
+      fs.writeFileSync(path.join(hostDir, "b.ts"), "v1");
+
+      const before = client.writtenPaths.length;
+      await box.run({ argv: ["true"] });
+      const reuploaded = client.writtenPaths.slice(before);
+      assert.ok(reuploaded.includes("a.ts"), "a.ts must be re-uploaded");
+      assert.ok(reuploaded.includes("b.ts"), "b.ts must be re-uploaded");
+      // The next sync converges: both files now report v1 hashes.
+      assert.equal(
+        Buffer.from(
+          client.files.get(box.id)!.get("b.ts") as Uint8Array
+        ).toString(),
+        "v1"
+      );
     } finally {
       fs.rmSync(hostDir, { recursive: true, force: true });
     }
