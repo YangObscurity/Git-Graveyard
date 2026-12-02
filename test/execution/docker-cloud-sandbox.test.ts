@@ -1305,6 +1305,17 @@ class MockSdkSandbox implements SdkSandbox {
    * its default workspace root).
    */
   workspaceDirProbe: string | null = null;
+  /**
+   * Number of initial `WORKSPACE_DIR` probes that should fail before the probe
+   * starts succeeding. Models a transient probe failure (e.g. a flaky
+   * transport) during lazy re-attach.
+   */
+  workspaceDirProbeFailures = 0;
+  /**
+   * When true, a scripted probe failure rejects (a transport/throw error);
+   * otherwise the probe returns a non-zero exit code.
+   */
+  workspaceDirProbeThrows = false;
   private readonly stored = new Map<string, Uint8Array>();
 
   constructor(name: string, labels: Record<string, string>) {
@@ -1366,6 +1377,13 @@ class MockSdkSandbox implements SdkSandbox {
       typeof argv[2] === "string" &&
       argv[2].includes("WORKSPACE_DIR")
     ) {
+      if (this.workspaceDirProbeFailures > 0) {
+        this.workspaceDirProbeFailures -= 1;
+        if (this.workspaceDirProbeThrows) {
+          throw new Error("transient WORKSPACE_DIR probe failure");
+        }
+        return { exitCode: 1, stdout: "", stderr: "probe failed\n" };
+      }
       return { exitCode: 0, stdout: this.workspaceDirProbe, stderr: "" };
     }
     if (argv[0] === "fail") {
@@ -2201,6 +2219,147 @@ describe("DockerSandboxesSdkClient: inline imageRef workspace root probing", () 
     assert.equal(countProbes(), probesBefore + 1);
   });
 });
+
+describe("DockerSandboxesSdkClient: reserved label stripping and transient probe retry", () => {
+  const countWorkspaceProbes = (sandbox: MockSdkSandbox): number =>
+    sandbox.runs.filter(
+      (r) =>
+        r.argv[0] === "/bin/sh" &&
+        typeof r.argv[2] === "string" &&
+        r.argv[2].includes("WORKSPACE_DIR")
+    ).length;
+
+  it("strips a spoofed gg.imageRef label from a kit sandbox and never probes it", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "spoof-kit",
+      // A caller tries to spoof the reserved marker to force a probe on a kit
+      // sandbox that has no custom image root at all.
+      labels: { "gg.imageRef": "1", team: "alpha" },
+      network: { default: "deny", allow: [] },
+    });
+    const sandbox = sdk.sandboxes.get(id)!;
+    // The reserved marker is stripped from the sandbox's persisted labels...
+    assert.equal(sandbox.labels["gg.imageRef"], undefined);
+    // ...and from the create input labels (the unrelated label survives).
+    const sentLabels = (
+      sdk.launched[0].input as { labels?: Record<string, string> }
+    ).labels;
+    assert.equal(sentLabels?.["gg.imageRef"], undefined);
+    assert.equal(sentLabels?.team, "alpha");
+
+    // A fresh client re-attaching must NOT probe WORKSPACE_DIR: the stripped
+    // label means the sandbox keeps the default workspace root.
+    const fresh = new DockerSandboxesSdkClient({ sdk });
+    await fresh.writeFile(id, "notes.txt", "hi");
+    assert.equal(countWorkspaceProbes(sandbox), 0);
+    assert.ok(
+      sandbox.storedPaths().includes(`${SANDBOX_WORKSPACE_ROOT}/notes.txt`)
+    );
+  });
+
+  it("strips a spoofed gg.imageRef label from a managed-image sandbox and never probes it", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "spoof-managed",
+      image: "images/custom-1",
+      imageSource: "managed",
+      labels: { "gg.imageRef": "1" },
+      network: { default: "deny", allow: [] },
+    });
+    const sandbox = sdk.sandboxes.get(id)!;
+    assert.equal(sandbox.labels["gg.imageRef"], undefined);
+    const created = sdk.created[0] as { labels?: Record<string, string> };
+    assert.equal(created.labels?.["gg.imageRef"], undefined);
+
+    const fresh = new DockerSandboxesSdkClient({ sdk });
+    await fresh.exec(id, ["echo", "hi"]);
+    assert.equal(countWorkspaceProbes(sandbox), 0);
+  });
+
+
+  it("does not cache a transient (thrown) re-attach probe failure and retries cleanly", async () => {
+    const sdk = new MockSandboxesSdk();
+    sdk.workspaceDirProbe = "/app";
+    const creator = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await creator.createSandbox({
+      idempotencyKey: "retry-probe-throw",
+      image: "example.com/custom/agent:9",
+      network: { default: "deny", allow: [] },
+    });
+    const sandbox = sdk.sandboxes.get(id)!;
+    assert.equal(sandbox.labels["gg.imageRef"], "1");
+
+    const fresh = new DockerSandboxesSdkClient({ sdk });
+    const freshCache = (
+      fresh as unknown as { workspaceRootById: Map<string, string> }
+    ).workspaceRootById;
+    assert.equal(freshCache.has(id), false);
+
+    // Script the next probes to reject transiently (a flaky transport); each
+    // of the three operations below triggers its own failing probe.
+    sandbox.workspaceDirProbeThrows = true;
+    sandbox.workspaceDirProbeFailures = 3;
+
+    await assert.rejects(() => fresh.readFile(id, "notes.txt"));
+    // The failure must not have poisoned the cache with a fallback root...
+    assert.equal(freshCache.has(id), false);
+    await assert.rejects(() => fresh.writeFile(id, "notes.txt", "x"));
+    assert.equal(freshCache.has(id), false);
+    await assert.rejects(() => fresh.exec(id, ["ls"]));
+    assert.equal(freshCache.has(id), false);
+
+    // The transient error clears; the very next call re-probes and caches /app.
+    sandbox.workspaceDirProbeThrows = false;
+    sandbox.workspaceDirProbeFailures = 0;
+    const probesBefore = countWorkspaceProbes(sandbox);
+    await fresh.writeFile(id, "notes.txt", "hello");
+    assert.equal(countWorkspaceProbes(sandbox), probesBefore + 1);
+    assert.equal(freshCache.get(id), "/app");
+    assert.ok(sandbox.storedPaths().includes("/app/notes.txt"));
+
+    const bytes = await fresh.readFile(id, "notes.txt");
+    assert.equal(Buffer.from(bytes as Uint8Array).toString(), "hello");
+    // The root is now cached, so no further probes run for readFile.
+    assert.equal(countWorkspaceProbes(sandbox), probesBefore + 1);
+  });
+
+  it("does not cache a transient (non-zero exit) re-attach probe failure and retries cleanly", async () => {
+    const sdk = new MockSandboxesSdk();
+    sdk.workspaceDirProbe = "/app";
+    const creator = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await creator.createSandbox({
+      idempotencyKey: "retry-probe-exit",
+      image: "example.com/custom/agent:10",
+      network: { default: "deny", allow: [] },
+    });
+    const sandbox = sdk.sandboxes.get(id)!;
+
+    const fresh = new DockerSandboxesSdkClient({ sdk });
+    const freshCache = (
+      fresh as unknown as { workspaceRootById: Map<string, string> }
+    ).workspaceRootById;
+
+    // Script the next probe to fail with a non-zero exit code.
+    sandbox.workspaceDirProbeThrows = false;
+    sandbox.workspaceDirProbeFailures = 1;
+
+    await assert.rejects(() => fresh.exec(id, ["ls"]));
+    assert.equal(freshCache.has(id), false);
+
+    // The transient error clears; the next call re-probes and reads /app.
+    sandbox.workspaceDirProbeFailures = 0;
+    const probesBefore = countWorkspaceProbes(sandbox);
+    await fresh.writeFile(id, "notes.txt", "hello");
+    assert.equal(freshCache.get(id), "/app");
+    assert.equal(countWorkspaceProbes(sandbox), probesBefore + 1);
+    const bytes = await fresh.readFile(id, "notes.txt");
+    assert.equal(Buffer.from(bytes as Uint8Array).toString(), "hello");
+  });
+});
+
 
 describe("cloud sandbox image digest-pinning validation", () => {
   const PINNED = PINNED_IMAGE;

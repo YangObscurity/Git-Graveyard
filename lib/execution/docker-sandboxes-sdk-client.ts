@@ -417,11 +417,18 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
    * to `$PWD`, so an image that leaves the variable unset keeps the default
    * `SANDBOX_WORKSPACE_ROOT` rather than the (possibly unwritable) login dir.
    * Only a non-empty, absolute result is adopted.
+   *
+   * By default a transient probe failure (a thrown transport error or a
+   * non-zero exit code) returns `undefined` so the caller can choose whether to
+   * cache the outcome. Passing `{ throwOnFailure: true }` instead surfaces the
+   * failure, which lets the lazy re-attach path refuse to poison its cache with
+   * a fallback root and retry the probe on the very next operation.
    */
   private async probeImageWorkspaceRoot(
     sandbox: SdkSandbox,
-    nonRootUser?: string
-  ): Promise<string> {
+    nonRootUser?: string,
+    options?: { throwOnFailure?: boolean }
+  ): Promise<string | undefined> {
     const probeOptions: { user?: string } = {};
     if (nonRootUser) probeOptions.user = nonRootUser;
     try {
@@ -434,11 +441,17 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
         if (candidate.startsWith("/")) {
           return path.posix.normalize(candidate);
         }
+        return SANDBOX_WORKSPACE_ROOT;
       }
-    } catch {
-      // Best effort: a sandbox that cannot report its root keeps the default.
+      if (options?.throwOnFailure) {
+        throw new Error(
+          `WORKSPACE_DIR probe failed with exit code ${probe.exitCode}`
+        );
+      }
+    } catch (err) {
+      if (options?.throwOnFailure) throw err;
     }
-    return SANDBOX_WORKSPACE_ROOT;
+    return undefined;
   }
 
   /**
@@ -455,12 +468,15 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
     if (cached !== undefined) return cached;
     const labels = sandbox.core?.labels ?? this.labelsById.get(id);
     if (labels?.["gg.imageRef"] === "1") {
+      // A transient probe failure must NOT be cached as a fallback root; throw
+      // instead so the next operation retries the probe from a clean cache.
       const root = await this.probeImageWorkspaceRoot(
         sandbox,
-        this.nonRootUserById.get(id)
+        this.nonRootUserById.get(id),
+        { throwOnFailure: true }
       );
-      this.workspaceRootById.set(id, root);
-      return root;
+      this.workspaceRootById.set(id, root!);
+      return root!;
     }
     this.workspaceRootById.set(id, SANDBOX_WORKSPACE_ROOT);
     return SANDBOX_WORKSPACE_ROOT;
@@ -501,6 +517,9 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
       imageSource !== "managed";
 
     const labels: Record<string, string> = { ...(spec.labels ?? {}) };
+    // Never let callers spoof the reserved imageRef marker label on a kit or
+    // managed-image sandbox; only the actual inline imageRef branch sets it.
+    delete labels["gg.imageRef"];
     if (isCustomInlineImage) {
       labels["gg.imageRef"] = "1";
     }
@@ -579,9 +598,19 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
     // the kit's default root when the variable is unset or non-absolute.
     let workspaceRoot = SANDBOX_WORKSPACE_ROOT;
     if (isCustomInlineImage) {
-      workspaceRoot = await this.probeImageWorkspaceRoot(sandbox, nonRootUser);
+      const probed = await this.probeImageWorkspaceRoot(sandbox, nonRootUser, {
+        throwOnFailure: false,
+      });
+      if (probed !== undefined) {
+        workspaceRoot = probed;
+        this.workspaceRootById.set(id, probed);
+      }
+      // A transient probe failure at create time (probed === undefined) keeps
+      // the default root for the best-effort `mkdir -p` but is deliberately NOT
+      // cached, so the first real file/exec op retries the probe cleanly.
+    } else {
+      this.workspaceRootById.set(id, SANDBOX_WORKSPACE_ROOT);
     }
-    this.workspaceRootById.set(id, workspaceRoot);
 
     // Ensure the workspace directory exists before any sync or exec.
     try {
