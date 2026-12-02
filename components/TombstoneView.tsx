@@ -19,6 +19,7 @@ import { ExhumeView } from "./ExhumeView";
 import { Mascot } from "./ui/Mascot";
 import { StateGlyph } from "./ui/StateGlyph";
 import { StatusPill } from "./ui/StatusPill";
+import { StageActionBar } from "./ui/StageActionBar";
 import { GlossedTerm } from "@/components/GlossedTerm";
 
 function NotAvailable({ reason }: { reason: string }) {
@@ -347,6 +348,34 @@ export function TombstoneView({
       data-ui-variant={isAlive ? "alive" : "dead"}
       className="crypt-enter space-y-8 font-mono text-[var(--fg-parchment)]"
     >
+      <StageActionBar
+        testId="tombstone-next-step"
+        stepLabel="Step 2 of 5 · Tombstone"
+        tone={attachedRunId ? "amber" : "purple"}
+        statusText={
+          attachedRunId
+            ? "Autopsy complete. Follow live Exhume progress below."
+            : "Autopsy complete. Inspect signals below, then run Exhume to start repair."
+        }
+        primaryAction={
+          <a
+            href="#exhume-section"
+            className="crypt-btn-primary crypt-btn-sm rounded-xl whitespace-nowrap"
+          >
+            {attachedRunId ? "Jump to Exhume progress ↓" : "Next: Exhume repo ↓"}
+          </a>
+        }
+        secondaryAction={
+          <Link
+            href="/replay"
+            transitionTypes={["ritual-forward"]}
+            className="crypt-btn-ghost crypt-btn-sm rounded-xl whitespace-nowrap"
+          >
+            Watch Replay
+          </Link>
+        }
+      />
+
       {/* Ceremonial Arched Headstone Hero */}
       <header className="crypt-headstone has-fog overflow-hidden space-y-5">
         <div className="crypt-fog" aria-hidden="true" />

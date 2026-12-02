@@ -1,0 +1,383 @@
+/**
+ * UX stage-flow guidance: the unified StageActionBar plus the per-stage wiring
+ * of its step label, status sentence and Next Step CTA.
+ *
+ * Rendered with renderToStaticMarkup (no DOM, no network). The ready/adopted
+ * states are reached through the initial props each screen exposes, and phase
+ * transitions are driven by the run's own event log.
+ */
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+
+import {
+  StageActionBar,
+  type StageActionBarTone,
+  type StageActionBarProps,
+} from "@/components/ui/StageActionBar";
+import { TombstoneView } from "@/components/TombstoneView";
+import { ExhumeView } from "@/components/ExhumeView";
+import { PactEditor } from "@/components/PactEditor";
+import { LegionDashboard } from "@/components/LegionDashboard";
+import { ReliquaryView } from "@/components/ReliquaryView";
+import type { AutopsyResult } from "@/lib/grimoire/autopsy";
+import type { PactTask } from "@/lib/pact/pact-parser";
+import { routes } from "@/lib/ui/run-routes";
+import type { RunEvent } from "@/lib/ui/run-model";
+
+function render(el: React.ReactElement): string {
+  return renderToStaticMarkup(el);
+}
+
+function makeAutopsy(overrides: Partial<AutopsyResult> = {}): AutopsyResult {
+  const base = {
+    status: "dead",
+    reasons: ["archived"],
+    deadReasons: ["archived"],
+    cause: "Repository is archived.",
+    lastWords: "final commit",
+    lastWordsRaw: "final commit",
+    lastWordsEscaped: "final commit",
+    escapedLastWords: "final commit",
+    lifespanYears: 3,
+    yearsDead: 1,
+    asOf: "2024-11-15T12:00:00.000Z",
+    receipts: [],
+    signalChips: { M1: [], M2: [], M3: [], M4: [], M5: [], M6: [] },
+    chipsByRule: { M1: [], M2: [], M3: [], M4: [], M5: [], M6: [] },
+    chips: [],
+    groupedChips: [],
+    fullName: "octocat/legacy",
+    full_name: "octocat/legacy",
+    defaultBranch: "main",
+    default_branch: "main",
+    sha: "abcdef1234567",
+    stars: 10,
+    forks: 2,
+    languages: ["JavaScript"],
+    disclaimer: "Instant verdict is rule-based and has not run your code.",
+    verdict: {
+      status: "dead",
+      deadReasons: ["archived"],
+      reasons: ["archived"],
+      lifespanYears: 3,
+      yearsDead: 1,
+      asOf: "2024-11-15T12:00:00.000Z",
+    },
+  } as unknown as AutopsyResult;
+  return { ...base, ...overrides };
+}
+
+function makeTasks(): PactTask[] {
+  return [
+    {
+      id: "T1",
+      title: "Fix npm test crash",
+      role: "soul-stitcher",
+      dependencies: [],
+      depends: [],
+      dependsOn: [],
+      files: ["lib/index.js"],
+      filesInScope: ["lib/index.js"],
+      acceptanceCommand: "npm test",
+      accept: "npm test",
+      hard: false,
+      hardFlag: false,
+      hardRaw: "no",
+      rules: ["M1"],
+      ruleIds: ["M1"],
+      line: 1,
+    },
+  ];
+}
+
+function legionEvent(
+  partial: Partial<RunEvent> & { kind: string; seq: number }
+): RunEvent {
+  return {
+    ts: 1_000 + partial.seq * 1000,
+    actor: "system",
+    data: {},
+    ...partial,
+  } as RunEvent;
+}
+
+// ---------------------------------------------------------------------------
+// 1. StageActionBar: unit rendering + tones
+// ---------------------------------------------------------------------------
+
+describe("StageActionBar rendering", () => {
+  const tones: StageActionBarTone[] = ["purple", "emerald", "amber", "neutral"];
+  const accents: Record<StageActionBarTone, string> = {
+    emerald: "--state-risen-border",
+    amber: "--arcane-amber-border",
+    purple: "--spectral-violet-border",
+    neutral: "--border-engraved",
+  };
+
+  it("renders the step badge, the one-sentence status and both clusters", () => {
+    const html = render(
+      <StageActionBar
+        testId="stage-bar"
+        stepLabel="Step 2 of 5 · Tombstone"
+        statusText="Autopsy complete. Inspect signals below."
+        tone="emerald"
+        primaryAction={
+          <a href="#exhume-section" className="crypt-btn-primary">
+            Next
+          </a>
+        }
+        secondaryAction={
+          <a href="/replay" className="crypt-btn-ghost">
+            Watch
+          </a>
+        }
+      />
+    );
+    assert.ok(html.includes('data-testid="stage-bar"'));
+    assert.ok(html.includes('data-ui-element="stage-action-bar"'));
+    assert.ok(html.includes('data-ui-variant="emerald"'));
+    assert.ok(html.includes("Step 2 of 5 · Tombstone"));
+    assert.ok(html.includes("Autopsy complete. Inspect signals below."));
+    assert.ok(html.includes('href="#exhume-section"'));
+    assert.ok(html.includes('href="/replay"'));
+    assert.ok(html.includes("crypt-panel-engraved"));
+    assert.ok(html.includes("crypt-btn-primary"));
+    assert.ok(html.includes("crypt-btn-ghost"));
+  });
+
+  it("matches each tone to its left accent rail and badge colours", () => {
+    for (const tone of tones) {
+      const html = render(
+        <StageActionBar stepLabel="Step 4 of 5" statusText="Working." tone={tone} />
+      );
+      assert.ok(html.includes(`data-ui-variant="${tone}"`), `variant ${tone}`);
+      assert.ok(
+        html.includes(accents[tone]),
+        `${tone} must use its tone-matched accent`
+      );
+    }
+  });
+
+  it("defaults to the neutral tone and renders without any action", () => {
+    const props: StageActionBarProps = {
+      stepLabel: "Step 1 of 5 · Gate",
+      statusText: "Nothing to do here.",
+    };
+    const html = render(<StageActionBar {...props} />);
+    assert.ok(html.includes('data-ui-variant="neutral"'));
+    assert.ok(html.includes("Nothing to do here."));
+    assert.ok(html.includes("crypt-panel-engraved"));
+    // A bar with no action must not invent a CTA.
+    assert.ok(!html.includes("crypt-btn-primary"));
+    assert.ok(!html.includes("crypt-btn-ghost"));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 2. TombstoneView & ExhumeView: the Step 2 hand-off
+// ---------------------------------------------------------------------------
+
+describe("TombstoneView -> Exhume Step 2 guidance", () => {
+  it("anchors the tombstone Next Step to the Exhume section", () => {
+    const html = render(
+      <TombstoneView
+        owner="octocat"
+        repo="legacy"
+        initialAutopsy={makeAutopsy()}
+      />
+    );
+    assert.ok(html.includes('data-testid="tombstone-next-step"'));
+    assert.ok(html.includes('href="#exhume-section"'));
+    assert.ok(html.includes("Next: Exhume repo"));
+    assert.ok(html.includes("Watch Replay"));
+    assert.ok(html.includes("Step 2 of 5 · Tombstone"));
+    // The anchor must resolve to a real target on the page.
+    assert.ok(html.includes('id="exhume-section"'));
+  });
+
+  it("switches to the amber follow-progress copy once a run is attached", () => {
+    const html = render(
+      <TombstoneView
+        owner="octocat"
+        repo="legacy"
+        initialAutopsy={makeAutopsy()}
+        searchParams={{ run: "run-attached" }}
+      />
+    );
+    assert.ok(html.includes('data-testid="tombstone-next-step"'));
+    assert.ok(
+      html.includes("Autopsy complete. Follow live Exhume progress below.")
+    );
+    assert.ok(html.includes("Jump to Exhume progress"));
+  });
+
+  it("gives ExhumeView its own #exhume-section anchor", () => {
+    const html = render(
+      <ExhumeView repoUrl="https://github.com/octocat/legacy" sha="abcdef1" />
+    );
+    assert.ok(html.includes('data-testid="exhume-section"'));
+    assert.ok(html.includes('id="exhume-section"'));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 3. PactEditor: Step 3 review + approved states
+// ---------------------------------------------------------------------------
+
+describe("PactEditor Step 3 guidance", () => {
+  it("wires the editable review bar to the approve action", () => {
+    const html = render(
+      <PactEditor
+        runId="run-pact-review"
+        initialData={{
+          pactVersion: 1,
+          phase: "pact_review",
+          status: "ready",
+          tasks: makeTasks(),
+          markdown: "# Tasks",
+        }}
+      />
+    );
+    assert.ok(html.includes('data-testid="pact-next-step"'));
+    assert.ok(html.includes("Step 3 of 5 · Review Pact"));
+    assert.ok(
+      html.includes(
+        "Review or edit planned tasks below, then seal the Pact to launch the Legion."
+      )
+    );
+    assert.ok(html.includes('data-testid="pact-topbar-approve"'));
+    assert.ok(html.includes("Next: Seal &amp; Approve Pact"));
+    // The original approve control stays intact below.
+    assert.ok(html.includes('data-testid="pact-btn-approve"'));
+  });
+
+  it("shows the approved emerald bar once the Pact is sealed", () => {
+    const html = render(
+      <PactEditor
+        runId="run-pact-approved"
+        initialData={{
+          pactVersion: 2,
+          phase: "legion",
+          status: "approved",
+          tasks: makeTasks(),
+          markdown: "# Tasks",
+        }}
+      />
+    );
+    assert.ok(html.includes('data-testid="pact-next-step"'));
+    assert.ok(html.includes("Step 3 of 5 · Pact Approved"));
+    assert.ok(
+      html.includes(
+        "The repair Pact is sealed. Continue to the Legion to watch Skeletons execute it."
+      )
+    );
+    assert.ok(html.includes("Continue to Legion"));
+    assert.ok(html.includes(`href="${routes.legion("run-pact-approved")}"`));
+    // The pre-existing continue link remains below, untouched.
+    assert.ok(html.includes('data-testid="pact-continue-to-legion"'));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 4. LegionDashboard: Step 4 running + done ordering
+// ---------------------------------------------------------------------------
+
+describe("LegionDashboard Step 4 guidance", () => {
+  it("renders the Legion Active bar while running with nothing to decide", () => {
+    const html = render(
+      <LegionDashboard
+        runId="run-legion-live"
+        initialEvents={[
+          legionEvent({ kind: "run.phase", seq: 1, data: { phase: "legion" } }),
+        ]}
+      />
+    );
+    assert.ok(html.includes('data-testid="legion-next-step"'));
+    assert.ok(html.includes("Step 4 of 5 · Legion Active"));
+    assert.ok(
+      html.includes(
+        "Skeletons are repairing the repository in an isolated sandbox. No action needed right now."
+      )
+    );
+  });
+
+  it("escalates to the amber Action Needed bar with a jump CTA", () => {
+    const html = render(
+      <LegionDashboard
+        runId="run-legion-attn"
+        initialEvents={[
+          legionEvent({ kind: "run.phase", seq: 1, data: { phase: "legion" } }),
+          legionEvent({
+            kind: "approval.requested",
+            seq: 2,
+            skeletonId: "sk-1",
+            data: { approvalId: "ap-1", argv: ["npm", "test"] },
+          }),
+        ]}
+      />
+    );
+    assert.ok(html.includes('data-testid="legion-next-step"'));
+    assert.ok(html.includes("Step 4 of 5 · Action Needed"));
+    assert.ok(html.includes("1 pending item"));
+    assert.ok(html.includes("Jump to Needs you"));
+    // The existing inbox badge is preserved.
+    assert.ok(html.includes('data-testid="legion-inbox-badge"'));
+  });
+
+  it("pins the done banner above the replay stage once the run finishes", () => {
+    const html = render(
+      <LegionDashboard
+        runId="run-legion-done"
+        initialEvents={[
+          legionEvent({ kind: "run.phase", seq: 1, data: { phase: "legion" } }),
+          legionEvent({
+            kind: "task.state",
+            seq: 2,
+            data: { taskId: "T1", state: "done", dependencies: [] },
+          }),
+          legionEvent({
+            kind: "run.done",
+            seq: 3,
+            data: { outcome: "resurrected" },
+          }),
+        ]}
+      />
+    );
+    const bannerIndex = html.indexOf('data-testid="legion-done-banner"');
+    const stageIndex = html.indexOf('data-testid="legion-stage"');
+    assert.ok(bannerIndex > -1, "done banner must render");
+    assert.ok(stageIndex > -1, "replay stage must render");
+    assert.ok(
+      bannerIndex < stageIndex,
+      "the Reliquary CTA banner must come before the replay stage"
+    );
+    assert.ok(html.includes("Open the Reliquary"));
+    // Once done, the running guidance bar is gone.
+    assert.ok(!html.includes('data-testid="legion-next-step"'));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 5. ReliquaryView: Step 5 finish states
+// ---------------------------------------------------------------------------
+
+describe("ReliquaryView Step 5 guidance", () => {
+  it("links the Step 5 bar to the replay and back to the Gate", () => {
+    const html = render(
+      <ReliquaryView runId="run-reliquary" outcome="resurrected" />
+    );
+    assert.ok(html.includes('data-testid="reliquary-next-step"'));
+    assert.ok(html.includes("Step 5 of 5 · Reliquary"));
+    assert.ok(
+      html.includes(
+        "Resurrection artifacts are ready. Review the diff, download patches, or watch the full replay."
+      )
+    );
+    assert.ok(html.includes(`href="${routes.replay("run-reliquary")}"`));
+    assert.ok(html.includes(`href="${routes.gate()}"`));
+    assert.ok(html.includes("Watch Replay"));
+    assert.ok(html.includes("Resurrect Another Repo"));
+  });
+});

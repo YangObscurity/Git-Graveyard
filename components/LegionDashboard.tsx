@@ -36,6 +36,7 @@ import { TaskTable } from "./TaskTable";
 import { SealBadge } from "./ui/SealBadge";
 import { StateGlyph } from "./ui/StateGlyph";
 import { StatusPill } from "./ui/StatusPill";
+import { StageActionBar } from "./ui/StageActionBar";
 
 export interface LegionDashboardHandlers {
   handlePauseRun: () => Promise<void>;
@@ -538,6 +539,64 @@ export function LegionDashboard({
         }
       />
 
+      {/* Run concluded: keep the Reliquary CTA at the very top of the viewport */}
+      {isDone ? (
+        <div
+          data-testid="legion-done-banner"
+          className={`crypt-panel-engraved rounded-2xl ${doneAccent.border} p-5 sm:p-6 space-y-3`}
+        >
+          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+            <div className="flex items-start gap-3.5">
+              <SealBadge
+                variant={outcome.tone === "emerald" ? "check" : "shield"}
+                size={32}
+                className="mt-0.5 shrink-0"
+              />
+              <div>
+                <h2 className="t-h2 text-lg sm:text-xl font-bold text-[var(--fg-bone)]">
+                  Run Concluded ({outcome.label})
+                </h2>
+                <p className="text-sm text-[var(--fg-ash)] mt-1">
+                  The run has ended. The cards below remain readable.
+                </p>
+              </div>
+            </div>
+            <div>
+              <Link
+                href={routes.relic(runId)}
+                transitionTypes={["ritual-forward"]}
+                className="crypt-btn-primary"
+              >
+                Open the Reliquary
+              </Link>
+            </div>
+          </div>
+        </div>
+      ) : needsUserCount > 0 ? (
+        <StageActionBar
+          testId="legion-next-step"
+          stepLabel="Step 4 of 5 · Action Needed"
+          tone="amber"
+          statusText={`${needsUserCount} pending item${needsUserCount === 1 ? "" : "s"} waiting for your decision below.`}
+          primaryAction={
+            <button
+              type="button"
+              onClick={() => scrollToNeedsYouSlot()}
+              className="crypt-btn-primary crypt-btn-sm rounded-xl whitespace-nowrap"
+            >
+              Jump to Needs you ↓
+            </button>
+          }
+        />
+      ) : (
+        <StageActionBar
+          testId="legion-next-step"
+          stepLabel="Step 4 of 5 · Legion Active"
+          tone="purple"
+          statusText="Skeletons are repairing the repository in an isolated sandbox. No action needed right now."
+        />
+      )}
+
       {phase !== "queued" && streamEvents.length > 0 && (
         <section data-testid="legion-stage" aria-label="Live run stage">
           <ReplayStage
@@ -678,41 +737,6 @@ export function LegionDashboard({
           >
             Open the Pact
           </Link>
-        </div>
-      )}
-
-      {/* Run concluded: offer "Open the Reliquary" */}
-      {isDone && (
-        <div
-          data-testid="legion-done-banner"
-          className={`crypt-panel-engraved rounded-2xl ${doneAccent.border} p-5 sm:p-6 space-y-3`}
-        >
-          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-            <div className="flex items-start gap-3.5">
-              <SealBadge
-                variant={outcome.tone === "emerald" ? "check" : "shield"}
-                size={32}
-                className="mt-0.5 shrink-0"
-              />
-              <div>
-                <h2 className="t-h2 text-lg sm:text-xl font-bold text-[var(--fg-bone)]">
-                  Run Concluded ({outcome.label})
-                </h2>
-                <p className="text-sm text-[var(--fg-ash)] mt-1">
-                  The run has ended. The cards below remain readable.
-                </p>
-              </div>
-            </div>
-            <div>
-              <Link
-                href={routes.relic(runId)}
-                transitionTypes={["ritual-forward"]}
-                className="crypt-btn-primary"
-              >
-                Open the Reliquary
-              </Link>
-            </div>
-          </div>
         </div>
       )}
 

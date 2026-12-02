@@ -269,6 +269,7 @@ export function ExhumeView({
 
   return (
     <section
+      id="exhume-section"
       data-testid="exhume-section"
       data-ui-element="exhume-view"
       data-ui-state={exhumeUiState}

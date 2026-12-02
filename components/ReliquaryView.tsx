@@ -10,6 +10,7 @@ import { describeOutcome, repoFromUrl, routes } from "@/lib/ui/run-routes";
 import { SealBadge } from "@/components/ui/SealBadge";
 import { StateGlyph } from "@/components/ui/StateGlyph";
 import { StatusPill } from "@/components/ui/StatusPill";
+import { StageActionBar } from "@/components/ui/StageActionBar";
 import {
   ReliquaryBeforeAfterTable,
   type BeforeAfterRowData,
@@ -1050,6 +1051,31 @@ export function ReliquaryView({
       data-ui-element="reliquary-view"
       data-ui-state={reliquaryUiState}
     >
+      <StageActionBar
+        testId="reliquary-next-step"
+        stepLabel="Step 5 of 5 · Reliquary"
+        tone="emerald"
+        statusText="Resurrection artifacts are ready. Review the diff, download patches, or watch the full replay."
+        primaryAction={
+          <Link
+            href={routes.replay(runId)}
+            transitionTypes={["ritual-forward"]}
+            className="crypt-btn-primary crypt-btn-sm rounded-xl whitespace-nowrap"
+          >
+            Watch Replay →
+          </Link>
+        }
+        secondaryAction={
+          <Link
+            href={routes.gate()}
+            transitionTypes={["ritual-back"]}
+            className="crypt-btn-ghost crypt-btn-sm rounded-xl whitespace-nowrap"
+          >
+            Resurrect Another Repo
+          </Link>
+        }
+      />
+
       {/* 1. Header & Outcome Banner */}
       <section className="space-y-5" data-testid="reliquary-header-section">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border-hairline)] pb-4">
