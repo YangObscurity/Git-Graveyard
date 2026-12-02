@@ -199,6 +199,15 @@ function extractAllowedHosts(network: SandboxSpec["network"]): string[] {
     if (typeof entry === "string") {
       host = entry.trim();
     } else if (entry && typeof entry === "object") {
+      // `@docker/sandboxes` NetworkPolicy has no per-port allowlist concept, so
+      // a restricted allow entry would be silently widened to all ports if it
+      // were accepted. Refuse it outright instead.
+      const ports = (entry as { ports?: unknown }).ports;
+      if (Array.isArray(ports) && ports.length > 0) {
+        throw new SpecValidationError(
+          "@docker/sandboxes NetworkPolicy does not support per-port allowlist restrictions; remove 'ports' from the allow entry"
+        );
+      }
       const candidate = (entry as { host?: unknown }).host;
       if (typeof candidate === "string") host = candidate.trim();
     }
@@ -421,6 +430,7 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
       if (!isNotFoundError(err)) throw err;
     } finally {
       this.labelsById.delete(id);
+      this.nonRootUserById.delete(id);
     }
   }
 
@@ -562,8 +572,10 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
       if (typeof sandbox.files.remove === "function") {
         await sandbox.files.remove(target);
       } else {
+        const user = this.nonRootUserById.get(id);
         await sandbox.run(["rm", "-f", target], {
           workingDir: SANDBOX_WORKSPACE_ROOT,
+          ...(user ? { user } : {}),
         });
       }
     } catch (err) {

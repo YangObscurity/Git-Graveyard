@@ -73,7 +73,13 @@ const SENSITIVE_SYNC_NAMES = new Set([
 const SENSITIVE_SYNC_PATTERNS: readonly RegExp[] = [
   /^\.env(?:$|\.)/i,
   /\.(?:pem|key|p12|pfx|jks)$/i,
-  /(?:^|[-_.])(?:credentials|secrets|private[-_.]?key|id_(?:rsa|ed25519|ecdsa|dsa))(?:$|[-_.])/i,
+  // Credential *config* files (e.g. `credentials.json`), never plain source
+  // files such as `credentials.ts` or a `secrets/` source directory.
+  /^(?:credentials|secrets)\.(?:json|ya?ml|ini|txt|toml|properties|conf|cfg)$/i,
+  // SSH / private-key material (e.g. `id_rsa`, `server.ppk`), never source or
+  // test files such as `private-key.ts`.
+  /^(?:id_(?:rsa|ed25519|ecdsa|dsa)|.*\.ppk)(?:\.pub)?$/i,
+  /^(?:private[-_.]?key)(?:\.(?:pem|key|txt|json|asc))?$/i,
 ];
 
 /**
@@ -323,6 +329,11 @@ export interface DockerCloudSandboxBackendOptions {
   networkPolicy?: RunNetworkPolicy;
   /** Default labels applied to created sandboxes. */
   labels?: Record<string, string>;
+  /**
+   * Override for the host-sync timeout (ms). Defaults to
+   * `DEFAULT_HOST_SYNC_TIMEOUT_MS`; tests use a small value.
+   */
+  syncTimeoutMs?: number;
 }
 /**
  * Validates that a command payload is a non-empty argv array of non-empty
@@ -520,12 +531,15 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
     string,
     Map<string, { size: number; mtimeMs: number }>
   >();
+  /** Timeout applied to a single host -> sandbox mirror step. */
+  private readonly syncTimeoutMs: number;
 
   constructor(options: DockerCloudSandboxBackendOptions) {
     if (!options || !options.client) {
       throw new SpecValidationError("DockerCloudSandboxBackend requires a client adapter");
     }
     this.options = options;
+    this.syncTimeoutMs = options.syncTimeoutMs ?? DEFAULT_HOST_SYNC_TIMEOUT_MS;
     this.execGuard = this.buildExecGuard();
   }
 
@@ -636,23 +650,38 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
    * are serialized so concurrent runs never interleave their uploads. A run is
    * fail-loud: rejected paths or transport failures reject the returned promise
    * so the caller never proceeds on a partial mirror.
+   *
+   * A timeout rejects the caller immediately, but the per-id chain barrier is
+   * held open until the underlying mirror step actually settles, so a stalled
+   * step from one attempt can never overlap the next sync.
    */
   private async syncHostWorktree(id: string): Promise<void> {
     const hostPath = this.hostWorktrees.get(id);
     if (!hostPath) return;
 
     const previous = this.syncChains.get(id) ?? Promise.resolve();
-    const run = previous
+    // Resolves only once the underlying mirror step has settled, even when the
+    // caller-visible attempt already rejected at the timeout.
+    let markStepSettled!: () => void;
+    const stepSettled = new Promise<void>((resolve) => {
+      markStepSettled = resolve;
+    });
+
+    const started = previous
       .catch(() => {})
-      .then(() => this.performHostSync(id, hostPath));
-    this.syncChains.set(id, run);
-    try {
-      await run;
-    } finally {
-      if (this.syncChains.get(id) === run) {
+      .then(() => this.performHostSync(id, hostPath, markStepSettled));
+    const barrier = Promise.all([started.catch(() => {}), stepSettled]).then(
+      () => {}
+    );
+    this.syncChains.set(id, barrier);
+    // Clear the chain only after the barrier settles (i.e. the step ended),
+    // never early on the timeout rejection.
+    void barrier.finally(() => {
+      if (this.syncChains.get(id) === barrier) {
         this.syncChains.delete(id);
       }
-    }
+    });
+    await started;
   }
 
   /**
@@ -660,84 +689,105 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
    * files are uploaded; files removed on the host are deleted from the sandbox.
    * The (size, mtimeMs) snapshot is committed only after the upload and the
    * deletions both succeed.
+   *
+   * `onStepSettled` is invoked exactly once, when the underlying mirror step has
+   * truly finished (or immediately when no step was started), so the caller's
+   * serialization barrier is never released while a step is still in flight.
    */
-  private async performHostSync(id: string, hostPath: string): Promise<void> {
-    // A synthetic unit-test fixture path is skipped cleanly.
-    if (!fs.existsSync(hostPath)) return;
+  private async performHostSync(
+    id: string,
+    hostPath: string,
+    onStepSettled: () => void
+  ): Promise<void> {
+    let stepStarted = false;
+    try {
+      // A synthetic unit-test fixture path is skipped cleanly.
+      if (!fs.existsSync(hostPath)) return;
 
-    const host = new FsHostWorktree(hostPath);
-    const allEntries = await host.listFiles();
-    const previous = this.syncedFileStates.get(id) ?? new Map();
+      const host = new FsHostWorktree(hostPath);
+      const allEntries = await host.listFiles();
+      const previous = this.syncedFileStates.get(id) ?? new Map();
 
-    const changed: SyncFileEntry[] = [];
-    const nextStates = new Map<string, { size: number; mtimeMs: number }>();
-    for (const entry of allEntries) {
-      const relPath = entry.path;
-      const size = typeof entry.size === "number" ? entry.size : 0;
-      const mtimeMs =
-        typeof entry.mtimeMs === "number" ? entry.mtimeMs : 0;
-      nextStates.set(relPath, { size, mtimeMs });
-      const recorded = previous.get(relPath);
-      if (!recorded || recorded.size !== size || recorded.mtimeMs !== mtimeMs) {
-        changed.push({ ...entry, size, mtimeMs });
-      }
-    }
-
-    const removed: string[] = [];
-    for (const relPath of previous.keys()) {
-      if (!nextStates.has(relPath)) removed.push(relPath);
-    }
-
-    // `syncIn` performs the security validation for each changed entry; only
-    // new/changed files are offered so unchanged files are never re-uploaded.
-    const filtered: HostWorktree = {
-      root: host.root,
-      listFiles: async () => changed,
-      readFile: (relPath: string) => host.readFile(relPath),
-      writeFile: (relPath: string, data: Uint8Array | string) =>
-        host.writeFile(relPath, data),
-    };
-
-    const step = async (): Promise<void> => {
-      const result = await syncIn(filtered, this.transportFor(id));
-      if (!result.ok) {
-        const detail = result.rejected
-          .map((r) => `${r.path}: ${r.reason}`)
-          .join("; ");
-        throw new Error(
-          `Host worktree sync rejected ${result.rejected.length} path(s): ${detail}`
-        );
-      }
-      for (const relPath of removed) {
-        const removeFile = this.options.client.removeFile;
-        if (removeFile) {
-          await removeFile.call(this.options.client, id, relPath);
+      const changed: SyncFileEntry[] = [];
+      const nextStates = new Map<string, { size: number; mtimeMs: number }>();
+      for (const entry of allEntries) {
+        const relPath = entry.path;
+        const size = typeof entry.size === "number" ? entry.size : 0;
+        const mtimeMs =
+          typeof entry.mtimeMs === "number" ? entry.mtimeMs : 0;
+        nextStates.set(relPath, { size, mtimeMs });
+        const recorded = previous.get(relPath);
+        if (!recorded || recorded.size !== size || recorded.mtimeMs !== mtimeMs) {
+          changed.push({ ...entry, size, mtimeMs });
         }
       }
-    };
 
-    await this.withHostSyncTimeout(step);
-    this.syncedFileStates.set(id, nextStates);
+      const removed: string[] = [];
+      for (const relPath of previous.keys()) {
+        if (!nextStates.has(relPath)) removed.push(relPath);
+      }
+
+      // `syncIn` performs the security validation for each changed entry; only
+      // new/changed files are offered so unchanged files are never re-uploaded.
+      const filtered: HostWorktree = {
+        root: host.root,
+        listFiles: async () => changed,
+        readFile: (relPath: string) => host.readFile(relPath),
+        writeFile: (relPath: string, data: Uint8Array | string) =>
+          host.writeFile(relPath, data),
+      };
+
+      const step = async (): Promise<void> => {
+        const result = await syncIn(filtered, this.transportFor(id));
+        if (!result.ok) {
+          const detail = result.rejected
+            .map((r) => `${r.path}: ${r.reason}`)
+            .join("; ");
+          throw new Error(
+            `Host worktree sync rejected ${result.rejected.length} path(s): ${detail}`
+          );
+        }
+        for (const relPath of removed) {
+          const removeFile = this.options.client.removeFile;
+          if (removeFile) {
+            await removeFile.call(this.options.client, id, relPath);
+          }
+        }
+      };
+
+      const stepPromise = step();
+      stepStarted = true;
+      // Release the barrier only when the step itself settles, not when the
+      // timeout rejects this attempt.
+      void stepPromise.catch(() => {}).finally(onStepSettled);
+
+      await this.withHostSyncTimeout(stepPromise);
+      this.syncedFileStates.set(id, nextStates);
+    } finally {
+      // No step ran (missing host dir or a pre-step failure): release the
+      // barrier immediately so the next sync is never blocked forever.
+      if (!stepStarted) onStepSettled();
+    }
   }
 
   /**
-   * Races a sync step against a fixed timeout and always clears the timer so a
-   * stalled remote filesystem cannot hang a run.
+   * Races an already-started sync step against the configured timeout and always
+   * clears the timer so a stalled remote filesystem cannot hang a run.
    */
-  private async withHostSyncTimeout(step: () => Promise<void>): Promise<void> {
+  private async withHostSyncTimeout(step: Promise<void>): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const timeout = new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => {
           reject(
             new Error(
-              `Host worktree sync timed out after ${DEFAULT_HOST_SYNC_TIMEOUT_MS}ms`
+              `Host worktree sync timed out after ${this.syncTimeoutMs}ms`
             )
           );
-        }, DEFAULT_HOST_SYNC_TIMEOUT_MS);
+        }, this.syncTimeoutMs);
         timer.unref?.();
       });
-      await Promise.race([step(), timeout]);
+      await Promise.race([step, timeout]);
     } finally {
       if (timer) clearTimeout(timer);
     }
@@ -790,17 +840,11 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
     const pending = this.provision(spec.idempotencyKey, resolvedSpec, spec);
     this.sandboxesByIdempotencyKey.set(spec.idempotencyKey, pending);
     try {
-      const sandbox = await pending;
-      // Mirror the host worktree (if any) into the freshly created sandbox so
-      // the model edits under Topology P-B are present from the first command.
-      this.rememberHostWorktree(spec, sandbox.id);
-      await this.syncHostWorktree(sandbox.id);
-      return sandbox;
+      return await pending;
     } catch (err) {
-      // Do not leave a rejected promise cached for a failed creation.
-      if (this.sandboxesByIdempotencyKey.get(spec.idempotencyKey) === pending) {
-        this.sandboxesByIdempotencyKey.delete(spec.idempotencyKey);
-      }
+      // A failed create or initial sync must never leave a cached entry behind:
+      // drop the idempotency key so a retry provisions cleanly.
+      this.sandboxesByIdempotencyKey.delete(spec.idempotencyKey);
       throw err;
     }
   }
@@ -841,7 +885,13 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
     );
     if (match) {
       const attached = this.attach(match.id, match.labels, idempotencyKey);
-      if (attached) return attached;
+      if (attached) {
+        // Re-attached pre-existing sandbox: mirror the host worktree, but never
+        // destroy an already-existing sandbox if that mirror fails.
+        this.rememberHostWorktree(spec, attached.id);
+        await this.syncHostWorktree(attached.id);
+        return attached;
+      }
     }
 
     const { id } = await this.options.client.createSandbox(specWithLabels);
@@ -860,6 +910,21 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
       this.execGuard,
       (sandboxId) => this.syncHostWorktree(sandboxId)
     );
+    // Mirror the host worktree (if any) into the freshly created sandbox BEFORE
+    // caching it, so a failed initial sync never leaves a cached or leaked
+    // sandbox behind.
+    this.rememberHostWorktree(spec, id);
+    try {
+      await this.syncHostWorktree(id);
+    } catch (err) {
+      this.hostWorktrees.delete(id);
+      this.syncedFileStates.delete(id);
+      this.syncChains.delete(id);
+      // Best-effort cleanup of the freshly provisioned remote sandbox; an
+      // already-existing re-attached sandbox is never destroyed here.
+      await this.options.client.destroySandbox(id).catch(() => {});
+      throw err;
+    }
     this.sandboxesById.set(id, sandbox);
     this.sandboxesByIdempotencyKey.set(idempotencyKey, sandbox);
     return sandbox;
