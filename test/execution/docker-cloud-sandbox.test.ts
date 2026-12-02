@@ -1296,11 +1296,23 @@ class MockSdkSandbox implements SdkSandbox {
   readonly name: string;
   readonly labels: Record<string, string>;
   readonly runs: RecordedRun[] = [];
+  /**
+   * Scripted stdout for the `WORKSPACE_DIR` startup probe. When set, the probe
+   * argv short-circuits to this value with exit code 0; otherwise the default
+   * `ok` output is returned (which is not an absolute path, so the caller keeps
+   * its default workspace root).
+   */
+  workspaceDirProbe: string | null = null;
   private readonly stored = new Map<string, Uint8Array>();
 
   constructor(name: string, labels: Record<string, string>) {
     this.name = name;
     this.labels = labels;
+  }
+
+  /** Absolute paths currently persisted in this sandbox's filesystem. */
+  storedPaths(): string[] {
+    return [...this.stored.keys()];
   }
 
   get core(): { labels: Record<string, string> } {
@@ -1345,6 +1357,15 @@ class MockSdkSandbox implements SdkSandbox {
     call?: unknown
   ): Promise<SdkRunResult> {
     this.runs.push({ argv: [...argv], options, call });
+    if (
+      this.workspaceDirProbe !== null &&
+      argv[0] === "/bin/sh" &&
+      argv[1] === "-c" &&
+      typeof argv[2] === "string" &&
+      argv[2].includes("WORKSPACE_DIR")
+    ) {
+      return { exitCode: 0, stdout: this.workspaceDirProbe, stderr: "" };
+    }
     if (argv[0] === "fail") {
       return { exitCode: 2, stdout: "", stderr: "boom\n" };
     }
@@ -1358,6 +1379,12 @@ class MockSandboxesSdk implements SandboxesSdk {
   readonly created: Record<string, unknown>[] = [];
   readonly launched: Array<{ kit: string; input: Record<string, unknown> }> = [];
   private nextId = 1;
+  /**
+   * Scripted `WORKSPACE_DIR` startup-probe stdout applied to every sandbox this
+   * mock provisions. `null` (the default) leaves the probe answer to
+   * `MockSdkSandbox`'s default `ok` output.
+   */
+  workspaceDirProbe: string | null = null;
 
   private newSandbox(
     input: Record<string, unknown> | undefined
@@ -1366,6 +1393,7 @@ class MockSandboxesSdk implements SandboxesSdk {
     const labels =
       (input?.labels as Record<string, string> | undefined) ?? {};
     const sandbox = new MockSdkSandbox(id, { ...labels });
+    sandbox.workspaceDirProbe = this.workspaceDirProbe;
     this.sandboxes.set(id, sandbox);
     return sandbox;
   }
@@ -1903,6 +1931,72 @@ describe("DockerSandboxesSdkClient: workspace root and cwd mapping", () => {
     );
     assert.equal(resolveWorkingDir("/tmp"), "/tmp");
   });
+
+  it("resolveWorkingDir allows a dot-dot-prefixed directory name (no false escape)", () => {
+    // `/workspace/..cache` normalizes to the relative member `..cache`, which is
+    // a legitimate directory name — not parent traversal.
+    assert.equal(
+      resolveWorkingDir("/workspace/..cache"),
+      "/home/agent/workspace/..cache"
+    );
+    assert.equal(
+      resolveWorkingDir("/workspace/..config"),
+      "/home/agent/workspace/..config"
+    );
+  });
+
+  it("resolveWorkingDir rejects a non-absolute path and real parent traversal", () => {
+    assert.throws(
+      () => resolveWorkingDir("../../etc"),
+      (err: unknown) =>
+        err instanceof SpecValidationError &&
+        /must be an absolute POSIX path/.test(err.message)
+    );
+    assert.throws(
+      () => resolveWorkingDir("/workspace/../etc"),
+      (err: unknown) =>
+        err instanceof SpecValidationError &&
+        /escapes workspace root/.test(err.message)
+    );
+  });
+
+  it("exec rejects a relative cwd with SpecValidationError", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "cwd-relative",
+      network: { default: "deny", allow: [] },
+    });
+    await assert.rejects(
+      () => client.exec(id, ["echo", "x"], { cwd: "../../etc" }),
+      (err: unknown) => err instanceof SpecValidationError
+    );
+  });
+
+  it("exec remaps a /workspace argv argument onto the real workspace root", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "argv-remap",
+      network: { default: "deny", allow: [] },
+    });
+    await client.exec(id, ["node", "/workspace/scripts/check.js"]);
+    const sandbox = sdk.sandboxes.get(id)!;
+    const last = sandbox.runs[sandbox.runs.length - 1];
+    assert.deepEqual(last.argv, [
+      "node",
+      "/home/agent/workspace/scripts/check.js",
+    ]);
+    // Non-/workspace arguments are left untouched.
+    await client.exec(id, ["node", "--require", "/opt/x.js", "/workspace/a.js"]);
+    const last2 = sandbox.runs[sandbox.runs.length - 1];
+    assert.deepEqual(last2.argv, [
+      "node",
+      "--require",
+      "/opt/x.js",
+      "/home/agent/workspace/a.js",
+    ]);
+  });
 });
 
 describe("DockerSandboxesSdkClient: inline imageRef resource defaults", () => {
@@ -1937,6 +2031,84 @@ describe("DockerSandboxesSdkClient: inline imageRef resource defaults", () => {
     assert.deepEqual(created.resources, { cpus: 4, memoryMib: 4096 });
   });
 });
+
+describe("DockerSandboxesSdkClient: inline imageRef workspace root probing", () => {
+  it("adopts a probed WORKSPACE_DIR and uses it across every operation", async () => {
+    const sdk = new MockSandboxesSdk();
+    // The custom image reports its writable root via the startup probe.
+    sdk.workspaceDirProbe = "/app";
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "probe-root",
+      image: "example.com/custom/agent:1",
+      network: { default: "deny", allow: [] },
+    });
+    const sandbox = sdk.sandboxes.get(id)!;
+    const cache = (client as unknown as {
+      workspaceRootById: Map<string, string>;
+    }).workspaceRootById;
+
+    // The probe ran and the reported root was adopted verbatim.
+    assert.ok(
+      sandbox.runs.some(
+        (r) =>
+          r.argv[0] === "/bin/sh" &&
+          typeof r.argv[2] === "string" &&
+          r.argv[2].includes("WORKSPACE_DIR")
+      )
+    );
+    assert.equal(cache.get(id), "/app");
+    // The adopted root is created.
+    assert.ok(
+      sandbox.runs.some((r) => r.argv[0] === "mkdir" && r.argv.includes("/app"))
+    );
+
+    // writeFile resolves under /app.
+    await client.writeFile(id, "notes.txt", "hello");
+    assert.ok(sandbox.storedPaths().includes("/app/notes.txt"));
+
+    // readFile reads back from /app.
+    const bytes = await client.readFile(id, "notes.txt");
+    assert.equal(Buffer.from(bytes as Uint8Array).toString(), "hello");
+
+    // exec uses /app as the working dir and remaps /workspace argv arguments.
+    await client.exec(id, ["node", "/workspace/scripts/check.js"]);
+    const execRun = sandbox.runs[sandbox.runs.length - 1];
+    assert.equal(execRun.options?.workingDir, "/app");
+    assert.deepEqual(execRun.argv, ["node", "/app/scripts/check.js"]);
+
+    // listFiles lists paths relative to /app.
+    const listed = await client.listFiles(id);
+    assert.ok(listed.some((f) => f.path === "notes.txt"));
+
+    // removeFile targets /app (the mock has no filesystem remove(), so the `rm`
+    // fallback runs — the recorded argv is the observable proof).
+    await client.removeFile(id, "notes.txt");
+    const rmRun = sandbox.runs.find((r) => r.argv[0] === "rm");
+    assert.deepEqual(rmRun?.argv, ["rm", "-f", "/app/notes.txt"]);
+    assert.equal(rmRun?.options?.workingDir, "/app");
+
+    // destroySandbox clears the cached root.
+    await client.destroySandbox(id);
+    assert.equal(cache.has(id), false);
+  });
+
+  it("keeps the default root when the probe reports a non-absolute value", async () => {
+    const sdk = new MockSandboxesSdk();
+    sdk.workspaceDirProbe = "not-absolute";
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "probe-bad",
+      image: "example.com/custom/agent:2",
+      network: { default: "deny", allow: [] },
+    });
+    const cache = (client as unknown as {
+      workspaceRootById: Map<string, string>;
+    }).workspaceRootById;
+    assert.equal(cache.get(id), SANDBOX_WORKSPACE_ROOT);
+  });
+});
+
 
 describe("backend-factory: env-driven docker-cloud-sandbox selection", () => {
   it("uses DOCKER_USERNAME/DOCKER_PAT when no client is injected", () => {
