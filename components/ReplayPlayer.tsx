@@ -651,6 +651,16 @@ export function ReplayPlayer({
             >
               Original time: {originalTimeDisplay}
             </span>
+            {!loading && !error && !isAtEnd && timeline.length > 0 ? (
+              <Link
+                href={`/runs/${encodeURIComponent(runId)}/relic`}
+                data-testid="replay-banner-skip-relic"
+                transitionTypes={["ritual-forward"]}
+                className="crypt-btn-ghost crypt-btn-sm rounded-lg text-xs whitespace-nowrap"
+              >
+                Skip to Reliquary →
+              </Link>
+            ) : null}
             {!loading && !error && isAtEnd && timeline.length > 0 ? (
               <Link
                 href={`/runs/${encodeURIComponent(runId)}/relic`}

@@ -156,7 +156,7 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
     navTimerRef.current = setTimeout(() => {
       setNavPending(false);
       navTimerRef.current = null;
-    }, 6000);
+    }, 15000);
   }
 
   useEffect(() => {
@@ -398,9 +398,12 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
         <div
           data-testid="crypt-nav-pending"
           aria-hidden="true"
-          className="h-0.5 w-full bg-white/80 motion-safe:animate-pulse"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-0.5 bg-white/80 motion-safe:animate-pulse"
         />
       )}
+      <span role="status" aria-live="polite" className="sr-only">
+        {navPending ? "Navigating to page..." : ""}
+      </span>
     </header>
   );
 }

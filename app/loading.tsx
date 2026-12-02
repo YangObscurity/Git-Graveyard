@@ -4,10 +4,16 @@ export default function AppLoading() {
   return (
     <main
       data-testid="app-route-loading"
-      aria-busy="true"
+      aria-label="Loading page"
       className="crypt-page min-h-[calc(100vh-4rem)] bg-transparent text-bone p-4 sm:p-6 md:p-8"
     >
-      <div className="max-w-6xl mx-auto space-y-6 motion-safe:animate-pulse">
+      <p role="status" className="sr-only">
+        Loading page...
+      </p>
+      <div
+        aria-busy="true"
+        className="max-w-6xl mx-auto space-y-6 motion-safe:animate-pulse"
+      >
         <div className="crypt-panel-engraved rounded-2xl p-6 space-y-3">
           <div className="h-6 w-56 rounded-lg bg-white/10" />
           <div className="h-4 w-80 max-w-full rounded-lg bg-white/5" />

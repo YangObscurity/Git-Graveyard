@@ -82,6 +82,15 @@ export function CryptMap({
     [waitingCount, map.edges]
   );
 
+  // When the Needs-you marker unmounts (no waiting/owner edges remain) the
+  // button is removed without firing onMouseLeave/onBlur. Clear a stale "owner"
+  // hover explicitly so the Altar/marker never keeps a phantom highlight.
+  useEffect(() => {
+    if (!showNeedsYouMarker && hoveredSkeletonId === "owner") {
+      onHoverSkeleton?.(null);
+    }
+  }, [showNeedsYouMarker, hoveredSkeletonId, onHoverSkeleton]);
+
   const layout = useMemo(
     () =>
       layoutCryptPlots(map.plots, {

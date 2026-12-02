@@ -313,7 +313,18 @@ export function ReplayStage({
     if ((prevCursor === cursor && prevIndex === index) || pinnedSkeletonId === null) {
       return;
     }
-    if (pinnedSkeletonId === "necromancer" || pinnedSkeletonId === "owner") return;
+    // The Altar is always mounted, so a "necromancer" pin stays valid. The
+    // Needs-you marker is not: keep an "owner" pin only while a waiting or owner
+    // edge still anchors it, otherwise clear it so the pin never dangles.
+    if (pinnedSkeletonId === "necromancer") return;
+    if (pinnedSkeletonId === "owner") {
+      const ownerStillAnchored = cryptMap.edges.some(
+        (e) => e.kind === "waiting" || e.from === "owner" || e.to === "owner"
+      );
+      if (ownerStillAnchored) return;
+      clearPinPreservingFocus();
+      return;
+    }
     const stillInRoster = [
       ...cryptMap.roster.groups.active,
       ...cryptMap.roster.groups.needsYou,
@@ -329,6 +340,7 @@ export function ReplayStage({
     cursor,
     index,
     pinnedSkeletonId,
+    cryptMap.edges,
     cryptMap.roster.groups,
     channelGraph.nodes,
     clearPinPreservingFocus,

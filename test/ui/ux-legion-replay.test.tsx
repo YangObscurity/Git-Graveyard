@@ -2358,6 +2358,119 @@ describe("Mounted React 19 DOM behavior (createRoot + React.act)", () => {
     });
   });
 
+  it("CryptMap clears a stale owner hover when the Needs-you marker unmounts", async () => {
+    await withMountedEnv(async ({ container, createRoot }) => {
+      const root = createRoot(container as unknown as HTMLElement);
+      const hoverCalls: Array<string | null> = [];
+      const onHoverSkeleton = (id: string | null) => {
+        hoverCalls.push(id);
+      };
+      const withOwner = buildCryptMap(
+        REPLAY_STAGE_MULTI_TASK_EVENTS,
+        REPLAY_STAGE_MULTI_TASK_EVENTS.length
+      );
+      const withoutOwner = {
+        ...withOwner,
+        edges: withOwner.edges.filter(
+          (e) => e.kind !== "waiting" && e.from !== "owner" && e.to !== "owner"
+        ),
+      };
+      try {
+        await React.act(async () => {
+          root.render(
+            <CryptMap
+              map={withOwner}
+              hoveredSkeletonId="owner"
+              onHoverSkeleton={onHoverSkeleton}
+            />
+          );
+        });
+        assert.ok(
+          container.findByTestId("crypt-needs-you-marker"),
+          "the marker renders while owner edges exist"
+        );
+        hoverCalls.length = 0;
+
+        await React.act(async () => {
+          root.render(
+            <CryptMap
+              map={withoutOwner}
+              hoveredSkeletonId="owner"
+              onHoverSkeleton={onHoverSkeleton}
+            />
+          );
+        });
+        assert.equal(
+          container.findByTestId("crypt-needs-you-marker"),
+          null,
+          "the marker unmounts once no owner/waiting edges remain"
+        );
+        assert.ok(
+          hoverCalls.includes(null),
+          "CryptMap clears the stale owner hover when the marker unmounts"
+        );
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+
+  it("ReplayStage clears a stale owner pin once no waiting/owner edges remain", async () => {
+    await withMountedEnv(async ({ container, createRoot }) => {
+      const root = createRoot(container as unknown as HTMLElement);
+      const events = REPLAY_STAGE_MULTI_TASK_EVENTS;
+      const firstWaitingSeq =
+        events.find((e) => e.kind === "approval.requested")?.seq ?? events.length;
+      const withOwnerCursor = events.length;
+      const withoutOwnerCursor = Math.max(0, firstWaitingSeq - 1);
+      try {
+        await React.act(async () => {
+          root.render(
+            <ReplayStage
+              events={events}
+              cursor={withOwnerCursor}
+              onCursorChange={() => {}}
+              defaultPinnedSkeletonId="owner"
+            />
+          );
+        });
+        assert.ok(
+          container.findByTestId("replay-stage-pin-indicator"),
+          "the owner pin is held while a waiting edge anchors the marker"
+        );
+
+        await React.act(async () => {
+          root.render(
+            <ReplayStage
+              events={events}
+              cursor={withoutOwnerCursor}
+              onCursorChange={() => {}}
+              defaultPinnedSkeletonId="owner"
+            />
+          );
+        });
+        assert.equal(
+          container.findByTestId("replay-stage-pin-indicator"),
+          null,
+          "the stale owner pin clears once no waiting/owner edges remain"
+        );
+        assert.equal(
+          container
+            .findByTestId("replay-stage")!
+            .getAttribute("data-pinned-skeleton"),
+          "",
+          "the stage reports no pinned skeleton after clearing"
+        );
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+
   it("surfaces replay-ended-state above Event log with banner next-step CTA and snappy stage transitions", () => {
     const html = render(
       <ReplayPlayer
@@ -2382,10 +2495,21 @@ describe("Mounted React 19 DOM behavior (createRoot + React.act)", () => {
     assert.ok(html.includes("/runs/run-next-step/relic"));
 
     const motionCss = readSource("styles/motion.css");
+    const vtStart = motionCss.indexOf("/* View transitions between stages");
+    const vtEnd = motionCss.indexOf("/* Scroll reveal", vtStart);
     assert.ok(
-      motionCss.includes("animation: vt-out 90ms") &&
-        motionCss.includes("animation: vt-in 130ms var(--ease-out) both"),
-      "ViewTransition stage cross-fade has zero delay"
+      vtStart !== -1 && vtEnd > vtStart,
+      "the view-transition block is present in styles/motion.css"
+    );
+    const vtSection = motionCss.slice(vtStart, vtEnd);
+    assert.ok(vtSection.includes("vt-out 90ms"), "vt-out plays at 90ms");
+    assert.ok(
+      vtSection.includes("vt-in 130ms var(--ease-out) both"),
+      "vt-in plays at 130ms with ease-out"
+    );
+    assert.ok(
+      !vtSection.includes("120ms"),
+      "ViewTransition stage cross-fade must enforce zero delay (no 120ms)"
     );
   });
 });
