@@ -12,6 +12,7 @@ import {
   type DockerCloudClient,
   type ProbeResultLookup,
 } from "./docker-cloud-sandbox-backend";
+import { createDockerSandboxesClientFromEnv } from "./docker-sandboxes-sdk-client";
 import type { RunNetworkPolicy } from "../backend/network-policy";
 
 export interface SelectExecutionBackendOptions {
@@ -53,16 +54,20 @@ export function selectExecutionBackend(
   const chosen = backendKind ?? process.env.EXECUTION_BACKEND ?? "instabox-docker";
 
   if (chosen === "docker-cloud-sandbox") {
-    if (!options?.client) {
+    const client =
+      options?.client ??
+      createDockerSandboxesClientFromEnv(process.env) ??
+      undefined;
+    if (!client) {
       throw new Error(
         "docker-cloud-sandbox backend requires an injected DockerCloudClient adapter"
       );
     }
     return new DockerCloudSandboxBackend({
-      client: options.client,
-      probes: options.probes,
-      networkPolicy: options.networkPolicy,
-      labels: options.labels,
+      client,
+      probes: options?.probes,
+      networkPolicy: options?.networkPolicy,
+      labels: options?.labels,
     });
   }
 

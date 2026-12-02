@@ -29,6 +29,86 @@ import {
   isRootUser,
 } from "../backend/docker-exec-stream";
 import { validateSyncOutOrThrow, type SyncFileEntry } from "./sync-validator";
+import {
+  syncIn,
+  type HostWorktree,
+  type SyncTransport,
+} from "./sandbox-sync";
+import * as fs from "node:fs";
+import * as path from "node:path";
+
+/**
+ * Directory names skipped when mirroring a host worktree into a sandbox.
+ * Build output and VCS/metadata trees are never uploaded.
+ */
+const HOST_SYNC_EXCLUDED_DIRS = new Set([
+  ".git",
+  ".kiro",
+  "node_modules",
+  ".next",
+  "dist",
+  "build",
+  "__pycache__",
+]);
+
+/**
+ * Host filesystem adapter for `syncIn`. It walks the host worktree rooted at
+ * `root`, skipping symlinks and excluded build directories, and reads or writes
+ * individual files by workspace-relative path. All path validation is delegated
+ * to `syncIn`/`syncOut` so the security rules live in one place.
+ */
+export class FsHostWorktree implements HostWorktree {
+  readonly root: string;
+
+  constructor(root: string) {
+    this.root = root;
+  }
+
+  async listFiles(root?: string): Promise<SyncFileEntry[]> {
+    const base = root ? path.resolve(this.root, root) : this.root;
+    const entries: SyncFileEntry[] = [];
+    this.walk(base, "", entries);
+    return entries;
+  }
+
+  private walk(dir: string, relDir: string, out: SyncFileEntry[]): void {
+    let dirents: fs.Dirent[];
+    try {
+      dirents = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const dirent of dirents) {
+      const name = dirent.name;
+      if (HOST_SYNC_EXCLUDED_DIRS.has(name)) continue;
+      const childRel = relDir ? `${relDir}/${name}` : name;
+      const abs = path.join(dir, name);
+      let stat: fs.Stats;
+      try {
+        stat = fs.lstatSync(abs);
+      } catch {
+        continue;
+      }
+      if (stat.isSymbolicLink()) continue;
+      if (stat.isDirectory()) {
+        this.walk(abs, childRel, out);
+        continue;
+      }
+      if (!stat.isFile()) continue;
+      out.push({ path: childRel, size: stat.size });
+    }
+  }
+
+  async readFile(relPath: string): Promise<Uint8Array> {
+    return fs.readFileSync(path.resolve(this.root, relPath));
+  }
+
+  async writeFile(relPath: string, data: Uint8Array | string): Promise<void> {
+    const abs = path.resolve(this.root, relPath);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, data);
+  }
+}
 
 /**
  * Recorded probe result used for Topology P-B enforcement. A probe "passes"
@@ -241,7 +321,8 @@ export class DockerCloudSandbox implements Sandbox {
     private readonly spec: SandboxSpec,
     private readonly separateStderr: boolean,
     labels?: Record<string, string>,
-    private readonly guard?: ExecGuard
+    private readonly guard?: ExecGuard,
+    private readonly beforeExec?: (id: string) => Promise<void>
   ) {
     this.id = id;
     this.labels = { ...(labels ?? spec.labels ?? {}) };
@@ -267,6 +348,8 @@ export class DockerCloudSandbox implements Sandbox {
     this.rejectRoot((req as Record<string, unknown>).user);
     this.rejectRoot((req as Record<string, unknown>).uid);
     this.guard?.(req);
+    // Mirror any host-side edits into the sandbox before running.
+    await this.beforeExec?.(this.id);
 
     const outcome = await this.client.exec(this.id, argv, {
       cwd: req.cwd,
@@ -310,6 +393,8 @@ export class DockerCloudSandbox implements Sandbox {
     this.rejectRoot((req as Record<string, unknown>).user);
     this.rejectRoot((req as Record<string, unknown>).uid);
     this.guard?.(req);
+    // Mirror any host-side edits into the sandbox before running.
+    await this.beforeExec?.(this.id);
 
     const outcome = await this.client.exec(this.id, argv, {
       cwd: req.cwd,
@@ -375,6 +460,12 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
   private readonly execIdempotency = new Map<string, Promise<CloudExecOutcome>>();
   /** Shared Topology P-B + env denylist guard enforced on every exec path. */
   private readonly execGuard: ExecGuard;
+  /**
+   * Host worktree roots keyed by sandbox id. When a create carries an existing
+   * `workspace.hostPath`, its files are mirrored into the sandbox on create and
+   * before every exec so host edits under Topology P-B stay authoritative.
+   */
+  private readonly hostWorktrees = new Map<string, string>();
 
   constructor(options: DockerCloudSandboxBackendOptions) {
     if (!options || !options.client) {
@@ -449,6 +540,59 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
     return valuePassed(lookupProbe(this.options.probes, "P16"));
   }
 
+  /**
+   * Records the host worktree for a sandbox when the create carried an existing
+   * `workspace.hostPath` directory on the local host. A non-existent synthetic
+   * path (e.g. an offline test's "/host/worktree") is ignored.
+   */
+  private rememberHostWorktree(spec: SandboxSpec, id: string): void {
+    const workspace = spec.workspace;
+    if (
+      !workspace ||
+      typeof workspace !== "object" ||
+      workspace.mode !== "bind" ||
+      typeof workspace.hostPath !== "string"
+    ) {
+      return;
+    }
+    const hostPath = workspace.hostPath;
+    try {
+      if (fs.existsSync(hostPath) && fs.statSync(hostPath).isDirectory()) {
+        this.hostWorktrees.set(id, hostPath);
+      }
+    } catch {
+      // Ignore unreadable host paths; no automatic sync occurs.
+    }
+  }
+
+  /** Builds a sync transport backed by the client for a sandbox id. */
+  private transportFor(id: string): SyncTransport {
+    return {
+      readSandboxFile: (relPath: string) =>
+        this.options.client.readFile(id, relPath),
+      writeSandboxFile: (relPath: string, data: Uint8Array | string) =>
+        this.options.client.writeFile(id, relPath, data),
+      listSandboxFiles: (root?: string) =>
+        this.options.client.listFiles(id, root),
+    };
+  }
+
+  /**
+   * Mirrors the host worktree into the sandbox via `syncIn`. Failures are
+   * swallowed so a sync problem never aborts a run; the sandbox retains its
+   * last good contents.
+   */
+  private async syncHostWorktree(id: string): Promise<void> {
+    const hostPath = this.hostWorktrees.get(id);
+    if (!hostPath) return;
+    try {
+      await syncIn(new FsHostWorktree(hostPath), this.transportFor(id));
+    } catch {
+      // Never crash a run because a best-effort host mirror failed.
+    }
+  }
+
+
   async create(spec: SandboxSpec): Promise<DockerCloudSandbox> {
     if (!spec || typeof spec !== "object") {
       throw new SpecValidationError("SandboxSpec must be an object");
@@ -495,7 +639,12 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
     const pending = this.provision(spec.idempotencyKey, resolvedSpec, spec);
     this.sandboxesByIdempotencyKey.set(spec.idempotencyKey, pending);
     try {
-      return await pending;
+      const sandbox = await pending;
+      // Mirror the host worktree (if any) into the freshly created sandbox so
+      // the model edits under Topology P-B are present from the first command.
+      this.rememberHostWorktree(spec, sandbox.id);
+      await this.syncHostWorktree(sandbox.id);
+      return sandbox;
     } catch (err) {
       // Do not leave a rejected promise cached for a failed creation.
       if (this.sandboxesByIdempotencyKey.get(spec.idempotencyKey) === pending) {
@@ -557,7 +706,8 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
       specWithLabels,
       this.separateStderr,
       labels,
-      this.execGuard
+      this.execGuard,
+      (sandboxId) => this.syncHostWorktree(sandboxId)
     );
     this.sandboxesById.set(id, sandbox);
     this.sandboxesByIdempotencyKey.set(idempotencyKey, sandbox);
@@ -583,7 +733,8 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
         { idempotencyKey, labels },
         this.separateStderr,
         labels,
-        this.execGuard
+        this.execGuard,
+        (sandboxId) => this.syncHostWorktree(sandboxId)
       );
       this.sandboxesById.set(id, sandbox);
     }

@@ -1765,7 +1765,10 @@ export class TaskDispatcher {
         let taskRunbox: any = undefined;
         let createdTaskRunbox = false;
 
-        if (this.host?.backend?.kind === "instabox-docker") {
+        if (
+          this.host?.backend?.kind === "instabox-docker" ||
+          this.host?.backend?.kind === "docker-cloud-sandbox"
+        ) {
           this.ensureLiveRunNetworkPolicy();
           const cleanTaskId = task.id.replace(/[^A-Za-z0-9_.-]/g, "_");
           taskRunbox = await this.host.backend.create({

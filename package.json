@@ -22,6 +22,7 @@
   },
   "dependencies": {
     "@babel/parser": "^8.1.0",
+    "@docker/sandboxes": "^0.53.0",
     "@monaco-editor/react": "^4.7.0",
     "diff": "^9.0.0",
     "fast-check": "^4.10.2",

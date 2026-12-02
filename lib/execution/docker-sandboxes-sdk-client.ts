@@ -1,0 +1,450 @@
+// DockerSandboxesSdkClient: production DockerCloudClient adapter backed by the
+// @docker/sandboxes SDK. The SDK instance is injectable so offline unit tests
+// run deterministically without credentials or network access.
+//
+// The personal access token is only ever handed to the SDK authenticator
+// (`pat({ username, personalAccessToken })`); it is never placed into sandbox
+// commands, sandbox environment variables, or error messages.
+
+import path from "node:path";
+import { Sandboxes, pat } from "@docker/sandboxes";
+import type {
+  CloudExecChunk,
+  CloudExecOutcome,
+  DockerCloudClient,
+} from "./docker-cloud-sandbox-backend";
+import { validateSyncPathOrThrow, type SyncFileEntry } from "./sync-validator";
+import type { SandboxSpec } from "../backend/types";
+
+/** Default kit used to launch a sandbox when the caller names none. */
+export const DEFAULT_DOCKER_SANDBOX_KIT = "shell";
+
+/** Absolute mount point of the workspace inside every cloud sandbox. */
+export const SANDBOX_WORKSPACE_ROOT = "/workspace";
+
+/** Upper bound on pages followed while listing sandboxes. */
+const MAX_SANDBOX_LIST_PAGES = 100;
+
+/** A single file entry as reported by the SDK filesystem listing. */
+export interface SdkFileEntry {
+  readonly path?: string;
+  readonly name?: string;
+  readonly size?: number | string;
+  readonly isDir?: boolean;
+  readonly type?: string;
+  readonly linkTarget?: string;
+}
+
+/** Result of a one-shot process execution inside a sandbox. */
+export interface SdkRunResult {
+  readonly exitCode: number;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly incomplete?: boolean;
+}
+
+/** Filesystem facade exposed by a sandbox handle. */
+export interface SdkSandboxFiles {
+  read(
+    filePath: string,
+    input?: { encoding?: undefined; maxBytes?: number }
+  ): Promise<Uint8Array>;
+  write(
+    filePath: string,
+    content: Uint8Array | string,
+    input?: unknown
+  ): Promise<unknown>;
+  mkdir?(dirPath: string, input?: unknown): Promise<unknown>;
+  all(
+    rootPath: string
+  ): AsyncIterable<SdkFileEntry> | Promise<SdkFileEntry[]>;
+}
+
+/** A provisioned cloud sandbox as surfaced by the SDK. */
+export interface SdkSandbox {
+  readonly name: string;
+  readonly core?: { readonly labels?: Record<string, string> } | undefined;
+  run(
+    argv: string[],
+    options?: { workingDir?: string; env?: Record<string, string> },
+    call?: unknown
+  ): Promise<SdkRunResult>;
+  waitUntilRunning?(): Promise<SdkSandbox>;
+  files: SdkSandboxFiles;
+}
+
+/** One page of listed sandboxes. */
+export interface SdkListPage {
+  readonly items: SdkSandbox[];
+  readonly nextPageToken?: string;
+}
+
+/** Kits catalog launched through the SDK. */
+export interface SandboxesSdkKits {
+  launchAndWait(
+    name: string,
+    input?: Record<string, unknown>,
+    options?: unknown
+  ): Promise<SdkSandbox>;
+}
+
+/**
+ * Minimal structural view of the `Sandboxes` client used by this adapter. The
+ * real client satisfies this shape; offline tests inject a lightweight mock.
+ */
+export interface SandboxesSdk {
+  create(
+    input: Record<string, unknown>,
+    options?: unknown
+  ): Promise<SdkSandbox>;
+  get(name: string, options?: unknown): Promise<SdkSandbox>;
+  list(
+    input?: Record<string, unknown>,
+    options?: unknown
+  ): Promise<SdkListPage>;
+  deleteSandbox(
+    input: { name: string },
+    options?: unknown
+  ): Promise<unknown>;
+  kits: SandboxesSdkKits;
+}
+
+export interface DockerSandboxesSdkClientOptions {
+  /** Docker Hub username paired with the personal access token. */
+  username?: string;
+  /** Docker personal access token. Never logged or embedded in commands. */
+  personalAccessToken?: string;
+  /** Kit used to launch sandboxes; defaults to `shell`. */
+  kit?: string;
+  /** Injected SDK client for offline unit tests; bypasses authentication. */
+  sdk?: SandboxesSdk;
+}
+
+/** Truncates a UTF-8 string to at most `maxBytes` bytes. */
+function truncateUtf8(text: string, maxBytes: number): string {
+  const buf = Buffer.from(text, "utf8");
+  if (buf.length <= maxBytes) return text;
+  return buf.subarray(0, maxBytes).toString("utf8");
+}
+
+/** True when an SDK/transport error signals a missing sandbox (HTTP 404). */
+function isNotFoundError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const rec = err as Record<string, unknown>;
+  if (rec.httpStatus === 404 || rec.status === 404 || rec.statusCode === 404) {
+    return true;
+  }
+  if (typeof rec.code === "string" && rec.code.toUpperCase() === "NOT_FOUND") {
+    return true;
+  }
+  return /not\s*found/i.test((err as Error).message ?? "");
+}
+
+/** Resolves a workspace-relative path to its absolute sandbox path. */
+function resolveWorkspacePath(relPath: string): string {
+  validateSyncPathOrThrow(relPath);
+  const normalized = path.posix.normalize(relPath.replace(/\\/g, "/"));
+  return path.posix.join(SANDBOX_WORKSPACE_ROOT, normalized);
+}
+
+/** Converts an absolute sandbox path back to a workspace-relative path. */
+function toWorkspaceRelative(absPath: string): string {
+  return path.posix.relative(
+    SANDBOX_WORKSPACE_ROOT,
+    absPath.replace(/\\/g, "/")
+  );
+}
+
+/** Maps a spec's resource block onto the SDK resources shape. */
+function buildResources(
+  resources: SandboxSpec["resources"]
+): Record<string, unknown> | undefined {
+  if (!resources) return undefined;
+  const out: Record<string, unknown> = {};
+  if (typeof resources.cpus === "number") out.cpus = resources.cpus;
+  if (typeof resources.memoryMiB === "number") {
+    out.memoryMiB = resources.memoryMiB;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/** Collects an async-iterable or array filesystem listing into an array. */
+async function collectSdkEntries(
+  source: AsyncIterable<SdkFileEntry> | Promise<SdkFileEntry[]>
+): Promise<SdkFileEntry[]> {
+  const candidate = source as AsyncIterable<SdkFileEntry>;
+  if (candidate && typeof candidate[Symbol.asyncIterator] === "function") {
+    const out: SdkFileEntry[] = [];
+    for await (const entry of candidate) out.push(entry);
+    return out;
+  }
+  const arr = await (source as Promise<SdkFileEntry[]>);
+  return Array.isArray(arr) ? arr : [];
+}
+
+/** True when every filter entry is present with the same value. */
+function matchesLabels(
+  candidate: Record<string, string> | undefined,
+  filter: Record<string, string>
+): boolean {
+  for (const [key, value] of Object.entries(filter)) {
+    if (!candidate || candidate[key] !== value) return false;
+  }
+  return true;
+}
+
+/**
+ * Production DockerCloudClient backed by the @docker/sandboxes SDK.
+ */
+export class DockerSandboxesSdkClient implements DockerCloudClient {
+  private readonly sdk: SandboxesSdk;
+  private readonly kit: string;
+  /** Locally cached labels keyed by sandbox id, for deterministic lookups. */
+  private readonly labelsById = new Map<string, Record<string, string>>();
+
+  constructor(options: DockerSandboxesSdkClientOptions = {}) {
+    if (options.sdk) {
+      this.sdk = options.sdk;
+    } else {
+      const username = options.username?.trim();
+      const personalAccessToken = options.personalAccessToken?.trim();
+      if (!username || !personalAccessToken) {
+        throw new Error(
+          "DockerSandboxesSdkClient requires a username and personal access token"
+        );
+      }
+      const auth = pat({ username, personalAccessToken });
+      this.sdk = new Sandboxes({ auth });
+    }
+    this.kit = options.kit ?? DEFAULT_DOCKER_SANDBOX_KIT;
+  }
+
+  private async requireSandbox(id: string): Promise<SdkSandbox> {
+    const sandbox = await this.sdk.get(id);
+    if (!sandbox) {
+      throw new Error(`Unknown sandbox '${id}'`);
+    }
+    return sandbox;
+  }
+
+  /** Merges remote labels with any locally cached labels for an id. */
+  private mergeLabels(
+    id: string,
+    sandbox: SdkSandbox
+  ): Record<string, string> {
+    const remote = sandbox.core?.labels ?? {};
+    const cached = this.labelsById.get(id) ?? {};
+    return { ...remote, ...cached };
+  }
+
+  async createSandbox(spec: SandboxSpec): Promise<{ id: string }> {
+    const labels: Record<string, string> = { ...(spec.labels ?? {}) };
+    const input: Record<string, unknown> = { labels };
+    const resources = buildResources(spec.resources);
+    if (resources) input.resources = resources;
+
+    let sandbox: SdkSandbox;
+    if (typeof spec.image === "string" && spec.image.length > 0) {
+      // An explicit image takes precedence over the default kit: launch a
+      // sandbox from the image and wait until it is running.
+      sandbox = await this.sdk.create({ ...input, image: spec.image });
+      if (typeof sandbox.waitUntilRunning === "function") {
+        sandbox = await sandbox.waitUntilRunning();
+      }
+    } else {
+      // Launch the configured kit (default `shell`) and wait until running.
+      sandbox = await this.sdk.kits.launchAndWait(this.kit, input);
+    }
+
+    const id = sandbox.name;
+    this.labelsById.set(id, labels);
+
+    // Ensure the workspace directory exists before any sync or exec.
+    try {
+      await sandbox.run(["mkdir", "-p", SANDBOX_WORKSPACE_ROOT]);
+    } catch {
+      // Best effort: a sandbox that cannot mkdir fails on first real use.
+    }
+    return { id };
+  }
+
+  async getSandbox(
+    id: string
+  ): Promise<{ id: string; labels?: Record<string, string> } | undefined> {
+    try {
+      const sandbox = await this.sdk.get(id);
+      if (!sandbox) return undefined;
+      return { id, labels: this.mergeLabels(id, sandbox) };
+    } catch (err) {
+      if (isNotFoundError(err)) return undefined;
+      throw err;
+    }
+  }
+
+  async listSandboxes(
+    labels?: Record<string, string>
+  ): Promise<Array<{ id: string; labels?: Record<string, string> }>> {
+    const result: Array<{ id: string; labels?: Record<string, string> }> = [];
+    let pageToken: string | undefined;
+    for (let page = 0; page < MAX_SANDBOX_LIST_PAGES; page++) {
+      const input = pageToken ? { pageToken } : undefined;
+      const listed = await this.sdk.list(input);
+      for (const sandbox of listed.items ?? []) {
+        const merged = this.mergeLabels(sandbox.name, sandbox);
+        if (labels && !matchesLabels(merged, labels)) continue;
+        result.push({ id: sandbox.name, labels: merged });
+      }
+      pageToken = listed.nextPageToken || undefined;
+      if (!pageToken) break;
+    }
+    return result;
+  }
+
+  async destroySandbox(id: string): Promise<void> {
+    try {
+      await this.sdk.deleteSandbox({ name: id });
+    } catch (err) {
+      // Idempotent: an already-deleted sandbox (404) is not an error.
+      if (!isNotFoundError(err)) throw err;
+    } finally {
+      this.labelsById.delete(id);
+    }
+  }
+
+  async exec(
+    id: string,
+    argv: string[],
+    options?: {
+      cwd?: string;
+      env?: Record<string, string>;
+      timeoutMs?: number;
+      maxOutputBytes?: number;
+    }
+  ): Promise<CloudExecOutcome> {
+    const sandbox = await this.requireSandbox(id);
+    const runOptions: { workingDir?: string; env?: Record<string, string> } = {
+      workingDir: options?.cwd ?? SANDBOX_WORKSPACE_ROOT,
+    };
+    if (options?.env) runOptions.env = { ...options.env };
+
+    const call =
+      typeof options?.timeoutMs === "number"
+        ? { timeoutMs: options.timeoutMs }
+        : undefined;
+
+    // A non-zero exit code is a normal outcome and never throws; only genuine
+    // transport failures or an unknown sandbox reject.
+    const result = await sandbox.run(argv, runOptions, call);
+
+    let stdout = result.stdout ?? "";
+    let stderr = result.stderr ?? "";
+    const maxBytes = options?.maxOutputBytes;
+    if (typeof maxBytes === "number" && maxBytes >= 0) {
+      stdout = truncateUtf8(stdout, maxBytes);
+      stderr = truncateUtf8(stderr, maxBytes);
+    }
+
+    const at = Date.now();
+    const chunks: CloudExecChunk[] = [];
+    let seq = 0;
+    if (stdout.length > 0) {
+      chunks.push({ seq: seq++, stream: "stdout", data: stdout, at });
+    }
+    if (stderr.length > 0) {
+      chunks.push({ seq: seq++, stream: "stderr", data: stderr, at });
+    }
+
+    return {
+      exitCode: typeof result.exitCode === "number" ? result.exitCode : null,
+      timedOut: false,
+      oomKilled: false,
+      separateStderr: true,
+      chunks,
+      stdoutTail: stdout,
+      stderrTail: stderr,
+      logRef: `${id}:exec`,
+    };
+  }
+
+  async readFile(id: string, relPath: string): Promise<Uint8Array | string> {
+    const target = resolveWorkspacePath(relPath);
+    const sandbox = await this.requireSandbox(id);
+    return await sandbox.files.read(target);
+  }
+
+  async writeFile(
+    id: string,
+    relPath: string,
+    data: Uint8Array | string
+  ): Promise<void> {
+    const target = resolveWorkspacePath(relPath);
+    const sandbox = await this.requireSandbox(id);
+    const parent = path.posix.dirname(target);
+    if (parent && parent !== SANDBOX_WORKSPACE_ROOT && parent !== ".") {
+      try {
+        if (typeof sandbox.files.mkdir === "function") {
+          await sandbox.files.mkdir(parent);
+        } else {
+          await sandbox.run(["mkdir", "-p", parent], {
+            workingDir: SANDBOX_WORKSPACE_ROOT,
+          });
+        }
+      } catch {
+        // Best effort: the write itself surfaces any real failure.
+      }
+    }
+    await sandbox.files.write(target, data);
+  }
+
+  async listFiles(id: string, root?: string): Promise<SyncFileEntry[]> {
+    const rootPath = root
+      ? resolveWorkspacePath(root)
+      : SANDBOX_WORKSPACE_ROOT;
+    const sandbox = await this.requireSandbox(id);
+    const entries = await collectSdkEntries(sandbox.files.all(rootPath));
+
+    const result: SyncFileEntry[] = [];
+    for (const entry of entries) {
+      const absPath = entry.path ?? entry.name;
+      if (!absPath) continue;
+      const rel = toWorkspaceRelative(absPath);
+      if (rel.length === 0 || rel.startsWith("..")) continue;
+      const numericSize =
+        typeof entry.size === "number"
+          ? entry.size
+          : typeof entry.size === "string" && entry.size.trim() !== ""
+          ? Number(entry.size)
+          : undefined;
+      result.push({
+        path: rel,
+        size:
+          typeof numericSize === "number" && Number.isFinite(numericSize)
+            ? numericSize
+            : undefined,
+        isDir: entry.isDir === true || entry.type === "directory",
+        isSymlink: entry.type === "symlink" || entry.linkTarget !== undefined,
+      });
+    }
+    return result;
+  }
+
+  async exportLogs(_id: string): Promise<void> {
+    // Log streaming is optional in the SDK; absence is never an error.
+  }
+}
+
+/**
+ * Builds a DockerCloudClient from `DOCKER_USERNAME` and `DOCKER_PAT`, or
+ * returns null when either is missing or blank.
+ */
+export function createDockerSandboxesClientFromEnv(
+  env: NodeJS.ProcessEnv = process.env
+): DockerCloudClient | null {
+  const username = env.DOCKER_USERNAME?.trim();
+  const personalAccessToken = env.DOCKER_PAT?.trim();
+  if (!username || !personalAccessToken) return null;
+  return new DockerSandboxesSdkClient({ username, personalAccessToken });
+}
+
+export default DockerSandboxesSdkClient;
+

@@ -19,10 +19,8 @@ import {
 import {
   CollaborationStore,
 } from "../gateway/collaboration-tools";
-import {
-  createExecutionBackend,
-  type InstaboxDockerBackendOptions,
-} from "../backend/execution-backend";
+import { type InstaboxDockerBackendOptions } from "../backend/execution-backend";
+import { selectExecutionBackend } from "../execution/backend-factory";
 import type {
   ExecutionBackend,
   BackendKind,
@@ -231,10 +229,9 @@ export class RuntimeHost extends EventEmitter {
 
     this.backend =
       options.backend ??
-      createExecutionBackend(
-        options.backendKind,
-        resolveRuntimeBackendOptions(options)
-      );
+      selectExecutionBackend(options.backendKind, {
+        instaboxOptions: resolveRuntimeBackendOptions(options),
+      });
     this.connectProxy = new ConnectProxy(options.connectProxyOptions);
 
     const defaultTimeoutMs = options.defaultTimeoutMs ?? 300000;

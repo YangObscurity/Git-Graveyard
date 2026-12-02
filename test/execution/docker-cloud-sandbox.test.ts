@@ -45,6 +45,18 @@ import {
 import { buildRunNetworkPolicy } from "../../lib/backend/network-policy";
 import { SpecValidationError } from "../../lib/backend/spec-validator";
 import type { SandboxSpec, ExecRequest } from "../../lib/backend/types";
+import {
+  DockerSandboxesSdkClient,
+  createDockerSandboxesClientFromEnv,
+  type SdkFileEntry,
+  type SdkListPage,
+  type SdkRunResult,
+  type SdkSandbox,
+  type SandboxesSdk,
+} from "../../lib/execution/docker-sandboxes-sdk-client";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 
 const PINNED_IMAGE =
   "docker.io/library/node@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -1243,3 +1255,365 @@ describe("Cloud lifecycle: log export after a failed sync", () => {
     assert.equal(lc.get("box-1")!.state, "destroyed");
   });
 });
+
+interface RecordedRun {
+  argv: string[];
+  options?: { workingDir?: string; env?: Record<string, string> };
+  call?: unknown;
+}
+
+/** In-memory sandbox handle as surfaced by the mocked SDK client. */
+class MockSdkSandbox implements SdkSandbox {
+  readonly name: string;
+  readonly labels: Record<string, string>;
+  readonly runs: RecordedRun[] = [];
+  private readonly stored = new Map<string, Uint8Array>();
+
+  constructor(name: string, labels: Record<string, string>) {
+    this.name = name;
+    this.labels = labels;
+  }
+
+  get core(): { labels: Record<string, string> } {
+    return { labels: this.labels };
+  }
+
+  readonly files = {
+    read: async (filePath: string): Promise<Uint8Array> => {
+      const value = this.stored.get(filePath);
+      if (!value) {
+        const err = new Error(`no such file: ${filePath}`);
+        (err as { httpStatus?: number }).httpStatus = 404;
+        throw err;
+      }
+      return value;
+    },
+    write: async (
+      filePath: string,
+      content: Uint8Array | string
+    ): Promise<void> => {
+      this.stored.set(
+        filePath,
+        typeof content === "string" ? new TextEncoder().encode(content) : content
+      );
+    },
+    mkdir: async (): Promise<void> => {
+      // Directories are implied by stored file paths in this mock.
+    },
+    all: async (rootPath: string): Promise<SdkFileEntry[]> => {
+      const out: SdkFileEntry[] = [];
+      for (const [p, value] of this.stored.entries()) {
+        if (rootPath && !p.startsWith(rootPath)) continue;
+        out.push({ path: p, size: value.length, type: "regular" });
+      }
+      return out;
+    },
+  };
+
+  async run(
+    argv: string[],
+    options?: { workingDir?: string; env?: Record<string, string> },
+    call?: unknown
+  ): Promise<SdkRunResult> {
+    this.runs.push({ argv: [...argv], options, call });
+    if (argv[0] === "fail") {
+      return { exitCode: 2, stdout: "", stderr: "boom\n" };
+    }
+    return { exitCode: 0, stdout: "ok\n", stderr: "" };
+  }
+}
+
+/** Minimal in-memory mock of the @docker/sandboxes `Sandboxes` client. */
+class MockSandboxesSdk implements SandboxesSdk {
+  readonly sandboxes = new Map<string, MockSdkSandbox>();
+  readonly created: Record<string, unknown>[] = [];
+  readonly launched: Array<{ kit: string; input: Record<string, unknown> }> = [];
+  private nextId = 1;
+
+  private newSandbox(
+    input: Record<string, unknown> | undefined
+  ): MockSdkSandbox {
+    const id = `box-${this.nextId++}`;
+    const labels =
+      (input?.labels as Record<string, string> | undefined) ?? {};
+    const sandbox = new MockSdkSandbox(id, { ...labels });
+    this.sandboxes.set(id, sandbox);
+    return sandbox;
+  }
+
+  readonly kits = {
+    launchAndWait: async (
+      name: string,
+      input?: Record<string, unknown>
+    ): Promise<SdkSandbox> => {
+      this.launched.push({ kit: name, input: input ?? {} });
+      return this.newSandbox(input);
+    },
+  };
+
+  async create(input: Record<string, unknown>): Promise<SdkSandbox> {
+    this.created.push(input);
+    return this.newSandbox(input);
+  }
+
+  async get(name: string): Promise<SdkSandbox> {
+    const sandbox = this.sandboxes.get(name);
+    if (!sandbox) {
+      const err = new Error(`sandbox '${name}' not found`);
+      (err as { httpStatus?: number }).httpStatus = 404;
+      throw err;
+    }
+    return sandbox;
+  }
+
+  async list(): Promise<SdkListPage> {
+    return { items: [...this.sandboxes.values()] };
+  }
+
+  async deleteSandbox(input: { name: string }): Promise<void> {
+    if (!this.sandboxes.has(input.name)) {
+      const err = new Error(`sandbox '${input.name}' not found`);
+      (err as { httpStatus?: number }).httpStatus = 404;
+      throw err;
+    }
+    this.sandboxes.delete(input.name);
+  }
+}
+
+
+describe("DockerSandboxesSdkClient: env credentials and offline lifecycle", () => {
+  it("returns null from env when either credential is missing or blank", () => {
+    assert.equal(
+      createDockerSandboxesClientFromEnv({} as NodeJS.ProcessEnv),
+      null
+    );
+    assert.equal(
+      createDockerSandboxesClientFromEnv({
+        DOCKER_USERNAME: "u",
+      } as unknown as NodeJS.ProcessEnv),
+      null
+    );
+    assert.equal(
+      createDockerSandboxesClientFromEnv({
+        DOCKER_PAT: "unit-test-pat",
+      } as unknown as NodeJS.ProcessEnv),
+      null
+    );
+    assert.equal(
+      createDockerSandboxesClientFromEnv({
+        DOCKER_USERNAME: "   ",
+        DOCKER_PAT: "   ",
+      } as unknown as NodeJS.ProcessEnv),
+      null
+    );
+  });
+
+  it("builds a configured client from env credentials", () => {
+    const client = createDockerSandboxesClientFromEnv({
+      DOCKER_USERNAME: "u",
+      DOCKER_PAT: "unit-test-pat",
+    } as unknown as NodeJS.ProcessEnv);
+    assert.ok(client);
+    assert.ok(client instanceof DockerSandboxesSdkClient);
+  });
+
+  it("runs the full lifecycle against a mock SDK", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "lc-1",
+      labels: { "git-graveyard.idempotency-key": "lc-1", team: "alpha" },
+      resources: { cpus: 2, memoryMiB: 1024 },
+    });
+
+    // Default kit launches and CPU/memory are forwarded when no image is set.
+    assert.equal(sdk.launched.length, 1);
+    assert.equal(sdk.launched[0].kit, "shell");
+    assert.deepEqual(
+      (sdk.launched[0].input as { resources?: unknown }).resources,
+      { cpus: 2, memoryMiB: 1024 }
+    );
+
+    // /workspace is ensured through safe argv execution.
+    const sandbox = sdk.sandboxes.get(id)!;
+    assert.ok(
+      sandbox.runs.some(
+        (r) => r.argv[0] === "mkdir" && r.argv.includes("/workspace")
+      )
+    );
+
+    // list with and without label filters.
+    const all = await client.listSandboxes();
+    assert.equal(all.length, 1);
+    const filtered = await client.listSandboxes({ team: "alpha" });
+    assert.equal(filtered.length, 1);
+    assert.equal(filtered[0].id, id);
+    assert.equal((await client.listSandboxes({ team: "beta" })).length, 0);
+
+    // get returns labels and undefined on not-found.
+    const got = await client.getSandbox(id);
+    assert.ok(got);
+    assert.equal(got!.labels?.["git-graveyard.idempotency-key"], "lc-1");
+    assert.equal(await client.getSandbox("missing"), undefined);
+
+    // file write / read / list round-trip.
+    await client.writeFile(id, "src/a.ts", "export const a = 1;");
+    const bytes = await client.readFile(id, "src/a.ts");
+    assert.equal(
+      Buffer.from(bytes as Uint8Array).toString(),
+      "export const a = 1;"
+    );
+    const files = await client.listFiles(id);
+    assert.ok(files.some((f) => f.path === "src/a.ts"));
+
+    // path validation rejects traversal before touching the transport.
+    await assert.rejects(() => client.readFile(id, "../escape"));
+
+    // exec maps stdout/stderr and never throws on a non-zero exit code.
+    const ok = await client.exec(id, ["echo", "hi"]);
+    assert.equal(ok.exitCode, 0);
+    assert.ok(ok.chunks.some((c) => c.stream === "stdout"));
+    const failed = await client.exec(id, ["fail"]);
+    assert.equal(failed.exitCode, 2);
+    assert.ok(failed.stderrTail.includes("boom"));
+
+    // destroy is idempotent and clears the sandbox.
+    await client.destroySandbox(id);
+    assert.equal(await client.getSandbox(id), undefined);
+    await client.destroySandbox(id);
+  });
+
+
+  it("launches from an explicit image when one is supplied", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "img-1",
+      image: PINNED_IMAGE,
+    });
+    assert.equal(sdk.created.length, 1);
+    assert.equal(sdk.launched.length, 0);
+    assert.equal((sdk.created[0] as { image?: string }).image, PINNED_IMAGE);
+    assert.ok(sdk.sandboxes.get(id));
+  });
+
+  it("never embeds the token in sandbox commands or environment", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({
+      sdk,
+      username: "u",
+      personalAccessToken: "unit-test-pat",
+    });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "secret-1",
+      labels: { k: "v" },
+    });
+    await client.exec(id, ["echo", "hi"], { env: { PLAIN: "value" } });
+    const serialized = JSON.stringify({
+      created: sdk.created,
+      launched: sdk.launched,
+      runs: sdk.sandboxes.get(id)!.runs,
+    });
+    assert.ok(!serialized.includes("unit-test-pat"));
+  });
+});
+
+describe("backend-factory: env-driven docker-cloud-sandbox selection", () => {
+  it("uses DOCKER_USERNAME/DOCKER_PAT when no client is injected", () => {
+    const prevUser = process.env.DOCKER_USERNAME;
+    const prevPat = process.env.DOCKER_PAT;
+    process.env.DOCKER_USERNAME = "u";
+    process.env.DOCKER_PAT = "unit-test-pat";
+    try {
+      const backend = selectExecutionBackend("docker-cloud-sandbox", {});
+      assert.ok(backend instanceof DockerCloudSandboxBackend);
+      assert.equal(backend.kind, "docker-cloud-sandbox");
+    } finally {
+      if (prevUser === undefined) delete process.env.DOCKER_USERNAME;
+      else process.env.DOCKER_USERNAME = prevUser;
+      if (prevPat === undefined) delete process.env.DOCKER_PAT;
+      else process.env.DOCKER_PAT = prevPat;
+    }
+  });
+
+  it("throws when neither a client nor env credentials are present", () => {
+    const prevUser = process.env.DOCKER_USERNAME;
+    const prevPat = process.env.DOCKER_PAT;
+    delete process.env.DOCKER_USERNAME;
+    delete process.env.DOCKER_PAT;
+    try {
+      assert.throws(
+        () => selectExecutionBackend("docker-cloud-sandbox", {}),
+        /requires an injected DockerCloudClient/
+      );
+    } finally {
+      if (prevUser !== undefined) process.env.DOCKER_USERNAME = prevUser;
+      if (prevPat !== undefined) process.env.DOCKER_PAT = prevPat;
+    }
+  });
+});
+
+describe("DockerCloudSandboxBackend: automatic host worktree sync", () => {
+  it("mirrors an existing host directory on create and before run", async () => {
+    const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), "gg-host-sync-"));
+    try {
+      fs.mkdirSync(path.join(hostDir, "src"), { recursive: true });
+      fs.writeFileSync(
+        path.join(hostDir, "src", "a.ts"),
+        "export const a = 1;"
+      );
+      fs.mkdirSync(path.join(hostDir, "node_modules", "pkg"), {
+        recursive: true,
+      });
+      fs.writeFileSync(
+        path.join(hostDir, "node_modules", "pkg", "index.js"),
+        "excluded"
+      );
+
+      const client = new FakeCloudClient();
+      const backend = makeBackend(client, allProbesPass());
+      const box = await backend.create({
+        idempotencyKey: "host-sync",
+        image: PINNED_IMAGE,
+        workspace: { mode: "bind", hostPath: hostDir, mountAt: "/workspace" },
+      });
+
+      const stored = client.files.get(box.id)!;
+      assert.ok(stored.has("src/a.ts"));
+      assert.equal(
+        Buffer.from(stored.get("src/a.ts") as string).toString(),
+        "export const a = 1;"
+      );
+      assert.ok(!stored.has("node_modules/pkg/index.js"));
+
+      // A host edit after create is mirrored before the next run.
+      fs.writeFileSync(
+        path.join(hostDir, "src", "b.ts"),
+        "export const b = 2;"
+      );
+      await box.run({ argv: ["true"] });
+      assert.ok(client.files.get(box.id)!.has("src/b.ts"));
+    } finally {
+      fs.rmSync(hostDir, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores a non-existent synthetic hostPath without error", async () => {
+    const client = new FakeCloudClient();
+    const backend = makeBackend(client, allProbesPass());
+    const box = await backend.create({
+      idempotencyKey: "host-missing",
+      image: PINNED_IMAGE,
+      workspace: {
+        mode: "bind",
+        hostPath: "/host/worktree",
+        mountAt: "/workspace",
+      },
+    });
+    assert.ok(box);
+    assert.equal(client.files.get(box.id)!.size, 0);
+    await box.run({ argv: ["true"] });
+    assert.equal(client.files.get(box.id)!.size, 0);
+  });
+});
+
