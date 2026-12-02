@@ -75,6 +75,12 @@ export function CryptMap({
     () => map.edges.filter((e) => e.kind === "waiting").length,
     [map.edges]
   );
+  const showNeedsYouMarker = useMemo(
+    () =>
+      waitingCount > 0 ||
+      map.edges.some((e) => e.from === "owner" || e.to === "owner"),
+    [waitingCount, map.edges]
+  );
 
   const layout = useMemo(
     () =>
@@ -154,37 +160,39 @@ export function CryptMap({
             reducedMotion={reducedMotion}
           />
 
-          {/* "Needs you" marker anchor */}
-          <button
-            type="button"
-            data-testid="crypt-needs-you-marker"
-            style={{
-              left: `${layout.needsYouRect.x}px`,
-              top: `${layout.needsYouRect.y}px`,
-              width: `${layout.needsYouRect.width}px`,
-              height: `${layout.needsYouRect.height}px`,
-            }}
-            data-highlighted={effectiveFocusedId === "owner" ? "true" : "false"}
-            data-pinned={pinnedSkeletonId === "owner" ? "true" : "false"}
-            aria-pressed={pinnedSkeletonId === "owner"}
-            onMouseEnter={() => onHoverSkeleton?.("owner")}
-            onMouseLeave={() => onHoverSkeleton?.(null)}
-            onFocus={() => onHoverSkeleton?.("owner")}
-            onBlur={() => onHoverSkeleton?.(null)}
-            onClick={() => onPinSkeleton?.("owner")}
-            className={`absolute z-10 inline-flex items-center justify-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold border whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] ${
-              reducedMotion ? "" : "transition-colors crypt-card-interactive"
-            } ${
-              waitingCount > 0
-                ? "border-[var(--arcane-amber-border)] bg-[var(--arcane-amber-dim)] text-[var(--state-wait-fg)]"
-                : "border-white/15 bg-[var(--bg-slab)] text-ash"
-            } ${effectiveFocusedId === "owner" ? "ring-2 ring-[var(--candle-flame)]" : ""}`.trim()}
-          >
-            <span>Needs you</span>
-            {waitingCount > 0 && (
-              <span className="font-mono t-num">({waitingCount})</span>
-            )}
-          </button>
+          {/* "Needs you" marker anchor — only rendered when waiting items or owner edges exist */}
+          {showNeedsYouMarker && (
+            <button
+              type="button"
+              data-testid="crypt-needs-you-marker"
+              style={{
+                left: `${layout.needsYouRect.x}px`,
+                top: `${layout.needsYouRect.y}px`,
+                width: `${layout.needsYouRect.width}px`,
+                height: `${layout.needsYouRect.height}px`,
+              }}
+              data-highlighted={effectiveFocusedId === "owner" ? "true" : "false"}
+              data-pinned={pinnedSkeletonId === "owner" ? "true" : "false"}
+              aria-pressed={pinnedSkeletonId === "owner"}
+              onMouseEnter={() => onHoverSkeleton?.("owner")}
+              onMouseLeave={() => onHoverSkeleton?.(null)}
+              onFocus={() => onHoverSkeleton?.("owner")}
+              onBlur={() => onHoverSkeleton?.(null)}
+              onClick={() => onPinSkeleton?.("owner")}
+              className={`absolute z-10 inline-flex items-center justify-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold border whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] ${
+                reducedMotion ? "" : "transition-colors crypt-card-interactive"
+              } ${
+                waitingCount > 0
+                  ? "border-[var(--arcane-amber-border)] bg-[var(--arcane-amber-dim)] text-[var(--state-wait-fg)]"
+                  : "border-white/15 bg-[var(--bg-slab)] text-ash"
+              } ${effectiveFocusedId === "owner" ? "ring-2 ring-[var(--candle-flame)]" : ""}`.trim()}
+            >
+              <span>Needs you</span>
+              {waitingCount > 0 && (
+                <span className="font-mono t-num">({waitingCount})</span>
+              )}
+            </button>
+          )}
 
           {/* Centre Altar */}
           <div

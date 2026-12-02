@@ -651,6 +651,16 @@ export function ReplayPlayer({
             >
               Original time: {originalTimeDisplay}
             </span>
+            {!loading && !error && isAtEnd && timeline.length > 0 ? (
+              <Link
+                href={`/runs/${encodeURIComponent(runId)}/relic`}
+                data-testid="replay-banner-next-relic"
+                transitionTypes={["ritual-forward"]}
+                className="crypt-btn-primary crypt-btn-sm rounded-xl text-xs whitespace-nowrap"
+              >
+                Next: View Reliquary →
+              </Link>
+            ) : null}
           </div>
         </div>
       </div>
@@ -969,6 +979,59 @@ export function ReplayPlayer({
         </section>
       )}
 
+      {/* Requirement 39.4: at last event, surface ended state and next step above the event log */}
+      {isAtEnd ? (
+        <div className="max-w-6xl mx-auto px-4 sm:px-6">
+          <div
+            data-testid="replay-ended-state"
+            className={`crypt-panel-engraved rounded-2xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-[var(--state-risen-border)] ${
+              reducedMotion ? "" : "crypt-enter"
+            }`.trim()}
+          >
+            <div className="flex items-start sm:items-center gap-3.5">
+              <SealBadge variant="check" size={36} />
+              <div className="space-y-1">
+                <div className="font-serif-ritual text-lg font-bold text-bone">
+                  Run ended
+                </div>
+                <p className="text-xs text-ash">
+                  All stored events for this run have been replayed. Inspect the verified patches, before/after checks, and final report next.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <Link
+                href={`/runs/${encodeURIComponent(runId)}/relic`}
+                data-testid="replay-reliquary-link"
+                transitionTypes={["ritual-forward"]}
+                className="crypt-btn-primary px-4 py-2 text-xs rounded-xl whitespace-nowrap"
+              >
+                View Reliquary (patches &amp; report) →
+              </Link>
+              <button
+                type="button"
+                data-testid="replay-again-cta"
+                onClick={() => {
+                  setPlaybackIndex(0);
+                  setElapsedReplayMs(0);
+                  setIsPlaying(true);
+                }}
+                className="crypt-btn-ghost px-3.5 py-2 text-xs rounded-xl whitespace-nowrap"
+              >
+                Replay from start
+              </button>
+              <Link
+                href={routes.history()}
+                transitionTypes={["ritual-forward"]}
+                className="crypt-btn-ghost px-3.5 py-2 text-xs rounded-xl whitespace-nowrap"
+              >
+                Browse History
+              </Link>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       <div
         ref={eventLogRef}
         onMouseEnter={() => setLogHovered(true)}
@@ -1147,34 +1210,6 @@ export function ReplayPlayer({
             </div>
           );
         })}
-
-        {/* Requirement 39.4: at last event, show ended state and offer the Reliquary */}
-        {isAtEnd ? (
-          <div
-            data-testid="replay-ended-state"
-            className="crypt-panel-engraved rounded-2xl p-8 text-center space-y-4 mt-6"
-          >
-            <div className="flex justify-center">
-              <SealBadge variant="check" size={40} />
-            </div>
-            <div className="font-serif-ritual text-xl font-bold text-bone">
-              Run ended
-            </div>
-            <p className="text-xs text-ash">
-              All stored events for this run have been replayed.
-            </p>
-            <div>
-              <Link
-                href={`/runs/${encodeURIComponent(runId)}/relic`}
-                data-testid="replay-reliquary-link"
-                transitionTypes={["ritual-forward"]}
-                className="crypt-btn-primary px-5 py-2.5 text-xs rounded-xl"
-              >
-                View Reliquary
-              </Link>
-            </div>
-          </div>
-        ) : null}
       </div>
 
       {renderTransportDeck()}

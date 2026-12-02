@@ -617,13 +617,24 @@ describe("ReplayStage, CryptMap, ChannelGraph & Roster: click-to-pin & Escape cl
     );
     assert.ok(!rosterHtml.includes("opacity-70 rounded") && !/data-testid="roster-row-[^"]+"[^>]*opacity-70/.test(rosterHtml));
 
-    // CryptMap renders clean hint when unpinned and exposes sibling Altar pin button without nesting tabIndex inside role="button"
-    const cryptHtml = render(<CryptMap map={map} />);
-    assert.ok(cryptHtml.includes('data-testid="crypt-needs-you-marker"'));
-    assert.ok(cryptHtml.includes('data-testid="crypt-altar-pin-btn"'));
-    assert.ok(cryptHtml.includes('aria-label="Pin Altar (Necromancer)"'));
-    assert.ok(!/data-testid="crypt-altar-slot"[^>]*role="button"/.test(cryptHtml));
+    // CryptMap shows "Needs you" when waiting/owner edges exist, omits it when
+    // waitingCount === 0 and no owner edges exist, and exposes Altar pin button.
+    const cryptWaitingHtml = render(<CryptMap map={map} />);
+    assert.ok(cryptWaitingHtml.includes('data-testid="crypt-needs-you-marker"'));
+    assert.ok(cryptWaitingHtml.includes('data-testid="crypt-altar-pin-btn"'));
+    assert.ok(cryptWaitingHtml.includes('aria-label="Pin Altar (Necromancer)"'));
+    assert.ok(!/data-testid="crypt-altar-slot"[^>]*role="button"/.test(cryptWaitingHtml));
     assert.ok(channelHtml.includes("crypt-btn-ghost"));
+
+    const mapWithoutOwner = {
+      ...map,
+      edges: map.edges.filter((e) => e.from !== "owner" && e.to !== "owner"),
+    };
+    const cryptIdleHtml = render(<CryptMap map={mapWithoutOwner} />);
+    assert.ok(
+      !cryptIdleHtml.includes('data-testid="crypt-needs-you-marker"'),
+      "CryptMap omits Needs you pill when waitingCount is 0 and no owner edges exist"
+    );
 
     const cryptPinnedHtml = render(<CryptMap map={map} pinnedSkeletonId="necromancer" />);
     assert.ok(cryptPinnedHtml.includes('aria-label="Unpin Altar (Necromancer)"'));
@@ -2347,5 +2358,34 @@ describe("Mounted React 19 DOM behavior (createRoot + React.act)", () => {
     });
   });
 
+  it("surfaces replay-ended-state above Event log with banner next-step CTA and snappy stage transitions", () => {
+    const html = render(
+      <ReplayPlayer
+        runId="run-next-step"
+        initialEvents={REPLAY_STAGE_MULTI_TASK_EVENTS.map((ev) => ({
+          seq: ev.seq,
+          ts: ev.ts ?? 1700000000000 + ev.seq * 1000,
+          runId: "run-next-step",
+          kind: ev.kind,
+          actor: ev.actor ?? "necromancer",
+          data: { refs: [], ...(ev.data ?? {}) },
+        }))}
+      />
+    );
+    const endedIdx = html.indexOf('data-testid="replay-ended-state"');
+    const logIdx = html.indexOf("Event log");
+    assert.ok(
+      endedIdx !== -1 && logIdx !== -1 && endedIdx < logIdx,
+      "replay-ended-state appears above Event log"
+    );
+    assert.ok(html.includes('data-testid="replay-banner-next-relic"'));
+    assert.ok(html.includes("/runs/run-next-step/relic"));
 
+    const motionCss = readSource("styles/motion.css");
+    assert.ok(
+      motionCss.includes("animation: vt-out 90ms") &&
+        motionCss.includes("animation: vt-in 130ms var(--ease-out) both"),
+      "ViewTransition stage cross-fade has zero delay"
+    );
+  });
 });

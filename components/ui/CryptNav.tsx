@@ -110,6 +110,7 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
   const pathRunId = runId || runIdFromPath(pathname) || undefined;
 
   const [uiDebugParam, setUiDebugParam] = useState(false);
+  const [navPending, setNavPending] = useState(false);
   // A run announced by the screen itself (the Tombstone follows a run that is
   // named in its query string, not its path). Cleared on navigation.
   const [announced, setAnnounced] = useState<{
@@ -131,6 +132,32 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
   pathnameRef.current = pathname;
   const pathRunIdRef = useRef(pathRunId);
   pathRunIdRef.current = pathRunId;
+  const navTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    setNavPending(false);
+    if (navTimerRef.current) {
+      clearTimeout(navTimerRef.current);
+      navTimerRef.current = null;
+    }
+  }, [pathname]);
+
+  useEffect(() => {
+    return () => {
+      if (navTimerRef.current) clearTimeout(navTimerRef.current);
+    };
+  }, []);
+
+  function markNavigating(targetHref: string, e: React.MouseEvent<HTMLAnchorElement>) {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    if (targetHref === pathname) return;
+    setNavPending(true);
+    if (navTimerRef.current) clearTimeout(navTimerRef.current);
+    navTimerRef.current = setTimeout(() => {
+      setNavPending(false);
+      navTimerRef.current = null;
+    }, 6000);
+  }
 
   useEffect(() => {
     try {
@@ -219,7 +246,9 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
         {/* Left Cluster: Brand Sigil */}
         <Link
           href="/"
+          prefetch={true}
           transitionTypes={brandTransition}
+          onClick={(e) => markNavigating("/", e)}
           className="flex items-center gap-2.5 whitespace-nowrap group transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white rounded-lg"
         >
           <Mascot role="necromancer" size={28} />
@@ -260,8 +289,10 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
                 {href && !isActive ? (
                   <Link
                     href={href}
+                    prefetch={true}
                     data-nav-stage={stage.key}
                     transitionTypes={stageTransition}
+                    onClick={(e) => markNavigating(href, e)}
                     title={stage.key === "relic" ? glossary.Reliquary : undefined}
                     className={`${stageClasses} transition-colors`}
                   >
@@ -301,8 +332,10 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
         <div className="flex items-center gap-2 text-xs font-mono whitespace-nowrap">
           <Link
             href={routes.builtWithKiro()}
+            prefetch={true}
             data-nav-link="built-with-kiro"
             transitionTypes={["ritual-forward"]}
+            onClick={(e) => markNavigating(routes.builtWithKiro(), e)}
             aria-current={activeStage === "built-with-kiro" ? "page" : undefined}
             className={`px-3.5 py-1.5 rounded-full border font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${
               activeStage === "built-with-kiro"
@@ -317,6 +350,7 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
             href={routes.admin()}
             data-nav-link="admin"
             transitionTypes={["ritual-forward"]}
+            onClick={(e) => markNavigating(routes.admin(), e)}
             aria-current={activeStage === "admin" ? "page" : undefined}
             className={`px-3 py-1.5 rounded-xl border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${
               activeStage === "admin"
@@ -329,8 +363,10 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
 
           <Link
             href={routes.history()}
+            prefetch={true}
             data-nav-link="history"
             transitionTypes={["ritual-forward"]}
+            onClick={(e) => markNavigating(routes.history(), e)}
             aria-current={activeStage === "history" ? "page" : undefined}
             className={`px-3 py-1.5 rounded-xl border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${
               activeStage === "history"
@@ -345,6 +381,7 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
             <Link
               href="/debug/ui"
               transitionTypes={["ritual-forward"]}
+              onClick={(e) => markNavigating("/debug/ui", e)}
               aria-current={activeStage === "debug" ? "page" : undefined}
               className={`px-2.5 py-1.5 rounded-xl border text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${
                 activeStage === "debug"
@@ -357,6 +394,13 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
           )}
         </div>
       </div>
+      {navPending && (
+        <div
+          data-testid="crypt-nav-pending"
+          aria-hidden="true"
+          className="h-0.5 w-full bg-white/80 motion-safe:animate-pulse"
+        />
+      )}
     </header>
   );
 }
