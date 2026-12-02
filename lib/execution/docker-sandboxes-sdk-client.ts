@@ -203,7 +203,10 @@ function extractAllowedHosts(network: SandboxSpec["network"]): string[] {
       // a restricted allow entry would be silently widened to all ports if it
       // were accepted. Refuse it outright instead.
       const ports = (entry as { ports?: unknown }).ports;
-      if (Array.isArray(ports) && ports.length > 0) {
+      // Reject ANY explicit `ports` field, including an empty array: in local
+      // proxy rules `ports: []` allows zero ports, so ignoring it would open the
+      // entire host on Docker Cloud.
+      if (ports !== undefined && ports !== null) {
         throw new SpecValidationError(
           "@docker/sandboxes NetworkPolicy does not support per-port allowlist restrictions; remove 'ports' from the allow entry"
         );
@@ -425,12 +428,18 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
   async destroySandbox(id: string): Promise<void> {
     try {
       await this.sdk.deleteSandbox({ name: id });
-    } catch (err) {
-      // Idempotent: an already-deleted sandbox (404) is not an error.
-      if (!isNotFoundError(err)) throw err;
-    } finally {
+      // Only drop the cached labels/user once the remote delete succeeded, so a
+      // non-404 failure keeps them intact for the still-live sandbox.
       this.labelsById.delete(id);
       this.nonRootUserById.delete(id);
+    } catch (err) {
+      // Idempotent: an already-deleted sandbox (404) is not an error and its
+      // cache may be dropped. Any other error means the sandbox may still be
+      // alive, so its non-root user and cached labels must be preserved.
+      if (!isNotFoundError(err)) throw err;
+      this.labelsById.delete(id);
+      this.nonRootUserById.delete(id);
+      return;
     }
   }
 
@@ -573,10 +582,18 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
         await sandbox.files.remove(target);
       } else {
         const user = this.nonRootUserById.get(id);
-        await sandbox.run(["rm", "-f", target], {
+        const rmRes = await sandbox.run(["rm", "-f", target], {
           workingDir: SANDBOX_WORKSPACE_ROOT,
           ...(user ? { user } : {}),
         });
+        // `rm -f` reports failures (e.g. EACCES, a directory target) via a
+        // non-zero exit code rather than rejecting; a failed delete must never
+        // be treated as a successful removal.
+        if (typeof rmRes.exitCode === "number" && rmRes.exitCode !== 0) {
+          throw new Error(
+            rmRes.stderr?.trim() || "exit code " + rmRes.exitCode
+          );
+        }
       }
     } catch (err) {
       // Removing an already-absent file is not an error.

@@ -7,6 +7,7 @@ import * as assert from "node:assert/strict";
 import {
   DockerCloudSandboxBackend,
   FsHostWorktree,
+  isSensitiveSyncEntry,
   TopologyViolationError,
   SandboxDestroyedDuringCreateError,
   ArgvValidationError,
@@ -2092,20 +2093,25 @@ describe("DockerSandboxesSdkClient: per-port allowlist rejection", () => {
     });
   });
 
-  it("accepts an allow entry whose ports array is empty", async () => {
+  it("rejects an allow entry whose ports array is empty", async () => {
     const sdk = new MockSandboxesSdk();
     const client = new DockerSandboxesSdkClient({ sdk });
-    await client.createSandbox({
-      idempotencyKey: "ports-3",
-      network: {
-        default: "deny",
-        allow: [{ host: "pypi.org", ports: [] }],
-      } as unknown as SandboxSpec["network"],
-    });
-    const network = (sdk.launched[0].input as { network?: unknown }).network;
-    assert.deepEqual(network, {
-      policies: [{ mode: "denyAll", allowNetworks: ["pypi.org"] }],
-    });
+    // `ports: []` allows ZERO ports locally, so it must never be widened to all
+    // ports on Docker Cloud; it is rejected just like a non-empty ports array.
+    await assert.rejects(
+      () =>
+        client.createSandbox({
+          idempotencyKey: "ports-3",
+          network: {
+            default: "deny",
+            allow: [{ host: "pypi.org", ports: [] }],
+          } as unknown as SandboxSpec["network"],
+        }),
+      (err: unknown) =>
+        err instanceof SpecValidationError && /ports/.test(err.message)
+    );
+    assert.equal(sdk.launched.length, 0);
+    assert.equal(sdk.created.length, 0);
   });
 });
 
@@ -2138,9 +2144,138 @@ describe("DockerSandboxesSdkClient: non-root user cache lifecycle", () => {
     assert.equal(internal.nonRootUserById.has(id), false);
     assert.equal(internal.labelsById.has(id), false);
   });
+
+  it("retains the cached non-root user when a remote delete fails with a non-404 error", async () => {
+    class FailingDeleteSdk extends MockSandboxesSdk {
+      override async deleteSandbox(_input: { name: string }): Promise<void> {
+        const err = new Error("delete failed: internal error");
+        (err as { httpStatus?: number }).httpStatus = 500;
+        throw err;
+      }
+    }
+    const sdk = new FailingDeleteSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "rm-user-500",
+      network: { default: "deny", allow: [] },
+      user: { uid: 1000 },
+    });
+    const internal = client as unknown as {
+      nonRootUserById: Map<string, string>;
+      labelsById: Map<string, Record<string, string>>;
+    };
+    assert.equal(internal.nonRootUserById.get(id), "1000");
+
+    await assert.rejects(() => client.destroySandbox(id), /delete failed/);
+    // The sandbox may still be alive, so its cached non-root user and labels
+    // must be preserved for subsequent commands.
+    assert.equal(internal.nonRootUserById.get(id), "1000");
+    assert.equal(internal.labelsById.has(id), true);
+  });
+
+  it("clears the cached non-root user on an already-deleted (404) sandbox", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "rm-user-404",
+      network: { default: "deny", allow: [] },
+      user: { uid: 1000 },
+    });
+    const internal = client as unknown as {
+      nonRootUserById: Map<string, string>;
+      labelsById: Map<string, Record<string, string>>;
+    };
+    assert.equal(internal.nonRootUserById.get(id), "1000");
+
+    // The first delete removes the sandbox (200); the second reports 404 and is
+    // idempotent. In both cases the cache is cleared.
+    await client.destroySandbox(id);
+    await client.destroySandbox(id);
+    assert.equal(internal.nonRootUserById.has(id), false);
+    assert.equal(internal.labelsById.has(id), false);
+  });
+
+  it("throws when the removeFile fallback reports a non-zero exit code", async () => {
+    const fakeSandbox: SdkSandbox = {
+      name: "box-rm",
+      core: { labels: {} },
+      files: {
+        read: async () => new Uint8Array(),
+        write: async () => undefined,
+        all: async () => [],
+      },
+      run: async (argv) => {
+        if (argv[0] === "rm") {
+          return {
+            exitCode: 1,
+            stdout: "",
+            stderr: "rm: cannot remove: Permission denied\n",
+          };
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    };
+    const sdk: SandboxesSdk = {
+      create: async () => fakeSandbox,
+      get: async () => fakeSandbox,
+      list: async () => ({ items: [] }),
+      deleteSandbox: async () => undefined,
+      kits: { launchAndWait: async () => fakeSandbox },
+    };
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "rm-fail",
+      network: { default: "deny", allow: [] },
+      user: { uid: 1000 },
+    });
+    // A non-zero `rm` exit code must reject rather than look like a successful
+    // removal (e.g. EACCES on a locked file).
+    await assert.rejects(
+      () => client.removeFile(id, "src/locked.ts"),
+      /Permission denied/
+    );
+  });
 });
 
 describe("FsHostWorktree: narrowed secret/credential denylist", () => {
+  it("blocks credential/key files while allowing source files under secret-like names", () => {
+    // Broad word-segment matching must still catch real secret/credential/keys.
+    for (const name of [
+      "secrets.env",
+      "aws-credentials.json",
+      "github-credentials.json",
+      "id_rsa.bak",
+      "private_key.txt",
+      "id_rsa",
+      "credentials.json",
+      ".env",
+      ".env.production",
+      "server.pem",
+      "client.key",
+    ]) {
+      assert.equal(isSensitiveSyncEntry(name), true, `${name} must be blocked`);
+    }
+
+    // Legitimate source/doc files and source directories are spared.
+    for (const name of [
+      "credentials.ts",
+      "secrets.py",
+      "private-key.ts",
+      "secrets.md",
+    ]) {
+      assert.equal(isSensitiveSyncEntry(name), false, `${name} must be allowed`);
+    }
+    // A bare `secrets`/`credentials` *directory* is traversable source.
+    assert.equal(isSensitiveSyncEntry("secrets", true), false);
+    assert.equal(isSensitiveSyncEntry("credentials", true), false);
+    // Exact sensitive directory names stay blocked even as directories.
+    assert.equal(isSensitiveSyncEntry(".ssh", true), true);
+    // Credential/key-named directories other than secrets/credentials stay
+    // blocked so nested key material can never leak.
+    assert.equal(isSensitiveSyncEntry("id_rsa", true), true);
+    assert.equal(isSensitiveSyncEntry("private-key", true), true);
+  });
+
   it("keeps source files under secret-like names while excluding real secrets", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gg-narrow-secrets-"));
     try {
@@ -2155,6 +2290,10 @@ describe("FsHostWorktree: narrowed secret/credential denylist", () => {
       fs.writeFileSync(path.join(dir, "private-key.ts"), "export {};");
       fs.writeFileSync(path.join(dir, "secrets.py"), "x = 1");
       fs.writeFileSync(path.join(dir, "credentials.json"), "{}");
+      fs.writeFileSync(path.join(dir, "secrets.env"), "TOKEN=abc");
+      fs.writeFileSync(path.join(dir, "aws-credentials.json"), "{}");
+      fs.writeFileSync(path.join(dir, "github-credentials.json"), "{}");
+      fs.writeFileSync(path.join(dir, "id_rsa.bak"), "PRIVATE");
       fs.writeFileSync(path.join(dir, ".env.local"), "B=2");
       fs.writeFileSync(path.join(dir, "certs", "server.pem"), "KEY");
       fs.writeFileSync(path.join(dir, ".ssh", "id_rsa"), "PRIVATE");
@@ -2169,6 +2308,10 @@ describe("FsHostWorktree: narrowed secret/credential denylist", () => {
       assert.ok(paths.includes("secrets.py"));
       // True secret/credential config and key files are still blocked.
       assert.ok(!paths.includes("credentials.json"));
+      assert.ok(!paths.includes("secrets.env"));
+      assert.ok(!paths.includes("aws-credentials.json"));
+      assert.ok(!paths.includes("github-credentials.json"));
+      assert.ok(!paths.includes("id_rsa.bak"));
       assert.ok(!paths.includes(".env.local"));
       assert.ok(!paths.includes("certs/server.pem"));
       assert.ok(!paths.includes(".ssh/id_rsa"));
@@ -2342,6 +2485,7 @@ describe("DockerCloudSandboxBackend: sync timeout keeps a serialized barrier", (
       // timeout.
       fs.writeFileSync(path.join(hostDir, "a.ts"), "export const a = 1;");
       client.arm();
+      assert.equal(client.execCalls.length, 0);
       const first = box.run({ argv: ["true"] });
       // Attach a handler immediately so the rejection is never unhandled.
       const firstOutcome = first.then(
@@ -2362,16 +2506,246 @@ describe("DockerCloudSandboxBackend: sync timeout keeps a serialized barrier", (
       assert.equal(outcome.ok, false);
       assert.match(String((outcome.err as Error).message), /timed out/);
 
-      // A second run must wait for the stalled step, never overlapping it.
+      // A second run queued behind the still-stalled barrier must ALSO reject at
+      // the timeout instead of blocking forever, without ever starting an
+      // overlapping sync or reaching client.exec.
       const second = box.run({ argv: ["true"] });
-      await new Promise((r) => setTimeout(r, 40));
+      const secondOutcome = second.then(
+        () => ({ ok: true as const, err: undefined }),
+        (err: unknown) => ({ ok: false as const, err })
+      );
+      await new Promise((r) => setTimeout(r, 60));
+      const secondRes = await secondOutcome;
+      assert.equal(secondRes.ok, false);
+      assert.match(String((secondRes.err as Error).message), /timed out/);
       assert.equal(client.maxInFlight, 1);
+      assert.equal(client.execCalls.length, 0);
 
+      // Once the stalled step is released the barrier clears, so a subsequent
+      // run executes cleanly and reaches client.exec exactly once.
       client.open();
-      await second;
+      await new Promise((r) => setTimeout(r, 20));
+      await box.run({ argv: ["true"] });
+      assert.equal(client.execCalls.length, 1);
     } finally {
       fs.rmSync(hostDir, { recursive: true, force: true });
     }
   });
 });
+
+
+describe("DockerCloudSandboxBackend: content-hash and conflict-aware host sync", () => {
+  it("re-uploads a file whose content changed even when size and mtime are preserved", async () => {
+    const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), "gg-hash-"));
+    try {
+      const filePath = path.join(hostDir, "a.ts");
+      const mtime = new Date(1_700_000_000_000);
+      // Same byte length on both writes, and the mtime is forced to the exact
+      // same value, so only the content hash can reveal the change.
+      fs.writeFileSync(filePath, "export const a = 1;");
+      fs.utimesSync(filePath, mtime, mtime);
+
+      const client = new FakeCloudClient();
+      const backend = makeBackend(client, allProbesPass());
+      const box = await backend.create({
+        idempotencyKey: "hash",
+        image: PINNED_IMAGE,
+        workspace: { mode: "bind", hostPath: hostDir, mountAt: "/workspace" },
+      });
+      const before = client.files.get(box.id)!.get("a.ts");
+      assert.equal(
+        Buffer.from(before as Uint8Array).toString(),
+        "export const a = 1;"
+      );
+
+      fs.writeFileSync(filePath, "export const a = 2;");
+      fs.utimesSync(filePath, mtime, mtime);
+      assert.equal(fs.statSync(filePath).size, "export const a = 1;".length);
+
+      await box.run({ argv: ["true"] });
+      const after = client.files.get(box.id)!.get("a.ts");
+      assert.equal(
+        Buffer.from(after as Uint8Array).toString(),
+        "export const a = 2;"
+      );
+    } finally {
+      fs.rmSync(hostDir, { recursive: true, force: true });
+    }
+  });
+
+  it("removes a previously synced file before uploading nested files that replace it", async () => {
+    const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), "gg-filetodir-"));
+    try {
+      // `src` starts life as a plain file.
+      fs.writeFileSync(path.join(hostDir, "src"), "legacy file");
+
+      const events: string[] = [];
+      class OrderedClient extends FakeCloudClient {
+        override async removeFile(id: string, p: string): Promise<void> {
+          events.push(`remove:${p}`);
+          return super.removeFile(id, p);
+        }
+        override async writeFile(
+          id: string,
+          p: string,
+          data: Uint8Array | string
+        ): Promise<void> {
+          events.push(`write:${p}`);
+          return super.writeFile(id, p, data);
+        }
+      }
+
+      const client = new OrderedClient();
+      const backend = makeBackend(client, allProbesPass());
+      const box = await backend.create({
+        idempotencyKey: "file-to-dir",
+        image: PINNED_IMAGE,
+        workspace: { mode: "bind", hostPath: hostDir, mountAt: "/workspace" },
+      });
+      assert.ok(client.writtenPaths.includes("src"));
+
+      // Replace the `src` file with a `src/` directory holding a nested file.
+      fs.rmSync(path.join(hostDir, "src"));
+      fs.mkdirSync(path.join(hostDir, "src"));
+      fs.writeFileSync(
+        path.join(hostDir, "src", "main.ts"),
+        "export const m = 1;"
+      );
+
+      events.length = 0;
+      await box.run({ argv: ["true"] });
+
+      const removeIdx = events.indexOf("remove:src");
+      const writeIdx = events.indexOf("write:src/main.ts");
+      assert.ok(removeIdx >= 0, "the conflicting parent file must be removed");
+      assert.ok(writeIdx >= 0, "the nested file must be uploaded");
+      assert.ok(removeIdx < writeIdx, "removal must precede the upload");
+      // The parent is removed exactly once, not again in the deletions loop.
+      assert.equal(events.filter((e) => e === "remove:src").length, 1);
+      assert.ok(client.writtenPaths.includes("src/main.ts"));
+    } finally {
+      fs.rmSync(hostDir, { recursive: true, force: true });
+    }
+  });
+  it("re-uploads a restored host file after a partial delete failure", async () => {
+    const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), "gg-partial-"));
+    try {
+      fs.writeFileSync(path.join(hostDir, "a.ts"), "export const a = 1;");
+      fs.writeFileSync(path.join(hostDir, "b.ts"), "export const b = 2;");
+
+      class PartialDeleteClient extends FakeCloudClient {
+        private removeCalls = 0;
+        override async removeFile(id: string, p: string): Promise<void> {
+          this.removeCalls += 1;
+          // The first delete succeeds, the second fails: the sync aborts with a
+          // partially mirrored (half-deleted) sandbox.
+          if (this.removeCalls === 2) throw new Error("delete failed");
+          return super.removeFile(id, p);
+        }
+      }
+
+      const client = new PartialDeleteClient();
+      const backend = makeBackend(client, allProbesPass());
+      const box = await backend.create({
+        idempotencyKey: "partial",
+        image: PINNED_IMAGE,
+        workspace: { mode: "bind", hostPath: hostDir, mountAt: "/workspace" },
+      });
+      assert.ok(client.files.get(box.id)!.has("a.ts"));
+      assert.ok(client.files.get(box.id)!.has("b.ts"));
+
+      // Delete both host files; one removal succeeds before the other fails.
+      fs.rmSync(path.join(hostDir, "a.ts"));
+      fs.rmSync(path.join(hostDir, "b.ts"));
+      await assert.rejects(() => box.run({ argv: ["true"] }), /delete failed/);
+
+      // Restore one of the deleted files; a retry must re-upload it because a
+      // partial step may have already dropped its sandbox copy.
+      fs.writeFileSync(path.join(hostDir, "a.ts"), "export const a = 1;");
+      const before = client.writtenPaths.filter((p) => p === "a.ts").length;
+      await box.run({ argv: ["true"] });
+      const after = client.writtenPaths.filter((p) => p === "a.ts").length;
+      assert.ok(after > before, "the restored file must be re-uploaded");
+      assert.ok(client.files.get(box.id)!.has("a.ts"));
+      assert.ok(!client.files.get(box.id)!.has("b.ts"));
+    } finally {
+      fs.rmSync(hostDir, { recursive: true, force: true });
+    }
+  });
+
+  it("throws SandboxDestroyedDuringCreateError when destroyed during the initial sync", async () => {
+    const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), "gg-destroy-inflight-"));
+    try {
+      fs.writeFileSync(path.join(hostDir, "a.ts"), "export const a = 1;");
+
+      class SlowWriteClient extends FakeCloudClient {
+        started = false;
+        private release!: () => void;
+        private gate: Promise<void> = Promise.resolve();
+        private blockFirstSync = false;
+
+        arm(): void {
+          this.gate = new Promise<void>((resolve) => {
+            this.release = resolve;
+          });
+          this.blockFirstSync = true;
+        }
+
+        open(): void {
+          this.release();
+        }
+
+        override async writeFile(
+          id: string,
+          p: string,
+          data: Uint8Array | string
+        ): Promise<void> {
+          if (this.blockFirstSync) {
+            this.started = true;
+            await this.gate;
+          }
+          return super.writeFile(id, p, data);
+        }
+      }
+
+      const client = new SlowWriteClient();
+      const backend = makeBackend(client, allProbesPass());
+      client.arm();
+      const createPromise = backend.create({
+        idempotencyKey: "destroy-inflight",
+        image: PINNED_IMAGE,
+        workspace: { mode: "bind", hostPath: hostDir, mountAt: "/workspace" },
+      });
+      const outcome = createPromise.then(
+        (value) => ({ ok: true as const, value }),
+        (err: unknown) => ({ ok: false as const, err })
+      );
+
+      // Wait until the initial sync upload is genuinely in flight.
+      let spins = 0;
+      while (!client.started && spins < 500) {
+        await new Promise((r) => setTimeout(r, 1));
+        spins += 1;
+      }
+      assert.ok(client.started, "initial sync should have started uploading");
+
+      // The freshly created sandbox is destroyed while its initial sync stalls.
+      await backend.destroy("box-1");
+      client.open();
+
+      const result = await outcome;
+      assert.equal(result.ok, false);
+      assert.ok(result.err instanceof SandboxDestroyedDuringCreateError);
+      assert.equal(
+        (result.err as SandboxDestroyedDuringCreateError).sandboxId,
+        "box-1"
+      );
+      // The destroyed sandbox is never cached nor handed back.
+      assert.equal(await backend.get("box-1"), undefined);
+    } finally {
+      fs.rmSync(hostDir, { recursive: true, force: true });
+    }
+  });
+});
+
 
