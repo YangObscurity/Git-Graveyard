@@ -39,7 +39,9 @@ import * as path from "node:path";
 
 /**
  * Directory names skipped when mirroring a host worktree into a sandbox.
- * Build output and VCS/metadata trees are never uploaded.
+ * VCS/metadata trees and package caches are never uploaded. Root `build/`
+ * output is still filtered by the shared build-output exclusion in `syncIn`,
+ * while nested source directories (e.g. `src/build/`) are preserved.
  */
 const HOST_SYNC_EXCLUDED_DIRS = new Set([
   ".git",
@@ -47,9 +49,42 @@ const HOST_SYNC_EXCLUDED_DIRS = new Set([
   "node_modules",
   ".next",
   "dist",
-  "build",
   "__pycache__",
 ]);
+
+/**
+ * Upper bound on a single host -> sandbox mirror step. A stalled remote
+ * filesystem must not hang a run indefinitely.
+ */
+export const DEFAULT_HOST_SYNC_TIMEOUT_MS = 60_000;
+
+/** Exact entry names that must never leave the host. */
+const SENSITIVE_SYNC_NAMES = new Set([
+  ".ssh",
+  ".aws",
+  ".gnupg",
+  ".npmrc",
+  ".netrc",
+  ".pypirc",
+  ".docker",
+]);
+
+/** Entry-name patterns that must never leave the host (secrets/keys). */
+const SENSITIVE_SYNC_PATTERNS: readonly RegExp[] = [
+  /^\.env(?:$|\.)/i,
+  /\.(?:pem|key|p12|pfx|jks)$/i,
+  /(?:^|[-_.])(?:credentials|secrets|private[-_.]?key|id_(?:rsa|ed25519|ecdsa|dsa))(?:$|[-_.])/i,
+];
+
+/**
+ * True when a file or directory name matches the secret/credential denylist and
+ * must not be mirrored into a sandbox.
+ */
+export function isSensitiveSyncEntry(name: string): boolean {
+  if (typeof name !== "string" || name.length === 0) return false;
+  if (SENSITIVE_SYNC_NAMES.has(name)) return true;
+  return SENSITIVE_SYNC_PATTERNS.some((pattern) => pattern.test(name));
+}
 
 /**
  * Host filesystem adapter for `syncIn`. It walks the host worktree rooted at
@@ -81,6 +116,7 @@ export class FsHostWorktree implements HostWorktree {
     for (const dirent of dirents) {
       const name = dirent.name;
       if (HOST_SYNC_EXCLUDED_DIRS.has(name)) continue;
+      if (isSensitiveSyncEntry(name)) continue;
       const childRel = relDir ? `${relDir}/${name}` : name;
       const abs = path.join(dir, name);
       let stat: fs.Stats;
@@ -95,7 +131,7 @@ export class FsHostWorktree implements HostWorktree {
         continue;
       }
       if (!stat.isFile()) continue;
-      out.push({ path: childRel, size: stat.size });
+      out.push({ path: childRel, size: stat.size, mtimeMs: stat.mtimeMs });
     }
   }
 
@@ -231,6 +267,8 @@ export interface CloudExecOutcome {
   readonly stdoutTail: string;
   readonly stderrTail: string;
   readonly logRef: string;
+  /** True when stdout/stderr were truncated or the run was incomplete. */
+  readonly truncated?: boolean;
 }
 
 /**
@@ -268,6 +306,8 @@ export interface DockerCloudClient {
   readFile(id: string, path: string): Promise<Uint8Array | string>;
   /** Writes a file into the sandbox by relative path. */
   writeFile(id: string, path: string, data: Uint8Array | string): Promise<void>;
+  /** Removes a file from the sandbox by relative path, if supported. */
+  removeFile?(id: string, path: string): Promise<void>;
   /** Lists sandbox file entries under an optional root. */
   listFiles(id: string, root?: string): Promise<SyncFileEntry[]>;
   /** Exports sandbox logs. */
@@ -410,7 +450,7 @@ export class DockerCloudSandbox implements Sandbox {
       exitCode: outcome.exitCode,
       stdoutTail: outcome.stdoutTail,
       stderrTail: outcome.stderrTail,
-      truncated: false,
+      truncated: Boolean(outcome.truncated),
       separateStderr: this.separateStderr,
     };
     return result;
@@ -442,6 +482,13 @@ export class DockerCloudSandbox implements Sandbox {
 }
 /**
  * DockerCloudSandboxBackend: production ExecutionBackend under Topology P-B.
+ *
+ * Workspace sync is host-authoritative and single-direction (Topology P-B): the
+ * host git worktree is the source of truth for edits. `syncIn` mirrors host
+ * worktree changes into the sandbox `/workspace` before each execution, while
+ * source edits themselves are made on the host via gateway tools. Sandbox-side
+ * modifications to tracked files are intentionally overwritten by host state
+ * and are never synced back to the host.
  */
 export class DockerCloudSandboxBackend implements ExecutionBackend {
   readonly kind: BackendKind = "docker-cloud-sandbox";
@@ -466,6 +513,13 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
    * before every exec so host edits under Topology P-B stay authoritative.
    */
   private readonly hostWorktrees = new Map<string, string>();
+  /** Per-sandbox serialization chain so concurrent syncs never interleave. */
+  private readonly syncChains = new Map<string, Promise<void>>();
+  /** Last synced (size, mtimeMs) per sandbox id and workspace-relative path. */
+  private readonly syncedFileStates = new Map<
+    string,
+    Map<string, { size: number; mtimeMs: number }>
+  >();
 
   constructor(options: DockerCloudSandboxBackendOptions) {
     if (!options || !options.client) {
@@ -578,17 +632,114 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
   }
 
   /**
-   * Mirrors the host worktree into the sandbox via `syncIn`. Failures are
-   * swallowed so a sync problem never aborts a run; the sandbox retains its
-   * last good contents.
+   * Mirrors the host worktree into the sandbox via `syncIn`. Syncs for one id
+   * are serialized so concurrent runs never interleave their uploads. A run is
+   * fail-loud: rejected paths or transport failures reject the returned promise
+   * so the caller never proceeds on a partial mirror.
    */
   private async syncHostWorktree(id: string): Promise<void> {
     const hostPath = this.hostWorktrees.get(id);
     if (!hostPath) return;
+
+    const previous = this.syncChains.get(id) ?? Promise.resolve();
+    const run = previous
+      .catch(() => {})
+      .then(() => this.performHostSync(id, hostPath));
+    this.syncChains.set(id, run);
     try {
-      await syncIn(new FsHostWorktree(hostPath), this.transportFor(id));
-    } catch {
-      // Never crash a run because a best-effort host mirror failed.
+      await run;
+    } finally {
+      if (this.syncChains.get(id) === run) {
+        this.syncChains.delete(id);
+      }
+    }
+  }
+
+  /**
+   * Performs a single incremental host -> sandbox mirror. Only new or changed
+   * files are uploaded; files removed on the host are deleted from the sandbox.
+   * The (size, mtimeMs) snapshot is committed only after the upload and the
+   * deletions both succeed.
+   */
+  private async performHostSync(id: string, hostPath: string): Promise<void> {
+    // A synthetic unit-test fixture path is skipped cleanly.
+    if (!fs.existsSync(hostPath)) return;
+
+    const host = new FsHostWorktree(hostPath);
+    const allEntries = await host.listFiles();
+    const previous = this.syncedFileStates.get(id) ?? new Map();
+
+    const changed: SyncFileEntry[] = [];
+    const nextStates = new Map<string, { size: number; mtimeMs: number }>();
+    for (const entry of allEntries) {
+      const relPath = entry.path;
+      const size = typeof entry.size === "number" ? entry.size : 0;
+      const mtimeMs =
+        typeof entry.mtimeMs === "number" ? entry.mtimeMs : 0;
+      nextStates.set(relPath, { size, mtimeMs });
+      const recorded = previous.get(relPath);
+      if (!recorded || recorded.size !== size || recorded.mtimeMs !== mtimeMs) {
+        changed.push({ ...entry, size, mtimeMs });
+      }
+    }
+
+    const removed: string[] = [];
+    for (const relPath of previous.keys()) {
+      if (!nextStates.has(relPath)) removed.push(relPath);
+    }
+
+    // `syncIn` performs the security validation for each changed entry; only
+    // new/changed files are offered so unchanged files are never re-uploaded.
+    const filtered: HostWorktree = {
+      root: host.root,
+      listFiles: async () => changed,
+      readFile: (relPath: string) => host.readFile(relPath),
+      writeFile: (relPath: string, data: Uint8Array | string) =>
+        host.writeFile(relPath, data),
+    };
+
+    const step = async (): Promise<void> => {
+      const result = await syncIn(filtered, this.transportFor(id));
+      if (!result.ok) {
+        const detail = result.rejected
+          .map((r) => `${r.path}: ${r.reason}`)
+          .join("; ");
+        throw new Error(
+          `Host worktree sync rejected ${result.rejected.length} path(s): ${detail}`
+        );
+      }
+      for (const relPath of removed) {
+        const removeFile = this.options.client.removeFile;
+        if (removeFile) {
+          await removeFile.call(this.options.client, id, relPath);
+        }
+      }
+    };
+
+    await this.withHostSyncTimeout(step);
+    this.syncedFileStates.set(id, nextStates);
+  }
+
+  /**
+   * Races a sync step against a fixed timeout and always clears the timer so a
+   * stalled remote filesystem cannot hang a run.
+   */
+  private async withHostSyncTimeout(step: () => Promise<void>): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const timeout = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(
+            new Error(
+              `Host worktree sync timed out after ${DEFAULT_HOST_SYNC_TIMEOUT_MS}ms`
+            )
+          );
+        }, DEFAULT_HOST_SYNC_TIMEOUT_MS);
+        timer.unref?.();
+      });
+      await Promise.race([step(), timeout]);
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 
@@ -804,6 +955,9 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
       else this.destroyingIds.delete(id);
     }
     this.sandboxesById.delete(id);
+    this.hostWorktrees.delete(id);
+    this.syncChains.delete(id);
+    this.syncedFileStates.delete(id);
     for (const [key, s] of this.sandboxesByIdempotencyKey.entries()) {
       if (s instanceof Promise) continue;
       if (s.id === id) this.sandboxesByIdempotencyKey.delete(key);

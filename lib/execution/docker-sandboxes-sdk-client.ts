@@ -15,12 +15,21 @@ import type {
 } from "./docker-cloud-sandbox-backend";
 import { validateSyncPathOrThrow, type SyncFileEntry } from "./sync-validator";
 import type { SandboxSpec } from "../backend/types";
+import { SpecValidationError } from "../backend/spec-validator";
+import { isRootUser } from "../backend/docker-exec-stream";
 
 /** Default kit used to launch a sandbox when the caller names none. */
 export const DEFAULT_DOCKER_SANDBOX_KIT = "shell";
 
 /** Absolute mount point of the workspace inside every cloud sandbox. */
 export const SANDBOX_WORKSPACE_ROOT = "/workspace";
+
+/**
+ * Execution timeout applied when a caller omits `timeoutMs`. Without an
+ * explicit value the SDK would silently fall back to its own 30s default, which
+ * is far too short for real builds and tests.
+ */
+export const DEFAULT_CLOUD_EXEC_TIMEOUT_MS = 300_000;
 
 /** Upper bound on pages followed while listing sandboxes. */
 const MAX_SANDBOX_LIST_PAGES = 100;
@@ -55,6 +64,7 @@ export interface SdkSandboxFiles {
     input?: unknown
   ): Promise<unknown>;
   mkdir?(dirPath: string, input?: unknown): Promise<unknown>;
+  remove?(filePath: string, ...args: unknown[]): Promise<unknown>;
   all(
     rootPath: string
   ): AsyncIterable<SdkFileEntry> | Promise<SdkFileEntry[]>;
@@ -66,7 +76,11 @@ export interface SdkSandbox {
   readonly core?: { readonly labels?: Record<string, string> } | undefined;
   run(
     argv: string[],
-    options?: { workingDir?: string; env?: Record<string, string> },
+    options?: {
+      workingDir?: string;
+      env?: Record<string, string>;
+      user?: string;
+    },
     call?: unknown
   ): Promise<SdkRunResult>;
   waitUntilRunning?(): Promise<SdkSandbox>;
@@ -170,6 +184,56 @@ function buildResources(
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+/**
+ * Normalizes `spec.network.allow` into a trimmed, de-duplicated list of host
+ * strings. Both `{ host }` entries (as produced by `buildSandboxNetworkSpec`)
+ * and bare string entries are accepted.
+ */
+function extractAllowedHosts(network: SandboxSpec["network"]): string[] {
+  const allow = network?.allow as unknown;
+  if (!Array.isArray(allow)) return [];
+  const seen = new Set<string>();
+  const hosts: string[] = [];
+  for (const entry of allow as unknown[]) {
+    let host = "";
+    if (typeof entry === "string") {
+      host = entry.trim();
+    } else if (entry && typeof entry === "object") {
+      const candidate = (entry as { host?: unknown }).host;
+      if (typeof candidate === "string") host = candidate.trim();
+    }
+    if (host.length === 0 || seen.has(host)) continue;
+    seen.add(host);
+    hosts.push(host);
+  }
+  return hosts;
+}
+
+/**
+ * Resolves the non-root user string a spec requests, or undefined when none is
+ * set. Only non-root string users and `{ uid > 0 }` objects are honored; root
+ * and malformed values are rejected earlier by `createSandbox`.
+ */
+function resolveSpecNonRootUser(spec: SandboxSpec): string | undefined {
+  const user = (spec as Record<string, unknown>).user;
+  if (typeof user === "string") {
+    const trimmed = user.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+  }
+  if (user && typeof user === "object") {
+    const candidate = user as Record<string, unknown>;
+    const uid = candidate.uid;
+    if (typeof uid === "number" && Number.isInteger(uid) && uid > 0) {
+      const gid =
+        typeof candidate.gid === "number" && Number.isInteger(candidate.gid)
+          ? candidate.gid
+          : undefined;
+      return gid !== undefined ? `${uid}:${gid}` : `${uid}`;
+    }
+  }
+  return undefined;
+}
+
 /** Collects an async-iterable or array filesystem listing into an array. */
 async function collectSdkEntries(
   source: AsyncIterable<SdkFileEntry> | Promise<SdkFileEntry[]>
@@ -203,6 +267,8 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
   private readonly kit: string;
   /** Locally cached labels keyed by sandbox id, for deterministic lookups. */
   private readonly labelsById = new Map<string, Record<string, string>>();
+  /** Non-root user strings keyed by sandbox id, forwarded to every run. */
+  private readonly nonRootUserById = new Map<string, string>();
 
   constructor(options: DockerSandboxesSdkClientOptions = {}) {
     if (options.sdk) {
@@ -240,10 +306,43 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
   }
 
   async createSandbox(spec: SandboxSpec): Promise<{ id: string }> {
+    // Reject root/uid 0 anywhere it could be expressed. Runs before any remote
+    // call so an invalid spec never provisions a sandbox.
+    const rawSpec = spec as Record<string, unknown>;
+    if (
+      isRootUser(rawSpec.user) ||
+      isRootUser(rawSpec.uid) ||
+      isRootUser(rawSpec.userId)
+    ) {
+      throw new SpecValidationError(
+        "Docker Cloud sandbox creation requires a non-root user"
+      );
+    }
+
+    // Default-deny egress: creation without an explicit deny policy is refused.
+    const network = spec.network;
+    if (!network || network.default !== "deny") {
+      throw new SpecValidationError(
+        "Docker Cloud sandbox creation requires default-deny network policy"
+      );
+    }
+    const allowNetworks = extractAllowedHosts(network);
+
     const labels: Record<string, string> = { ...(spec.labels ?? {}) };
     const input: Record<string, unknown> = { labels };
     const resources = buildResources(spec.resources);
     if (resources) input.resources = resources;
+    if (spec.env && Object.keys(spec.env).length > 0) {
+      input.environment = { ...spec.env };
+    }
+    input.network = {
+      policies: [
+        {
+          mode: "denyAll",
+          ...(allowNetworks.length > 0 ? { allowNetworks } : {}),
+        },
+      ],
+    };
 
     let sandbox: SdkSandbox;
     if (typeof spec.image === "string" && spec.image.length > 0) {
@@ -251,7 +350,14 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
       // sandbox from the image and wait until it is running.
       sandbox = await this.sdk.create({ ...input, image: spec.image });
       if (typeof sandbox.waitUntilRunning === "function") {
-        sandbox = await sandbox.waitUntilRunning();
+        try {
+          sandbox = await sandbox.waitUntilRunning();
+        } catch (err) {
+          // A sandbox that never reached "running" is an orphan: delete it
+          // best-effort before surfacing the original failure.
+          await this.sdk.deleteSandbox({ name: sandbox.name }).catch(() => {});
+          throw err;
+        }
       }
     } else {
       // Launch the configured kit (default `shell`) and wait until running.
@@ -261,9 +367,14 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
     const id = sandbox.name;
     this.labelsById.set(id, labels);
 
+    const nonRootUser = resolveSpecNonRootUser(spec);
+    if (nonRootUser) this.nonRootUserById.set(id, nonRootUser);
+
     // Ensure the workspace directory exists before any sync or exec.
     try {
-      await sandbox.run(["mkdir", "-p", SANDBOX_WORKSPACE_ROOT]);
+      const mkdirOptions: { user?: string } = {};
+      if (nonRootUser) mkdirOptions.user = nonRootUser;
+      await sandbox.run(["mkdir", "-p", SANDBOX_WORKSPACE_ROOT], mkdirOptions);
     } catch {
       // Best effort: a sandbox that cannot mkdir fails on first real use.
     }
@@ -324,15 +435,29 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
     }
   ): Promise<CloudExecOutcome> {
     const sandbox = await this.requireSandbox(id);
-    const runOptions: { workingDir?: string; env?: Record<string, string> } = {
+    const runOptions: {
+      workingDir?: string;
+      env?: Record<string, string>;
+      user?: string;
+    } = {
       workingDir: options?.cwd ?? SANDBOX_WORKSPACE_ROOT,
     };
     if (options?.env) runOptions.env = { ...options.env };
+    // Forward a non-root user cached from the spec, without overriding an
+    // explicit user already present on the run options.
+    const cachedUser = this.nonRootUserById.get(id);
+    if (cachedUser && runOptions.user === undefined) {
+      runOptions.user = cachedUser;
+    }
 
-    const call =
-      typeof options?.timeoutMs === "number"
-        ? { timeoutMs: options.timeoutMs }
-        : undefined;
+    // Always pass an explicit timeout: omitting it would silently fall back to
+    // the SDK's 30s default and cut long-running commands short.
+    const call = {
+      timeoutMs:
+        typeof options?.timeoutMs === "number" && options.timeoutMs > 0
+          ? options.timeoutMs
+          : DEFAULT_CLOUD_EXEC_TIMEOUT_MS,
+    };
 
     // A non-zero exit code is a normal outcome and never throws; only genuine
     // transport failures or an unknown sandbox reject. A run that exceeds its
@@ -360,13 +485,21 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
       throw err;
     }
 
-    let stdout = result.stdout ?? "";
-    let stderr = result.stderr ?? "";
+    const rawStdout = result.stdout ?? "";
+    const rawStderr = result.stderr ?? "";
+    let stdout = rawStdout;
+    let stderr = rawStderr;
+    let stdoutTruncated = false;
+    let stderrTruncated = false;
     const maxBytes = options?.maxOutputBytes;
     if (typeof maxBytes === "number" && maxBytes >= 0) {
-      stdout = truncateUtf8(stdout, maxBytes);
-      stderr = truncateUtf8(stderr, maxBytes);
+      stdoutTruncated = Buffer.byteLength(rawStdout, "utf8") > maxBytes;
+      stderrTruncated = Buffer.byteLength(rawStderr, "utf8") > maxBytes;
+      stdout = truncateUtf8(rawStdout, maxBytes);
+      stderr = truncateUtf8(rawStderr, maxBytes);
     }
+    const truncated =
+      stdoutTruncated || stderrTruncated || result.incomplete === true;
 
     const at = Date.now();
     const chunks: CloudExecChunk[] = [];
@@ -387,6 +520,7 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
       stdoutTail: stdout,
       stderrTail: stderr,
       logRef: `${id}:exec`,
+      truncated,
     };
   }
 
@@ -418,6 +552,24 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
       }
     }
     await sandbox.files.write(target, data);
+  }
+
+  async removeFile(id: string, relPath: string): Promise<void> {
+    validateSyncPathOrThrow(relPath);
+    const target = resolveWorkspacePath(relPath);
+    const sandbox = await this.requireSandbox(id);
+    try {
+      if (typeof sandbox.files.remove === "function") {
+        await sandbox.files.remove(target);
+      } else {
+        await sandbox.run(["rm", "-f", target], {
+          workingDir: SANDBOX_WORKSPACE_ROOT,
+        });
+      }
+    } catch (err) {
+      // Removing an already-absent file is not an error.
+      if (!isNotFoundError(err)) throw err;
+    }
   }
 
   async listFiles(id: string, root?: string): Promise<SyncFileEntry[]> {

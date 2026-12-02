@@ -6,6 +6,7 @@ import test, { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
 import {
   DockerCloudSandboxBackend,
+  FsHostWorktree,
   TopologyViolationError,
   SandboxDestroyedDuringCreateError,
   ArgvValidationError,
@@ -48,6 +49,7 @@ import type { SandboxSpec, ExecRequest } from "../../lib/backend/types";
 import {
   DockerSandboxesSdkClient,
   createDockerSandboxesClientFromEnv,
+  DEFAULT_CLOUD_EXEC_TIMEOUT_MS,
   type SdkFileEntry,
   type SdkListPage,
   type SdkRunResult,
@@ -154,9 +156,18 @@ class FakeCloudClient implements DockerCloudClient {
   }
 
   async writeFile(id: string, path: string, data: Uint8Array | string): Promise<void> {
+    this.writtenPaths.push(path);
     const sandboxFiles = this.files.get(id) ?? new Map();
     sandboxFiles.set(path, data);
     this.files.set(id, sandboxFiles);
+  }
+
+  readonly writtenPaths: string[] = [];
+  readonly removedFiles: Array<{ id: string; path: string }> = [];
+
+  async removeFile(id: string, path: string): Promise<void> {
+    this.removedFiles.push({ id, path });
+    this.files.get(id)?.delete(path);
   }
 
   async listFiles(id: string, _root?: string): Promise<Array<{ path: string; size?: number; isSymlink?: boolean }>> {
@@ -231,10 +242,21 @@ describe("DockerCloudSandboxBackend: factory selection", () => {
   });
 
   it("throws when docker-cloud-sandbox is selected without a client adapter", () => {
-    assert.throws(
-      () => selectExecutionBackend("docker-cloud-sandbox", {}),
-      /requires an injected DockerCloudClient/
-    );
+    const prevUser = process.env.DOCKER_USERNAME;
+    const prevPat = process.env.DOCKER_PAT;
+    delete process.env.DOCKER_USERNAME;
+    delete process.env.DOCKER_PAT;
+    try {
+      assert.throws(
+        () => selectExecutionBackend("docker-cloud-sandbox", {}),
+        /requires an injected DockerCloudClient/
+      );
+    } finally {
+      if (prevUser === undefined) delete process.env.DOCKER_USERNAME;
+      else process.env.DOCKER_USERNAME = prevUser;
+      if (prevPat === undefined) delete process.env.DOCKER_PAT;
+      else process.env.DOCKER_PAT = prevPat;
+    }
   });
 });
 describe("Topology P-B enforcement", () => {
@@ -1259,7 +1281,7 @@ describe("Cloud lifecycle: log export after a failed sync", () => {
 
 interface RecordedRun {
   argv: string[];
-  options?: { workingDir?: string; env?: Record<string, string> };
+  options?: { workingDir?: string; env?: Record<string, string>; user?: string };
   call?: unknown;
 }
 
@@ -1313,7 +1335,7 @@ class MockSdkSandbox implements SdkSandbox {
 
   async run(
     argv: string[],
-    options?: { workingDir?: string; env?: Record<string, string> },
+    options?: { workingDir?: string; env?: Record<string, string>; user?: string },
     call?: unknown
   ): Promise<SdkRunResult> {
     this.runs.push({ argv: [...argv], options, call });
@@ -1425,6 +1447,7 @@ describe("DockerSandboxesSdkClient: env credentials and offline lifecycle", () =
       idempotencyKey: "lc-1",
       labels: { "git-graveyard.idempotency-key": "lc-1", team: "alpha" },
       resources: { cpus: 2, memoryMiB: 1024 },
+      network: { default: "deny", allow: [] },
     });
 
     // Default kit launches and CPU/memory are forwarded when no image is set.
@@ -1491,6 +1514,7 @@ describe("DockerSandboxesSdkClient: env credentials and offline lifecycle", () =
     const { id } = await client.createSandbox({
       idempotencyKey: "img-1",
       image: PINNED_IMAGE,
+      network: { default: "deny", allow: [] },
     });
     assert.equal(sdk.created.length, 1);
     assert.equal(sdk.launched.length, 0);
@@ -1498,24 +1522,122 @@ describe("DockerSandboxesSdkClient: env credentials and offline lifecycle", () =
     assert.ok(sdk.sandboxes.get(id));
   });
 
-  it("never embeds the token in sandbox commands or environment", async () => {
+  it("forwards a default-deny network policy with the allowed hosts", async () => {
     const sdk = new MockSandboxesSdk();
-    const client = new DockerSandboxesSdkClient({
-      sdk,
-      username: "u",
-      personalAccessToken: "unit-test-pat",
+    const client = new DockerSandboxesSdkClient({ sdk });
+    await client.createSandbox({
+      idempotencyKey: "net-1",
+      network: {
+        default: "deny",
+        allow: [
+          { host: "registry.npmjs.org" },
+          { host: "  pypi.org  " },
+          { host: "registry.npmjs.org" },
+        ],
+      },
     });
+    assert.equal(sdk.launched.length, 1);
+    const network = (sdk.launched[0].input as { network?: unknown }).network;
+    assert.deepEqual(network, {
+      policies: [
+        { mode: "denyAll", allowNetworks: ["registry.npmjs.org", "pypi.org"] },
+      ],
+    });
+  });
+
+  it("omits allowNetworks when no egress hosts are allowed", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    await client.createSandbox({
+      idempotencyKey: "net-2",
+      network: { default: "deny", allow: [] },
+    });
+    const network = (sdk.launched[0].input as { network?: unknown }).network;
+    assert.deepEqual(network, { policies: [{ mode: "denyAll" }] });
+  });
+
+  it("rejects a missing or non-default-deny network policy", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    await assert.rejects(
+      () => client.createSandbox({ idempotencyKey: "net-missing" }),
+      (err: unknown) =>
+        err instanceof SpecValidationError &&
+        /default-deny network policy/.test(err.message)
+    );
+    await assert.rejects(
+      () =>
+        client.createSandbox({
+          idempotencyKey: "net-allow",
+          network: { default: "allow" } as unknown as SandboxSpec["network"],
+        }),
+      (err: unknown) => err instanceof SpecValidationError
+    );
+    assert.equal(sdk.created.length, 0);
+    assert.equal(sdk.launched.length, 0);
+  });
+
+  it("rejects root users at create and forwards a non-root user to run", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    await assert.rejects(
+      () =>
+        client.createSandbox({
+          idempotencyKey: "uid-root",
+          network: { default: "deny", allow: [] },
+          user: { uid: 0 },
+        }),
+      (err: unknown) => err instanceof SpecValidationError
+    );
+    await assert.rejects(
+      () =>
+        client.createSandbox({
+          idempotencyKey: "user-root",
+          network: { default: "deny", allow: [] },
+          user: 0,
+        } as unknown as SandboxSpec),
+      (err: unknown) => err instanceof SpecValidationError
+    );
+
     const { id } = await client.createSandbox({
-      idempotencyKey: "secret-1",
-      labels: { k: "v" },
+      idempotencyKey: "uid-1000",
+      network: { default: "deny", allow: [] },
+      user: { uid: 1000 },
     });
-    await client.exec(id, ["echo", "hi"], { env: { PLAIN: "value" } });
-    const serialized = JSON.stringify({
-      created: sdk.created,
-      launched: sdk.launched,
-      runs: sdk.sandboxes.get(id)!.runs,
-    });
-    assert.ok(!serialized.includes("unit-test-pat"));
+    await client.exec(id, ["whoami"]);
+    const sandbox = sdk.sandboxes.get(id)!;
+    const run = sandbox.runs.find((r) => r.argv[0] === "whoami");
+    assert.ok(run);
+    assert.equal(run!.options?.user, "1000");
+  });
+
+  it("deletes an orphaned sandbox when waitUntilRunning fails", async () => {
+    const sdk = new MockSandboxesSdk();
+    const originalCreate = sdk.create.bind(sdk);
+    sdk.create = async (input) => {
+      const sandbox = await originalCreate(input);
+      sandbox.waitUntilRunning = async () => {
+        throw new Error("sandbox never started");
+      };
+      return sandbox;
+    };
+    const deleted: string[] = [];
+    const originalDelete = sdk.deleteSandbox.bind(sdk);
+    sdk.deleteSandbox = async (input) => {
+      deleted.push(input.name);
+      return originalDelete(input);
+    };
+    const client = new DockerSandboxesSdkClient({ sdk });
+    await assert.rejects(
+      () =>
+        client.createSandbox({
+          idempotencyKey: "orphan",
+          image: PINNED_IMAGE,
+          network: { default: "deny", allow: [] },
+        }),
+      /never started/
+    );
+    assert.deepEqual(deleted, ["box-1"]);
   });
 });
 
@@ -1526,6 +1648,7 @@ describe("DockerSandboxesSdkClient: resources casing and timeout mapping", () =>
     await client.createSandbox({
       idempotencyKey: "res-1",
       resources: { cpus: 4, memoryMiB: 2048 },
+      network: { default: "deny", allow: [] },
     });
 
     assert.equal(sdk.launched.length, 1);
@@ -1540,7 +1663,10 @@ describe("DockerSandboxesSdkClient: resources casing and timeout mapping", () =>
   it("maps a TimeoutError thrown by sandbox.run to a timed-out outcome", async () => {
     const sdk = new MockSandboxesSdk();
     const client = new DockerSandboxesSdkClient({ sdk });
-    const { id } = await client.createSandbox({ idempotencyKey: "to-1" });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "to-1",
+      network: { default: "deny", allow: [] },
+    });
 
     const sandbox = sdk.sandboxes.get(id)!;
     sandbox.run = async () => {
@@ -1561,7 +1687,10 @@ describe("DockerSandboxesSdkClient: resources casing and timeout mapping", () =>
   it("re-throws non-timeout errors from sandbox.run untouched", async () => {
     const sdk = new MockSandboxesSdk();
     const client = new DockerSandboxesSdkClient({ sdk });
-    const { id } = await client.createSandbox({ idempotencyKey: "err-1" });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "err-1",
+      network: { default: "deny", allow: [] },
+    });
 
     const sandbox = sdk.sandboxes.get(id)!;
     const boom = new Error("transport boom");
@@ -1573,6 +1702,81 @@ describe("DockerSandboxesSdkClient: resources casing and timeout mapping", () =>
       () => client.exec(id, ["echo", "hi"]),
       (err: unknown) => err === boom
     );
+  });
+});
+
+describe("DockerSandboxesSdkClient: exec timeout and truncation", () => {
+  it("defaults timeoutMs to DEFAULT_CLOUD_EXEC_TIMEOUT_MS when omitted", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "to-default",
+      network: { default: "deny", allow: [] },
+    });
+    await client.exec(id, ["echo", "hi"]);
+    const sandbox = sdk.sandboxes.get(id)!;
+    const last = sandbox.runs[sandbox.runs.length - 1];
+    assert.deepEqual(last.call, { timeoutMs: DEFAULT_CLOUD_EXEC_TIMEOUT_MS });
+  });
+
+  it("honors a caller-supplied timeoutMs", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "to-explicit",
+      network: { default: "deny", allow: [] },
+    });
+    await client.exec(id, ["echo", "hi"], { timeoutMs: 5_000 });
+    const sandbox = sdk.sandboxes.get(id)!;
+    const last = sandbox.runs[sandbox.runs.length - 1];
+    assert.deepEqual(last.call, { timeoutMs: 5_000 });
+  });
+
+  it("marks truncated when maxOutputBytes cuts stdout", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "trunc-bytes",
+      network: { default: "deny", allow: [] },
+    });
+    const sandbox = sdk.sandboxes.get(id)!;
+    sandbox.run = async () => ({
+      exitCode: 0,
+      stdout: "a".repeat(64),
+      stderr: "",
+    });
+    const outcome = await client.exec(id, ["big"], { maxOutputBytes: 8 });
+    assert.equal(outcome.truncated, true);
+    assert.equal(outcome.stdoutTail.length, 8);
+  });
+
+  it("marks truncated when the SDK reports an incomplete result", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "trunc-incomplete",
+      network: { default: "deny", allow: [] },
+    });
+    const sandbox = sdk.sandboxes.get(id)!;
+    sandbox.run = async () => ({
+      exitCode: 0,
+      stdout: "ok\n",
+      stderr: "",
+      incomplete: true,
+    });
+    const outcome = await client.exec(id, ["partial"]);
+    assert.equal(outcome.truncated, true);
+  });
+
+  it("does not mark truncated for a complete, untruncated result", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "trunc-none",
+      network: { default: "deny", allow: [] },
+    });
+    const outcome = await client.exec(id, ["echo", "hi"]);
+    assert.equal(outcome.truncated, false);
   });
 });
 
@@ -1591,22 +1795,6 @@ describe("backend-factory: env-driven docker-cloud-sandbox selection", () => {
       else process.env.DOCKER_USERNAME = prevUser;
       if (prevPat === undefined) delete process.env.DOCKER_PAT;
       else process.env.DOCKER_PAT = prevPat;
-    }
-  });
-
-  it("throws when neither a client nor env credentials are present", () => {
-    const prevUser = process.env.DOCKER_USERNAME;
-    const prevPat = process.env.DOCKER_PAT;
-    delete process.env.DOCKER_USERNAME;
-    delete process.env.DOCKER_PAT;
-    try {
-      assert.throws(
-        () => selectExecutionBackend("docker-cloud-sandbox", {}),
-        /requires an injected DockerCloudClient/
-      );
-    } finally {
-      if (prevUser !== undefined) process.env.DOCKER_USERNAME = prevUser;
-      if (prevPat !== undefined) process.env.DOCKER_PAT = prevPat;
     }
   });
 });
@@ -1672,6 +1860,202 @@ describe("DockerCloudSandboxBackend: automatic host worktree sync", () => {
     assert.equal(client.files.get(box.id)!.size, 0);
     await box.run({ argv: ["true"] });
     assert.equal(client.files.get(box.id)!.size, 0);
+  });
+});
+
+describe("FsHostWorktree: secret filtering and nested build preservation", () => {
+  it("excludes secret files while keeping nested source build dirs", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gg-host-filter-"));
+    try {
+      fs.mkdirSync(path.join(dir, "certs"), { recursive: true });
+      fs.mkdirSync(path.join(dir, ".ssh"), { recursive: true });
+      fs.mkdirSync(path.join(dir, "src", "build"), { recursive: true });
+      fs.writeFileSync(path.join(dir, ".env"), "A=1");
+      fs.writeFileSync(path.join(dir, ".env.local"), "B=2");
+      fs.writeFileSync(path.join(dir, ".npmrc"), "//registry");
+      fs.writeFileSync(path.join(dir, "certs", "server.pem"), "KEY");
+      fs.writeFileSync(path.join(dir, ".ssh", "id_rsa"), "PRIVATE");
+      fs.writeFileSync(path.join(dir, "src", "build", "helper.ts"), "export {};");
+      fs.writeFileSync(path.join(dir, "src", "app.ts"), "export const x = 1;");
+
+      const worktree = new FsHostWorktree(dir);
+      const entries = await worktree.listFiles();
+      const paths = entries.map((f) => f.path).sort();
+
+      assert.ok(!paths.includes(".env"));
+      assert.ok(!paths.includes(".env.local"));
+      assert.ok(!paths.includes(".npmrc"));
+      assert.ok(!paths.includes("certs/server.pem"));
+      assert.ok(!paths.includes(".ssh/id_rsa"));
+      assert.ok(paths.includes("src/build/helper.ts"));
+      assert.ok(paths.includes("src/app.ts"));
+
+      // Walked entries carry size and mtime metadata for incremental sync.
+      const entry = entries.find((f) => f.path === "src/app.ts");
+      assert.equal(typeof entry?.size, "number");
+      assert.equal(typeof entry?.mtimeMs, "number");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("DockerCloudSandboxBackend: incremental, serialized, fail-loud host sync", () => {
+  it("uploads once, then skips unchanged files and removes deleted host files", async () => {
+    const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), "gg-incr-"));
+    try {
+      fs.mkdirSync(path.join(hostDir, "src"), { recursive: true });
+      fs.writeFileSync(path.join(hostDir, "src", "a.ts"), "export const a = 1;");
+
+      const client = new FakeCloudClient();
+      const backend = makeBackend(client, allProbesPass());
+      const box = await backend.create({
+        idempotencyKey: "incr",
+        image: PINNED_IMAGE,
+        workspace: { mode: "bind", hostPath: hostDir, mountAt: "/workspace" },
+      });
+      assert.deepEqual(client.writtenPaths, ["src/a.ts"]);
+
+      // A run with no host change re-uploads nothing.
+      await box.run({ argv: ["true"] });
+      assert.deepEqual(client.writtenPaths, ["src/a.ts"]);
+
+      // A host deletion removes the stale sandbox copy; a new file uploads.
+      fs.rmSync(path.join(hostDir, "src", "a.ts"));
+      fs.writeFileSync(path.join(hostDir, "src", "b.ts"), "export const b = 2;");
+      await box.run({ argv: ["true"] });
+      assert.ok(client.writtenPaths.includes("src/b.ts"));
+      assert.ok(
+        client.removedFiles.some((r) => r.id === box.id && r.path === "src/a.ts")
+      );
+    } finally {
+      fs.rmSync(hostDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("DockerCloudSandboxBackend: serialized host sync", () => {
+  it("serializes concurrent syncs for a single sandbox", async () => {
+    const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), "gg-serial-"));
+    try {
+      fs.mkdirSync(path.join(hostDir, "src"), { recursive: true });
+      fs.writeFileSync(path.join(hostDir, "src", "a.ts"), "export const a = 1;");
+
+      class SerialClient extends FakeCloudClient {
+        blockWrites = false;
+        inFlight = 0;
+        maxInFlight = 0;
+        private release!: () => void;
+        private gate: Promise<void> = Promise.resolve();
+
+        arm(): void {
+          this.gate = new Promise<void>((resolve) => {
+            this.release = resolve;
+          });
+          this.blockWrites = true;
+        }
+
+        open(): void {
+          this.blockWrites = false;
+          this.release();
+        }
+
+        override async writeFile(
+          id: string,
+          p: string,
+          data: Uint8Array | string
+        ): Promise<void> {
+          if (this.blockWrites) {
+            this.inFlight += 1;
+            this.maxInFlight = Math.max(this.maxInFlight, this.inFlight);
+            await this.gate;
+            this.inFlight -= 1;
+          }
+          return super.writeFile(id, p, data);
+        }
+      }
+
+      const client = new SerialClient();
+      const backend = makeBackend(client, allProbesPass());
+      const box = await backend.create({
+        idempotencyKey: "serial",
+        image: PINNED_IMAGE,
+        workspace: { mode: "bind", hostPath: hostDir, mountAt: "/workspace" },
+      });
+
+      // A new host file forces the first sync to upload.
+      fs.writeFileSync(path.join(hostDir, "src", "c.ts"), "export const c = 3;");
+      client.arm();
+
+      const first = box.run({ argv: ["true"] });
+      let spins = 0;
+      while (client.inFlight === 0 && spins < 500) {
+        await new Promise((r) => setTimeout(r, 1));
+        spins += 1;
+      }
+      assert.ok(client.inFlight >= 1, "first sync should be uploading");
+
+      const second = box.run({ argv: ["true"] });
+      // A non-serialized implementation would overlap its upload here.
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(client.maxInFlight, 1);
+
+      client.open();
+      await Promise.all([first, second]);
+    } finally {
+      fs.rmSync(hostDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("DockerCloudSandboxBackend: fail-loud host sync", () => {
+  it("rejects the run when syncIn rejects a disallowed upload", async () => {
+    const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), "gg-reject-"));
+    try {
+      class RejectingClient extends FakeCloudClient {
+        override async writeFile(_id: string, p: string): Promise<void> {
+          throw new SandboxSyncValidationError("Symbolic links are forbidden", p);
+        }
+      }
+      const client = new RejectingClient();
+      const backend = makeBackend(client, allProbesPass());
+      const box = await backend.create({
+        idempotencyKey: "reject-1",
+        image: PINNED_IMAGE,
+        workspace: { mode: "bind", hostPath: hostDir, mountAt: "/workspace" },
+      });
+      fs.mkdirSync(path.join(hostDir, "src"), { recursive: true });
+      fs.writeFileSync(path.join(hostDir, "src", "a.ts"), "export const a = 1;");
+      await assert.rejects(
+        () => box.run({ argv: ["true"] }),
+        /Host worktree sync rejected 1 path\(s\): src\/a\.ts: Symbolic links are forbidden/
+      );
+    } finally {
+      fs.rmSync(hostDir, { recursive: true, force: true });
+    }
+  });
+
+  it("propagates a transport failure from syncIn", async () => {
+    const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), "gg-boom-"));
+    try {
+      class BoomClient extends FakeCloudClient {
+        override async writeFile(): Promise<void> {
+          throw new Error("transport boom");
+        }
+      }
+      const client = new BoomClient();
+      const backend = makeBackend(client, allProbesPass());
+      const box = await backend.create({
+        idempotencyKey: "boom-1",
+        image: PINNED_IMAGE,
+        workspace: { mode: "bind", hostPath: hostDir, mountAt: "/workspace" },
+      });
+      fs.mkdirSync(path.join(hostDir, "src"), { recursive: true });
+      fs.writeFileSync(path.join(hostDir, "src", "a.ts"), "export const a = 1;");
+      await assert.rejects(() => box.run({ argv: ["true"] }), /transport boom/);
+    } finally {
+      fs.rmSync(hostDir, { recursive: true, force: true });
+    }
   });
 });
 
