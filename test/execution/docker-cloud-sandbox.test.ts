@@ -8,6 +8,7 @@ import {
   DockerCloudSandboxBackend,
   FsHostWorktree,
   isSensitiveSyncEntry,
+  assertNoSandboxPathCollision,
   TopologyViolationError,
   SandboxDestroyedDuringCreateError,
   ArgvValidationError,
@@ -62,6 +63,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { execFileSync } from "node:child_process";
 
 const PINNED_IMAGE =
   "docker.io/library/node@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -1539,6 +1541,7 @@ describe("DockerSandboxesSdkClient: env credentials and offline lifecycle", () =
     const { id } = await client.createSandbox({
       idempotencyKey: "img-2",
       image: "images/custom-1",
+      imageSource: "managed",
       resources: { cpus: 2, memoryMiB: 1024 },
       network: { default: "deny", allow: [] },
     });
@@ -1557,6 +1560,30 @@ describe("DockerSandboxesSdkClient: env credentials and offline lifecycle", () =
     // The resolved default-deny network is still forwarded.
     assert.deepEqual(created.network, { policies: [{ mode: "denyAll" }] });
     assert.ok(sdk.sandboxes.get(id));
+  });
+
+  it("routes an OCI reference shaped like images/ via imageRef, preserving resources", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    // No `imageSource` (or an explicit "registry") means the value is an OCI
+    // reference even when it starts with `images/`; it must go out as imageRef
+    // with its resources intact, never as a server-managed image id.
+    await client.createSandbox({
+      idempotencyKey: "img-3",
+      image: "images/foo",
+      resources: { cpus: 2, memoryMiB: 1024 },
+      network: { default: "deny", allow: [] },
+    });
+    assert.equal(sdk.created.length, 1);
+    assert.equal(sdk.launched.length, 0);
+    const created = sdk.created[0] as {
+      image?: string;
+      imageRef?: string;
+      resources?: unknown;
+    };
+    assert.equal(created.imageRef, "images/foo");
+    assert.equal(created.image, undefined);
+    assert.deepEqual(created.resources, { cpus: 2, memoryMib: 1024 });
   });
 
   it("forwards a default-deny network policy with the allowed hosts", async () => {
@@ -3167,7 +3194,7 @@ describe("FsHostWorktree: symlink-safe readFile and byte cap", () => {
 
 
 describe("DockerCloudSandboxBackend: single-read hash consistency", () => {
-  it("uploads bytes that match the recorded hash even when a file changes mid-sync", async () => {
+  it("records a hash that matches the exact bytes uploaded even when a file changes mid-sync", async () => {
     const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), "gg-single-read-"));
     try {
       fs.writeFileSync(path.join(hostDir, "a.ts"), "export const a = 1;");
@@ -3180,8 +3207,8 @@ describe("DockerCloudSandboxBackend: single-read hash consistency", () => {
           data: Uint8Array | string
         ): Promise<void> {
           await super.writeFile(id, p, data);
-          // Mutate b.ts on disk while a.ts is uploaded, i.e. AFTER the hash pass
-          // has already read b.ts.
+          // Mutate b.ts on disk while a.ts is uploaded, i.e. after a.ts has been
+          // read but while other files may still be pending.
           if (p === "a.ts") {
             fs.writeFileSync(path.join(hostDir, "b.ts"), "export const b = 2;");
           }
@@ -3196,21 +3223,343 @@ describe("DockerCloudSandboxBackend: single-read hash consistency", () => {
         workspace: { mode: "bind", hostPath: hostDir, mountAt: "/workspace" },
       });
 
-      const bOriginal = "export const b = 1;";
-      const stored = client.files.get(box.id)!.get("b.ts");
-      // The upload must use the exact bytes that were hashed, not a later disk
-      // read that would store a stale hash for the new bytes.
-      assert.equal(Buffer.from(stored as Uint8Array).toString(), bOriginal);
-
+      // Streaming reads each file once and uploads those exact bytes, so the
+      // recorded SHA-256 must always describe the bytes actually written into
+      // the sandbox, never a later disk re-read.
       const internal = backend as unknown as {
         syncedFileStates: Map<string, Map<string, { hash: string }>>;
       };
-      const recorded = internal.syncedFileStates.get(box.id)!.get("b.ts")!.hash;
-      const expected = crypto
-        .createHash("sha256")
-        .update(Buffer.from(bOriginal))
-        .digest("hex");
-      assert.equal(recorded, expected);
+      const states = internal.syncedFileStates.get(box.id)!;
+      for (const relPath of ["a.ts", "b.ts"]) {
+        const stored = client.files.get(box.id)!.get(relPath);
+        const recorded = states.get(relPath)!.hash;
+        const expected = crypto
+          .createHash("sha256")
+          .update(Buffer.from(stored as Uint8Array))
+          .digest("hex");
+        assert.equal(recorded, expected, `${relPath}: hash must match uploaded bytes`);
+      }
+    } finally {
+      fs.rmSync(hostDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("FsHostWorktree: dot-dot-prefixed root entries and parent escapes", () => {
+  it("reads and lists a root file named ..foo while rejecting ../ escapes", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gg-dotdot-"));
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), "gg-dotdot-out-"));
+    try {
+      fs.writeFileSync(path.join(dir, "..foo"), "inside root");
+      fs.writeFileSync(path.join(outside, "secret.txt"), "secret");
+
+      const worktree = new FsHostWorktree(dir);
+      // `..foo` is a legitimate root entry, not a `..` traversal.
+      const bytes = await worktree.readFile("..foo");
+      assert.equal(Buffer.from(bytes).toString(), "inside root");
+      const entries = await worktree.listFiles();
+      assert.ok(entries.some((e) => e.path === "..foo"));
+
+      // A genuine parent escape is still rejected.
+      const escape = `../${path.basename(outside)}/secret.txt`;
+      await assert.rejects(
+        () => worktree.readFile(escape),
+        (err: unknown) => err instanceof SandboxSyncValidationError
+      );
+      await assert.rejects(
+        () => worktree.readFile(".."),
+        (err: unknown) => err instanceof SandboxSyncValidationError
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("mirrors a root file named ..foo into the sandbox", async () => {
+    const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), "gg-dotdot-sync-"));
+    try {
+      fs.writeFileSync(path.join(hostDir, "..foo"), "root dot-dot file");
+      const client = new FakeCloudClient();
+      const backend = makeBackend(client, allProbesPass());
+      const box = await backend.create({
+        idempotencyKey: "dotdot-sync",
+        image: PINNED_IMAGE,
+        workspace: { mode: "bind", hostPath: hostDir, mountAt: "/workspace" },
+      });
+      const stored = client.files.get(box.id)!;
+      assert.ok(stored.has("..foo"));
+      assert.equal(
+        Buffer.from(stored.get("..foo") as Uint8Array).toString(),
+        "root dot-dot file"
+      );
+    } finally {
+      fs.rmSync(hostDir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a POSIX filename containing a backslash during the walk", async () => {
+    if (process.platform === "win32") return;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gg-backslash-"));
+    try {
+      fs.writeFileSync(path.join(dir, "weird\\name.txt"), "x");
+      const worktree = new FsHostWorktree(dir);
+      await assert.rejects(
+        () => worktree.listFiles(),
+        (err: unknown) =>
+          err instanceof SandboxSyncValidationError &&
+          /Backslashes are forbidden in POSIX filenames/.test(err.message)
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("FsHostWorktree: O_NONBLOCK guard for non-regular files", () => {
+  it("rejects a FIFO without blocking the event loop on open", async () => {
+    if (process.platform === "win32") return;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gg-fifo-"));
+    try {
+      const fifo = path.join(dir, "pipe");
+      try {
+        execFileSync("mkfifo", [fifo]);
+      } catch {
+        return; // mkfifo unavailable on this platform.
+      }
+      const worktree = new FsHostWorktree(dir);
+      // A blocking open would hang forever on a writer-less FIFO; O_NONBLOCK
+      // lets the read reject as a non-regular file instead.
+      const outcome = await Promise.race([
+        worktree.readFile("pipe").then(
+          () => ({ ok: true as const, err: undefined }),
+          (err: unknown) => ({ ok: false as const, err })
+        ),
+        new Promise<{ ok: false; err: Error }>((resolve) =>
+          setTimeout(
+            () => resolve({ ok: false, err: new Error("read blocked") }),
+            2000
+          )
+        ),
+      ]);
+      assert.equal(outcome.ok, false);
+      assert.ok(outcome.err instanceof SandboxSyncValidationError);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a directory passed to readFile as a non-regular file", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gg-dir-read-"));
+    try {
+      fs.mkdirSync(path.join(dir, "adir"));
+      const worktree = new FsHostWorktree(dir);
+      await assert.rejects(
+        () => worktree.readFile("adir"),
+        (err: unknown) => err instanceof SandboxSyncValidationError
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+
+describe("DockerCloudSandboxBackend: normalized sandbox path collision", () => {
+  it("rejects synthetic HostWorktree entries that collapse to one sandbox path", () => {
+    assert.throws(
+      () =>
+        assertNoSandboxPathCollision([
+          { path: "src\\main.ts" },
+          { path: "src/main.ts" },
+        ]),
+      (err: unknown) =>
+        err instanceof SandboxSyncValidationError &&
+        /Normalized sandbox path collision/.test(err.message)
+    );
+    // A lone backslash entry is not, by itself, a collision.
+    assert.doesNotThrow(() =>
+      assertNoSandboxPathCollision([{ path: "src\\main.ts" }])
+    );
+  });
+});
+
+describe("DockerCloudSandboxBackend: case-insensitive build-output exclusion during host sync", () => {
+  it("skips an oversized Dist/bundle.bin before size validation", async () => {
+    const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), "gg-dist-skip-"));
+    try {
+      fs.mkdirSync(path.join(hostDir, "Dist"));
+      fs.writeFileSync(
+        path.join(hostDir, "Dist", "bundle.bin"),
+        Buffer.alloc(MAX_SYNC_FILE_BYTES + 1)
+      );
+      fs.writeFileSync(path.join(hostDir, "app.ts"), "export const app = 1;");
+
+      const client = new FakeCloudClient();
+      const backend = makeBackend(client, allProbesPass());
+      const box = await backend.create({
+        idempotencyKey: "dist-skip",
+        image: PINNED_IMAGE,
+        workspace: { mode: "bind", hostPath: hostDir, mountAt: "/workspace" },
+      });
+
+      const stored = client.files.get(box.id)!;
+      assert.ok(stored.has("app.ts"));
+      assert.ok(!stored.has("Dist/bundle.bin"));
+      // A later run must also succeed without the ignored artifact.
+      await box.run({ argv: ["true"] });
+      assert.ok(client.files.get(box.id)!.has("app.ts"));
+    } finally {
+      fs.rmSync(hostDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("DockerCloudSandboxBackend: concurrent re-attach awaits the initial sync", () => {
+  it("fails both callers together without publishing or destroying the existing sandbox", async () => {
+    const hostDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), "gg-reattach-concurrent-")
+    );
+    try {
+      fs.writeFileSync(path.join(hostDir, "a.ts"), "export const a = 1;");
+
+      class BoomSyncClient extends FakeCloudClient {
+        override async writeFile(): Promise<void> {
+          throw new Error("sync boom");
+        }
+      }
+
+      const client = new BoomSyncClient();
+      // Pre-seed a remote sandbox already carrying this idempotency key.
+      client.files.set("box-existing", new Map());
+      client.labelsById.set("box-existing", {
+        "git-graveyard.managed": "true",
+        "git-graveyard.idempotency-key": "re-concurrent",
+      });
+
+      const backend = makeBackend(client, allProbesPass());
+      const spec: SandboxSpec = {
+        idempotencyKey: "re-concurrent",
+        image: PINNED_IMAGE,
+        workspace: { mode: "bind", hostPath: hostDir, mountAt: "/workspace" },
+      };
+
+      const [a, b] = await Promise.all([
+        backend
+          .create(spec)
+          .then(
+            (v) => ({ ok: true as const, v }),
+            (err: unknown) => ({ ok: false as const, err })
+          ),
+        backend
+          .create(spec)
+          .then(
+            (v) => ({ ok: true as const, v }),
+            (err: unknown) => ({ ok: false as const, err })
+          ),
+      ]);
+
+      // Both concurrent callers reject with the same initial-sync failure.
+      assert.equal(a.ok, false);
+      assert.equal(b.ok, false);
+      assert.match(String((a.err as Error).message), /sync boom/);
+      assert.match(String((b.err as Error).message), /sync boom/);
+      // The pre-existing sandbox is never destroyed and no new one is created.
+      assert.equal(client.created.length, 0);
+      assert.equal(client.destroyed.length, 0);
+      // The prematurely unpublished wrapper never leaked into the cache.
+      const internal = backend as unknown as {
+        sandboxesById: Map<string, unknown>;
+        sandboxesByIdempotencyKey: Map<string, unknown>;
+      };
+      assert.equal(internal.sandboxesById.has("box-existing"), false);
+      assert.equal(
+        internal.sandboxesByIdempotencyKey.has("re-concurrent"),
+        false
+      );
+    } finally {
+      fs.rmSync(hostDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("DockerCloudSandboxBackend: destroy during upload does not commit sync state", () => {
+  it("skips committing syncedFileStates and dirtyPaths when the sandbox is destroyed mid-upload", async () => {
+    const hostDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), "gg-destroy-upload-")
+    );
+    try {
+      fs.writeFileSync(path.join(hostDir, "a.ts"), "export const a = 1;");
+
+      class GatedClient extends FakeCloudClient {
+        inFlight = 0;
+        private release!: () => void;
+        private gate: Promise<void> = Promise.resolve();
+        private block = false;
+
+        arm(): void {
+          this.gate = new Promise<void>((resolve) => {
+            this.release = resolve;
+          });
+          this.block = true;
+        }
+
+        open(): void {
+          this.block = false;
+          this.release();
+        }
+
+        override async writeFile(
+          id: string,
+          p: string,
+          data: Uint8Array | string
+        ): Promise<void> {
+          if (this.block) {
+            this.inFlight += 1;
+            await this.gate;
+            this.inFlight -= 1;
+          }
+          return super.writeFile(id, p, data);
+        }
+      }
+
+      const client = new GatedClient();
+      const backend = makeBackend(client, allProbesPass());
+      const box = await backend.create({
+        idempotencyKey: "destroy-upload",
+        image: PINNED_IMAGE,
+        workspace: { mode: "bind", hostPath: hostDir, mountAt: "/workspace" },
+      });
+
+      const internal = backend as unknown as {
+        syncedFileStates: Map<string, Map<string, { hash: string }>>;
+        dirtyPaths: Map<string, Set<string>>;
+      };
+      // The create-time initial sync committed its state.
+      assert.ok(internal.syncedFileStates.has(box.id));
+
+      // A new host file forces the next sync to upload; block it in flight.
+      fs.writeFileSync(path.join(hostDir, "b.ts"), "export const b = 2;");
+      client.arm();
+      const runOutcome = box.run({ argv: ["true"] }).then(
+        (v) => ({ ok: true as const, v }),
+        (err: unknown) => ({ ok: false as const, err })
+      );
+      let spins = 0;
+      while (client.inFlight === 0 && spins < 500) {
+        await new Promise((r) => setTimeout(r, 1));
+        spins += 1;
+      }
+      assert.ok(client.inFlight >= 1, "sync upload should be in flight");
+
+      // Destroy the sandbox while the upload is stalled, then let it finish.
+      await backend.destroy(box.id);
+      client.open();
+      await runOutcome;
+
+      // The destroyed sandbox's sync state must never be re-committed.
+      assert.equal(internal.syncedFileStates.has(box.id), false);
+      assert.equal(internal.dirtyPaths.has(box.id), false);
     } finally {
       fs.rmSync(hostDir, { recursive: true, force: true });
     }

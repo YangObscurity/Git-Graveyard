@@ -21,6 +21,14 @@ import { isRootUser } from "../backend/docker-exec-stream";
 /** Default kit used to launch a sandbox when the caller names none. */
 export const DEFAULT_DOCKER_SANDBOX_KIT = "shell";
 
+/**
+ * Explicit discriminator for how `spec.image` is interpreted. An omitted or
+ * `"registry"` value is an OCI image reference launched via `imageRef`; a
+ * `"managed"` value is a server-managed image resource id (e.g. `images/...`)
+ * launched via `image` with `resources` omitted, as the SDK requires.
+ */
+export type SandboxImageSource = "registry" | "managed";
+
 /** Absolute mount point of the workspace inside every cloud sandbox. */
 export const SANDBOX_WORKSPACE_ROOT = "/workspace";
 
@@ -367,7 +375,10 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
 
     let sandbox: SdkSandbox;
     if (typeof spec.image === "string" && spec.image.length > 0) {
-      if (/^images\//i.test(spec.image)) {
+      const imageSource = (
+        spec as SandboxSpec & { imageSource?: SandboxImageSource }
+      ).imageSource;
+      if (imageSource === "managed") {
         // A server-managed image resource id (`images/...`) provisions from an
         // existing image; the SDK rejects `resources` on that path, so it is
         // omitted while labels/network/environment are still forwarded.
@@ -377,8 +388,11 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
         imageInput.image = spec.image;
         sandbox = await this.sdk.create(imageInput);
       } else {
-        // An OCI image ref (e.g. `python:3.12` or a digest-pinned reference) is
-        // launched via `imageRef`, preserving any requested resources.
+        // An OCI image ref (e.g. `python:3.12`, `images/foo`, or a digest-pinned
+        // reference) is launched via `imageRef`, preserving any requested
+        // resources. Routing by the explicit `imageSource` discriminator means
+        // an OCI reference that merely looks like `images/...` is still sent as
+        // a registry reference.
         sandbox = await this.sdk.create({ ...input, imageRef: spec.image });
       }
       if (typeof sandbox.waitUntilRunning === "function") {

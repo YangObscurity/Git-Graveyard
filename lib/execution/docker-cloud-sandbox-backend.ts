@@ -31,6 +31,7 @@ import {
 import {
   MAX_SYNC_FILE_BYTES,
   SandboxSyncValidationError,
+  isBuildOutputExcluded,
   validateSyncFileOrThrow,
   validateSyncOutOrThrow,
   validateSyncPathOrThrow,
@@ -147,6 +148,55 @@ const O_NOFOLLOW_FLAG =
     : 0;
 
 /**
+ * `O_NONBLOCK` keeps `open` from blocking on a FIFO swapped in after listing,
+ * so `fstatSync` can reject the non-regular file instead of hanging the event
+ * loop forever. It is absent on some platforms, in which case `0` degrades to a
+ * blocking open that the descriptor `fstatSync` check still guards.
+ */
+const O_NONBLOCK_FLAG =
+  typeof (fs.constants as { O_NONBLOCK?: number }).O_NONBLOCK === "number"
+    ? (fs.constants as { O_NONBLOCK: number }).O_NONBLOCK
+    : 0;
+
+/**
+ * True when a path computed relative to the host worktree root escapes it.
+ * Only an exact `..` segment, a `../` prefix, or an absolute path counts as an
+ * escape: a legitimate root entry may start with two dots (e.g. `..foo`).
+ */
+function escapesBase(rel: string): boolean {
+  return (
+    rel === ".." ||
+    rel.startsWith(".." + path.sep) ||
+    rel.startsWith("../") ||
+    path.isAbsolute(rel)
+  );
+}
+
+/**
+ * Rejects a listing whose entries collapse to the same sandbox path once
+ * backslashes are normalized to `/`. Two distinct `entry.path` values that map
+ * to one normalized path would silently overwrite each other in the sandbox, so
+ * the collision fails the mirror loud. Exposed so the rule can be exercised
+ * offline without a platform that allows backslashes in filenames.
+ */
+export function assertNoSandboxPathCollision(
+  entries: Iterable<SyncFileEntry>
+): void {
+  const seen = new Map<string, string>();
+  for (const entry of entries) {
+    const norm = entry.path.replace(/\\/g, "/");
+    const earlier = seen.get(norm);
+    if (earlier !== undefined && earlier !== entry.path) {
+      throw new SandboxSyncValidationError(
+        "Normalized sandbox path collision",
+        entry.path
+      );
+    }
+    seen.set(norm, entry.path);
+  }
+}
+
+/**
  * Host filesystem adapter for `syncIn`. It walks the host worktree rooted at
  * `root`, skipping symlinks and excluded build directories, and reads or writes
  * individual files by workspace-relative path. All path validation is delegated
@@ -177,6 +227,16 @@ export class FsHostWorktree implements HostWorktree {
       if (HOST_SYNC_EXCLUDED_DIRS.has(name)) continue;
       if (isSensitiveSyncEntry(name, dirent.isDirectory())) continue;
       const childRel = relDir ? `${relDir}/${name}` : name;
+      // On POSIX a backslash is a legal filename character that the sandbox
+      // path normalization would rewrite to `/`, silently colliding with a
+      // different file. Reject it during the walk so such an entry never
+      // reaches the mirror.
+      if (process.platform !== "win32" && name.includes("\\")) {
+        throw new SandboxSyncValidationError(
+          "Backslashes are forbidden in POSIX filenames",
+          childRel
+        );
+      }
       const abs = path.join(dir, name);
       const stat = fs.lstatSync(abs);
       if (stat.isSymbolicLink()) continue;
@@ -197,7 +257,7 @@ export class FsHostWorktree implements HostWorktree {
     const fullPath = path.resolve(this.root, relPath);
     // Lexical containment check first: a `..` clause must never escape the root.
     const lexicalRel = path.relative(this.root, fullPath);
-    if (lexicalRel.startsWith("..") || path.isAbsolute(lexicalRel)) {
+    if (escapesBase(lexicalRel)) {
       throw new SandboxSyncValidationError(
         "Read path escapes the host worktree root",
         relPath
@@ -206,7 +266,10 @@ export class FsHostWorktree implements HostWorktree {
 
     let fd: number;
     try {
-      fd = fs.openSync(fullPath, fs.constants.O_RDONLY | O_NOFOLLOW_FLAG);
+      fd = fs.openSync(
+        fullPath,
+        fs.constants.O_RDONLY | O_NOFOLLOW_FLAG | O_NONBLOCK_FLAG
+      );
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code === "ELOOP" || code === "EMLINK") {
@@ -237,7 +300,7 @@ export class FsHostWorktree implements HostWorktree {
       try {
         const fdReal = fs.realpathSync(`/proc/self/fd/${fd}`);
         const fdRel = path.relative(realRoot, fdReal);
-        insideRoot = !fdRel.startsWith("..") && !path.isAbsolute(fdRel);
+        insideRoot = !escapesBase(fdRel);
       } catch {
         const pathStat = fs.lstatSync(fullPath);
         const realFull = fs.realpathSync(fullPath);
@@ -245,8 +308,7 @@ export class FsHostWorktree implements HostWorktree {
         insideRoot =
           fdStat.dev === pathStat.dev &&
           fdStat.ino === pathStat.ino &&
-          !realRel.startsWith("..") &&
-          !path.isAbsolute(realRel);
+          !escapesBase(realRel);
       }
       if (!insideRoot) {
         throw new SandboxSyncValidationError(
@@ -910,54 +972,46 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
       const previous = this.syncedFileStates.get(id) ?? new Map();
       const dirty = this.dirtyPaths.get(id) ?? new Set<string>();
 
-      const changed: SyncFileEntry[] = [];
+      // Every entry must clear the build-output filter BEFORE validation: a
+      // large ignored artifact (e.g. `Dist/bundle.bin`) is skipped exactly like
+      // `syncIn` would, never failing the size check on its way out.
+      const currentEntries: SyncFileEntry[] = [];
+      for (const entry of allEntries) {
+        if (isBuildOutputExcluded(entry.path)) continue;
+        currentEntries.push(entry);
+      }
+
+      // Two distinct host paths that collapse to one sandbox path (a backslash
+      // normalized to `/`) would overwrite each other in the sandbox. Fail the
+      // whole mirror loud instead.
+      assertNoSandboxPathCollision(currentEntries);
+
+      // Fail loud before any upload: every remaining entry must be sync-safe.
+      // An invalid, symlinked, or oversized entry is rejected here, never read.
+      for (const entry of currentEntries) {
+        validateSyncPathOrThrow(entry.path);
+        validateSyncFileOrThrow(entry);
+      }
+
+      const currentPaths = new Set<string>();
+      for (const entry of currentEntries) currentPaths.add(entry.path);
+
       const nextStates = new Map<
         string,
         { size: number; mtimeMs: number; hash: string }
       >();
-      // Exact bytes read for each changed file in this pass, so the upload and
-      // its recorded hash are guaranteed to describe the same bytes even if the
-      // host file changes again between the hash pass and the upload.
-      const uploadedSnapshots = new Map<string, Uint8Array>();
-      for (const entry of allEntries) {
-        const relPath = entry.path;
-        const size = typeof entry.size === "number" ? entry.size : 0;
-        const mtimeMs =
-          typeof entry.mtimeMs === "number" ? entry.mtimeMs : 0;
-        // Validate BEFORE reading so an invalid, symlinked, or oversized entry
-        // is never read into memory; a rejection fails the run loud.
-        validateSyncPathOrThrow(relPath);
-        validateSyncFileOrThrow(entry);
-        const bytes = await host.readFile(relPath);
-        const buf = Buffer.from(bytes);
-        const hash = crypto.createHash("sha256").update(buf).digest("hex");
-        nextStates.set(relPath, { size, mtimeMs, hash });
-        const recorded = previous.get(relPath);
-        const contentChanged = !recorded || recorded.hash !== hash;
-        // A path left dirty by a failed earlier step is always re-offered, even
-        // when its hash did not change since that attempt.
-        if (contentChanged || dirty.has(relPath)) {
-          uploadedSnapshots.set(relPath, bytes);
-          changed.push({ ...entry, size, mtimeMs });
-        }
-      }
 
       const removed: string[] = [];
       for (const relPath of previous.keys()) {
-        if (!nextStates.has(relPath)) removed.push(relPath);
+        if (!currentPaths.has(relPath)) removed.push(relPath);
       }
       // A dirty path that no longer exists on the host must still be removed
       // from the sandbox, even if a partial step already dropped it from the
       // committed state map.
       for (const relPath of dirty) {
-        if (!nextStates.has(relPath) && !removed.includes(relPath)) {
+        if (!currentPaths.has(relPath) && !removed.includes(relPath)) {
           removed.push(relPath);
         }
-      }
-
-      // Fail loud before any upload: every changed path must be sync-safe.
-      for (const entry of changed) {
-        validateSyncPathOrThrow(entry.path);
       }
 
       // File -> directory conflict resolution: when a previously synced file is
@@ -965,7 +1019,7 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
       // replaced by `src/main.ts`), the parent must be removed before its
       // children are uploaded.
       const conflictParents = new Set<string>();
-      for (const entry of changed) {
+      for (const entry of currentEntries) {
         const relPath = entry.path;
         let slash = relPath.lastIndexOf("/");
         while (slash > 0) {
@@ -978,25 +1032,9 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
         (relPath) => !conflictParents.has(relPath)
       );
 
-      // `syncIn` performs the security validation for each changed entry; only
-      // new/changed files are offered so unchanged files are never re-uploaded.
-      // `readFile` returns the exact bytes already hashed above, never re-reading
-      // from disk, so the recorded SHA-256 always matches what is written.
-      const filtered: HostWorktree = {
-        root: host.root,
-        listFiles: async () => changed,
-        readFile: async (relPath: string) => {
-          const snapshot = uploadedSnapshots.get(relPath);
-          if (!snapshot) {
-            throw new Error(
-              `No cached upload snapshot for '${relPath}'`
-            );
-          }
-          return snapshot;
-        },
-        writeFile: (relPath: string, data: Uint8Array | string) =>
-          host.writeFile(relPath, data),
-      };
+      // Every path the step actually attempted, so a failed or timed-out step
+      // marks only the paths that may be half-done for the next sync to retry.
+      const touchedPaths = new Set<string>();
 
       const step = async (): Promise<void> => {
         const removeFile = this.options.client.removeFile;
@@ -1004,20 +1042,51 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
         // created as directories.
         for (const parent of conflictParents) {
           if (removeFile) {
+            touchedPaths.add(parent);
             await removeFile.call(this.options.client, id, parent);
           }
         }
-        const result = await syncIn(filtered, this.transportFor(id));
-        if (!result.ok) {
-          const detail = result.rejected
-            .map((r) => `${r.path}: ${r.reason}`)
-            .join("; ");
-          throw new Error(
-            `Host worktree sync rejected ${result.rejected.length} path(s): ${detail}`
-          );
+        // Upload one file at a time. Each file's bytes are read ONCE, hashed,
+        // and offered to `syncIn` through a 1-entry worktree whose readFile
+        // returns those exact bytes, so peak extra memory is bounded to a single
+        // file and the recorded SHA-256 always matches what is written. The
+        // bytes become collectable as soon as the upload resolves.
+        for (const entry of currentEntries) {
+          const relPath = entry.path;
+          const size = typeof entry.size === "number" ? entry.size : 0;
+          const mtimeMs = typeof entry.mtimeMs === "number" ? entry.mtimeMs : 0;
+          const bytes = await host.readFile(relPath);
+          const hash = crypto
+            .createHash("sha256")
+            .update(Buffer.from(bytes))
+            .digest("hex");
+          nextStates.set(relPath, { size, mtimeMs, hash });
+          const recorded = previous.get(relPath);
+          // A path left dirty by a failed earlier step is always re-offered,
+          // even when its hash did not change since that attempt.
+          if (!recorded || recorded.hash !== hash || dirty.has(relPath)) {
+            touchedPaths.add(relPath);
+            const single: HostWorktree = {
+              root: host.root,
+              listFiles: async () => [{ ...entry, size, mtimeMs }],
+              readFile: async () => bytes,
+              writeFile: (innerRel: string, data: Uint8Array | string) =>
+                host.writeFile(innerRel, data),
+            };
+            const result = await syncIn(single, this.transportFor(id));
+            if (!result.ok) {
+              const detail = result.rejected
+                .map((r) => `${r.path}: ${r.reason}`)
+                .join("; ");
+              throw new Error(
+                `Host worktree sync rejected ${result.rejected.length} path(s): ${detail}`
+              );
+            }
+          }
         }
         for (const relPath of removedAfterUpload) {
           if (removeFile) {
+            touchedPaths.add(relPath);
             await removeFile.call(this.options.client, id, relPath);
           }
         }
@@ -1034,15 +1103,20 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
       } catch (err) {
         // The step failed or timed out (possibly after a partial upload or
         // delete): remember every path it touched so the next sync re-does them.
-        const pending = this.dirtyPaths.get(id) ?? new Set<string>();
-        for (const entry of changed) pending.add(entry.path);
-        for (const relPath of removed) pending.add(relPath);
-        for (const parent of conflictParents) pending.add(parent);
-        this.dirtyPaths.set(id, pending);
+        // A sandbox destroyed or being destroyed mid-flight is gone for good, so
+        // its sync state is never re-recorded.
+        if (!this.destroyedIds.has(id) && !this.destroyingIds.has(id)) {
+          const pending = this.dirtyPaths.get(id) ?? new Set<string>();
+          for (const relPath of touchedPaths) pending.add(relPath);
+          this.dirtyPaths.set(id, pending);
+        }
         throw err;
       }
-      this.syncedFileStates.set(id, nextStates);
-      this.dirtyPaths.delete(id);
+      // Never commit sync state for a sandbox destroyed while the step ran.
+      if (!this.destroyedIds.has(id) && !this.destroyingIds.has(id)) {
+        this.syncedFileStates.set(id, nextStates);
+        this.dirtyPaths.delete(id);
+      }
     } finally {
       // No step ran (missing host dir or a pre-step failure): release the
       // barrier immediately so the next sync is never blocked forever.
@@ -1164,7 +1238,16 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
         !this.destroyedIds.has(s.id)
     );
     if (match) {
-      const attached = this.attach(match.id, match.labels, idempotencyKey);
+      // Re-attach WITHOUT publishing yet: `this.sandboxesByIdempotencyKey`
+      // already holds this create's in-flight promise, and a concurrent caller
+      // awaiting it must never observe a wrapper for a sandbox whose initial
+      // sync has not succeeded. Publish only after the sync and destroy check.
+      const attached = this.attach(
+        match.id,
+        match.labels,
+        idempotencyKey,
+        false
+      );
       if (attached) {
         // Re-attached pre-existing sandbox: mirror the host worktree, but never
         // destroy an already-existing sandbox if that mirror fails.
@@ -1180,6 +1263,10 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
           this.sandboxesByIdempotencyKey.delete(idempotencyKey);
           throw new SandboxDestroyedDuringCreateError(attached.id);
         }
+        // The initial sync succeeded and the sandbox is healthy: publish it now
+        // so a concurrent waiter's `pending` resolves to the real sandbox.
+        this.sandboxesById.set(attached.id, attached);
+        this.sandboxesByIdempotencyKey.set(idempotencyKey, attached);
         return attached;
       }
     }
@@ -1232,12 +1319,16 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
 
   /**
    * Builds (or reuses) a sandbox wrapper for an existing remote sandbox and
-   * indexes it by its `git-graveyard.idempotency-key` label.
+   * indexes it by its `git-graveyard.idempotency-key` label. When `publish` is
+   * false the wrapper is returned but neither map is touched, so a caller whose
+   * initial sync has not yet succeeded never displaces the in-flight promise a
+   * concurrent `create()` is already awaiting.
    */
   private attach(
     id: string,
     labels: Record<string, string> | undefined,
-    idempotencyKey: string
+    idempotencyKey: string,
+    publish = true
   ): DockerCloudSandbox | undefined {
     // Never re-attach or cache a sandbox that was destroyed in this process.
     if (this.destroyedIds.has(id) || this.destroyingIds.has(id)) return undefined;
@@ -1252,10 +1343,10 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
         this.execGuard,
         (sandboxId) => this.syncHostWorktree(sandboxId)
       );
-      this.sandboxesById.set(id, sandbox);
+      if (publish) this.sandboxesById.set(id, sandbox);
     }
     const key = labels?.["git-graveyard.idempotency-key"] ?? idempotencyKey;
-    if (key) {
+    if (publish && key) {
       this.sandboxesByIdempotencyKey.set(key, sandbox);
     }
     return sandbox;
