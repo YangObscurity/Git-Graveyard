@@ -3103,15 +3103,32 @@ describe("FsHostWorktree: symlink-safe readFile and byte cap", () => {
       // Swap the regular file for a symlink pointing outside the worktree root.
       fs.rmSync(path.join(dir, "real.ts"));
       fs.writeFileSync(path.join(outsideDir, "secret.txt"), "secret");
-      fs.symlinkSync(
-        path.join(outsideDir, "secret.txt"),
-        path.join(dir, "real.ts")
-      );
+      try {
+        fs.symlinkSync(
+          path.join(outsideDir, "secret.txt"),
+          path.join(dir, "real.ts")
+        );
 
-      await assert.rejects(
-        () => worktree.readFile("real.ts"),
-        (err: unknown) => err instanceof SandboxSyncValidationError
-      );
+        await assert.rejects(
+          () => worktree.readFile("real.ts"),
+          (err: unknown) => err instanceof SandboxSyncValidationError
+        );
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | undefined)?.code;
+        if (code !== "EPERM" && code !== "ENOTSUP") {
+          throw err;
+        }
+
+        // Unprivileged Windows cannot create file symlinks, so fall back to an
+        // escaped directory junction; this still exercises the realpathSync
+        // escape guard instead of skipping the case.
+        const linkSub = path.join(dir, "sub");
+        fs.symlinkSync(outsideDir, linkSub, "junction");
+        await assert.rejects(
+          () => worktree.readFile("sub/secret.txt"),
+          (err: unknown) => err instanceof SandboxSyncValidationError
+        );
+      }
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
       fs.rmSync(outsideDir, { recursive: true, force: true });
