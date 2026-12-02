@@ -2358,7 +2358,70 @@ describe("Mounted React 19 DOM behavior (createRoot + React.act)", () => {
     });
   });
 
-  it("CryptMap clears a stale owner hover when the Needs-you marker unmounts", async () => {
+  it("CryptMap clears a marker-born owner hover when the Needs-you marker unmounts", async () => {
+    await withMountedEnv(async ({ makeEvent, container, createRoot }) => {
+      const root = createRoot(container as unknown as HTMLElement);
+      const hoverCalls: Array<string | null> = [];
+      const onHoverSkeleton = (id: string | null) => {
+        hoverCalls.push(id);
+      };
+      const withOwner = buildCryptMap(
+        REPLAY_STAGE_MULTI_TASK_EVENTS,
+        REPLAY_STAGE_MULTI_TASK_EVENTS.length
+      );
+      const withoutOwner = {
+        ...withOwner,
+        edges: withOwner.edges.filter(
+          (e) => e.kind !== "waiting" && e.from !== "owner" && e.to !== "owner"
+        ),
+      };
+      try {
+        await React.act(async () => {
+          root.render(
+            <CryptMap
+              map={withOwner}
+              hoveredSkeletonId="owner"
+              onHoverSkeleton={onHoverSkeleton}
+            />
+          );
+        });
+        const marker = container.findByTestId("crypt-needs-you-marker");
+        assert.ok(marker, "the marker renders while owner edges exist");
+        // Attribute the hover to the marker itself (pointer, then focus entered
+        // it), matching a real CryptMap-only hover.
+        await React.act(async () => {
+          marker!.dispatchEvent(makeEvent("mouseover", marker));
+          marker!.dispatchEvent(makeEvent("focusin", marker));
+        });
+        hoverCalls.length = 0;
+
+        await React.act(async () => {
+          root.render(
+            <CryptMap
+              map={withoutOwner}
+              hoveredSkeletonId="owner"
+              onHoverSkeleton={onHoverSkeleton}
+            />
+          );
+        });
+        assert.equal(
+          container.findByTestId("crypt-needs-you-marker"),
+          null,
+          "the marker unmounts once no owner/waiting edges remain"
+        );
+        assert.ok(
+          hoverCalls.includes(null),
+          "CryptMap clears a marker-born owner hover when the marker unmounts"
+        );
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+
+  it("CryptMap keeps a ChannelGraph-born owner hover when the Needs-you marker unmounts", async () => {
     await withMountedEnv(async ({ container, createRoot }) => {
       const root = createRoot(container as unknown as HTMLElement);
       const hoverCalls: Array<string | null> = [];
@@ -2389,6 +2452,8 @@ describe("Mounted React 19 DOM behavior (createRoot + React.act)", () => {
           container.findByTestId("crypt-needs-you-marker"),
           "the marker renders while owner edges exist"
         );
+        // The "owner" hover arrived from the ChannelGraph's always-visible "You"
+        // node (never the marker), so the marker unmount must leave it intact.
         hoverCalls.length = 0;
 
         await React.act(async () => {
@@ -2406,8 +2471,8 @@ describe("Mounted React 19 DOM behavior (createRoot + React.act)", () => {
           "the marker unmounts once no owner/waiting edges remain"
         );
         assert.ok(
-          hoverCalls.includes(null),
-          "CryptMap clears the stale owner hover when the marker unmounts"
+          !hoverCalls.includes(null),
+          "a ChannelGraph-born owner hover must survive the marker unmount"
         );
       } finally {
         await React.act(async () => {
@@ -2462,6 +2527,102 @@ describe("Mounted React 19 DOM behavior (createRoot + React.act)", () => {
             .getAttribute("data-pinned-skeleton"),
           "",
           "the stage reports no pinned skeleton after clearing"
+        );
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+
+  it("clears a default owner pin on mount when the run has no owner edges yet", async () => {
+    await withMountedEnv(async ({ container, createRoot }) => {
+      const root = createRoot(container as unknown as HTMLElement);
+      const events = REPLAY_STAGE_MULTI_TASK_EVENTS;
+      const firstWaitingSeq =
+        events.find((e) => e.kind === "approval.requested")?.seq ?? events.length;
+      const withoutOwnerCursor = Math.max(0, firstWaitingSeq - 1);
+      try {
+        await React.act(async () => {
+          root.render(
+            <ReplayStage
+              events={events}
+              cursor={withoutOwnerCursor}
+              onCursorChange={() => {}}
+              defaultPinnedSkeletonId="owner"
+            />
+          );
+        });
+        assert.equal(
+          container.findByTestId("replay-stage-pin-indicator"),
+          null,
+          "an unanchored default owner pin is validated and cleared on mount"
+        );
+        assert.equal(
+          container.findByTestId("replay-stage")!.getAttribute("data-pinned-skeleton"),
+          "",
+          "the stage reports no pinned skeleton after clearing"
+        );
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+
+  it("keeps a ChannelGraph-born owner pin when the CryptMap loses its owner edges", async () => {
+    await withMountedEnv(async ({ makeEvent, container, createRoot }) => {
+      const root = createRoot(container as unknown as HTMLElement);
+      const events = REPLAY_STAGE_MULTI_TASK_EVENTS;
+      const firstWaitingSeq =
+        events.find((e) => e.kind === "approval.requested")?.seq ?? events.length;
+      const withOwnerCursor = events.length;
+      const withoutOwnerCursor = Math.max(0, firstWaitingSeq - 1);
+      try {
+        await React.act(async () => {
+          root.render(
+            <ReplayStage
+              events={events}
+              cursor={withOwnerCursor}
+              onCursorChange={() => {}}
+            />
+          );
+        });
+        const youNode = container.findByTestId("channel-node-owner");
+        assert.ok(youNode, "the ChannelGraph You node is always visible");
+        await React.act(async () => {
+          youNode!.dispatchEvent(makeEvent("click", youNode));
+        });
+        assert.ok(
+          container.findByTestId("replay-stage-pin-indicator"),
+          "clicking the ChannelGraph You node pins owner"
+        );
+        assert.equal(
+          container.findByTestId("replay-stage")!.getAttribute("data-pinned-skeleton"),
+          "owner"
+        );
+
+        // Move the cursor where no owner/waiting edges remain: the CryptMap
+        // marker vanishes, but the ChannelGraph You node does not, so the pin
+        // must hold rather than dangling-clear.
+        await React.act(async () => {
+          root.render(
+            <ReplayStage
+              events={events}
+              cursor={withoutOwnerCursor}
+              onCursorChange={() => {}}
+            />
+          );
+        });
+        assert.ok(
+          container.findByTestId("replay-stage-pin-indicator"),
+          "the ChannelGraph-born owner pin survives losing the CryptMap marker"
+        );
+        assert.equal(
+          container.findByTestId("replay-stage")!.getAttribute("data-pinned-skeleton"),
+          "owner"
         );
       } finally {
         await React.act(async () => {

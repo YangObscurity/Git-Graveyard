@@ -220,6 +220,18 @@ describe("TombstoneView -> Exhume Step 2 guidance", () => {
     assert.ok(html.includes('data-testid="exhume-section"'));
     assert.ok(html.includes('id="exhume-section"'));
   });
+
+  it("offsets the #exhume-section anchor so a jump clears the sticky header", () => {
+    const html = render(
+      <ExhumeView repoUrl="https://github.com/octocat/legacy" sha="abcdef1" />
+    );
+    const tag = /<section[^>]*id="exhume-section"[^>]*>/.exec(html);
+    assert.ok(tag, "the exhume section renders");
+    assert.ok(
+      tag![0].includes("scroll-mt-24"),
+      "#exhume-section must carry scroll-mt-24 so the anchor never lands beneath the sticky header"
+    );
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -277,6 +289,31 @@ describe("PactEditor Step 3 guidance", () => {
     assert.ok(html.includes(`href="${routes.legion("run-pact-approved")}"`));
     // The pre-existing continue link remains below, untouched.
     assert.ok(html.includes('data-testid="pact-continue-to-legion"'));
+  });
+
+  it("never offers Continue to Legion once the run is done", () => {
+    const html = render(
+      <PactEditor
+        runId="run-pact-done"
+        initialData={{
+          pactVersion: 3,
+          phase: "done",
+          status: "approved",
+          tasks: makeTasks(),
+          markdown: "# Tasks",
+        }}
+      />
+    );
+    assert.ok(html.includes('data-testid="pact-run-done-notice"'));
+    assert.ok(html.includes("Open the Reliquary"));
+    assert.ok(
+      !html.includes("Continue to Legion"),
+      "the done phase must not contradict the pact-run-done-notice"
+    );
+    assert.ok(
+      !html.includes('data-testid="pact-next-step"'),
+      "no StageActionBar step bar should render for a finished run"
+    );
   });
 });
 
@@ -357,6 +394,25 @@ describe("LegionDashboard Step 4 guidance", () => {
     // Once done, the running guidance bar is gone.
     assert.ok(!html.includes('data-testid="legion-next-step"'));
   });
+
+  it("routes pact_review to the Pact instead of claiming Legion is active", () => {
+    const html = render(
+      <LegionDashboard
+        runId="run-legion-pact"
+        initialEvents={[
+          legionEvent({ kind: "run.phase", seq: 1, data: { phase: "pact_review" } }),
+        ]}
+      />
+    );
+    assert.ok(html.includes('data-testid="legion-next-step"'));
+    assert.ok(html.includes("Step 3 of 5 · Review Pact"));
+    assert.ok(html.includes("Open the Pact →"));
+    assert.ok(html.includes(`href="${routes.pact("run-legion-pact")}"`));
+    assert.ok(
+      !html.includes("Legion Active"),
+      "pact_review must not advertise a running Legion"
+    );
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -379,5 +435,33 @@ describe("ReliquaryView Step 5 guidance", () => {
     assert.ok(html.includes(`href="${routes.gate()}"`));
     assert.ok(html.includes("Watch Replay"));
     assert.ok(html.includes("Resurrect Another Repo"));
+  });
+
+  it("hands back to Legion while packing or with no outcome, then advertises the replay once settled", () => {
+    const packingHtml = render(
+      <ReliquaryView
+        runId="run-reliquary-packing"
+        owner="octocat"
+        repo="legacy"
+        packing={true}
+      />
+    );
+    assert.ok(packingHtml.includes('data-testid="reliquary-next-step"'));
+    assert.ok(packingHtml.includes("Step 5 of 5 · Packing Reliquary"));
+    assert.ok(packingHtml.includes("Return to Legion"));
+    assert.ok(
+      packingHtml.includes(`href="${routes.legion("run-reliquary-packing")}"`)
+    );
+    assert.ok(
+      !packingHtml.includes("Watch Replay"),
+      "a still-packing Reliquary must not claim the replay is ready"
+    );
+
+    const emptyHtml = render(
+      <ReliquaryView runId="run-reliquary-empty" owner="octocat" repo="legacy" />
+    );
+    assert.ok(emptyHtml.includes("Step 5 of 5 · Packing Reliquary"));
+    assert.ok(emptyHtml.includes("Return to Legion"));
+    assert.ok(!emptyHtml.includes("Watch Replay"));
   });
 });

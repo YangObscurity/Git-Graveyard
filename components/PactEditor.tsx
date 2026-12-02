@@ -1571,7 +1571,8 @@ export function PactEditor({
       data-ui-variant={editorVariant}
       className="space-y-6 font-mono text-xs"
     >
-      {isReadOnlyPhase && isApproved ? (
+      {(phase === "legion" || phase === "final_check" || phase === "report") &&
+      isApproved ? (
         <StageActionBar
           testId="pact-next-step"
           stepLabel="Step 3 of 5 · Pact Approved"

@@ -82,11 +82,27 @@ export function CryptMap({
     [waitingCount, map.edges]
   );
 
+  // Tracks whether the current "owner" hover originated from this marker (as
+  // opposed to the ChannelGraph's always-visible "You" node). Only a marker-born
+  // hover may be cleared when the marker unmounts, so a hover from the channel
+  // graph's "You" node is never wiped out from under it.
+  const hoveredFromMarkerRef = useRef(false);
+  const prevShowNeedsYouRef = useRef(showNeedsYouMarker);
+
   // When the Needs-you marker unmounts (no waiting/owner edges remain) the
-  // button is removed without firing onMouseLeave/onBlur. Clear a stale "owner"
-  // hover explicitly so the Altar/marker never keeps a phantom highlight.
+  // button is removed without firing onMouseLeave/onBlur. Clear only a hover
+  // that this marker itself raised, so the ChannelGraph "You" node keeps its
+  // highlight/edge focus alive.
   useEffect(() => {
-    if (!showNeedsYouMarker && hoveredSkeletonId === "owner") {
+    const wasShown = prevShowNeedsYouRef.current;
+    prevShowNeedsYouRef.current = showNeedsYouMarker;
+    if (
+      wasShown &&
+      !showNeedsYouMarker &&
+      hoveredSkeletonId === "owner" &&
+      hoveredFromMarkerRef.current
+    ) {
+      hoveredFromMarkerRef.current = false;
       onHoverSkeleton?.(null);
     }
   }, [showNeedsYouMarker, hoveredSkeletonId, onHoverSkeleton]);
@@ -183,10 +199,22 @@ export function CryptMap({
               data-highlighted={effectiveFocusedId === "owner" ? "true" : "false"}
               data-pinned={pinnedSkeletonId === "owner" ? "true" : "false"}
               aria-pressed={pinnedSkeletonId === "owner"}
-              onMouseEnter={() => onHoverSkeleton?.("owner")}
-              onMouseLeave={() => onHoverSkeleton?.(null)}
-              onFocus={() => onHoverSkeleton?.("owner")}
-              onBlur={() => onHoverSkeleton?.(null)}
+              onMouseEnter={() => {
+                hoveredFromMarkerRef.current = true;
+                onHoverSkeleton?.("owner");
+              }}
+              onMouseLeave={() => {
+                hoveredFromMarkerRef.current = false;
+                onHoverSkeleton?.(null);
+              }}
+              onFocus={() => {
+                hoveredFromMarkerRef.current = true;
+                onHoverSkeleton?.("owner");
+              }}
+              onBlur={() => {
+                hoveredFromMarkerRef.current = false;
+                onHoverSkeleton?.(null);
+              }}
               onClick={() => onPinSkeleton?.("owner")}
               className={`absolute z-10 inline-flex items-center justify-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold border whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] ${
                 reducedMotion ? "" : "transition-colors crypt-card-interactive"

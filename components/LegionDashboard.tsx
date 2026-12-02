@@ -588,6 +588,50 @@ export function LegionDashboard({
             </button>
           }
         />
+      ) : phase === "queued" ? (
+        <StageActionBar
+          testId="legion-next-step"
+          stepLabel="Step 4 of 5 · Queued"
+          tone="amber"
+          statusText="Waiting in the admission queue before Exhume starts."
+        />
+      ) : phase === "exhume" ? (
+        <StageActionBar
+          testId="legion-next-step"
+          stepLabel="Step 4 of 5 · Exhuming"
+          tone="amber"
+          statusText="Running sandbox baseline checks before drafting the Pact."
+        />
+      ) : phase === "plan" ? (
+        <StageActionBar
+          testId="legion-next-step"
+          stepLabel="Step 4 of 5 · Drafting Pact"
+          tone="purple"
+          statusText="Drafting the repair Pact from baseline evidence."
+        />
+      ) : phase === "pact_review" ? (
+        <StageActionBar
+          testId="legion-next-step"
+          stepLabel="Step 3 of 5 · Review Pact"
+          tone="amber"
+          statusText="The repair Pact is ready for your approval before Skeletons launch."
+          primaryAction={
+            <Link
+              href={routes.pact(runId)}
+              transitionTypes={["ritual-forward"]}
+              className="crypt-btn-primary crypt-btn-sm rounded-xl whitespace-nowrap"
+            >
+              Open the Pact →
+            </Link>
+          }
+        />
+      ) : view.paused ? (
+        <StageActionBar
+          testId="legion-next-step"
+          stepLabel="Step 4 of 5 · Paused"
+          tone="amber"
+          statusText="The run is paused. Resume below when ready to continue."
+        />
       ) : (
         <StageActionBar
           testId="legion-next-step"

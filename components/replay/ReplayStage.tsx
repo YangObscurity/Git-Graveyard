@@ -209,6 +209,12 @@ export function ReplayStage({
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const clearPinBtnRef = useRef<HTMLButtonElement | null>(null);
+  // Which panel asked for the current "owner" pin. The Needs-you marker in the
+  // CryptMap can vanish as the cursor moves, but the ChannelGraph "You" node is
+  // always mounted, so each source is revalidated against its own model.
+  const ownerPinSourceRef = useRef<
+    "crypt-map" | "channel-graph" | "default" | null
+  >(defaultPinnedSkeletonId === "owner" ? "default" : null);
   const prevCursorRef = useRef<number>(resolvedInitialCursor);
   const prevEventsLengthRef = useRef<number>(total);
   const prevMergedIdsRef = useRef<Set<string> | null>(null);
@@ -249,13 +255,41 @@ export function ReplayStage({
     pinnedSkeletonId
   );
 
+  const pinWithSource = useCallback(
+    (skeletonId: string | null, source: "crypt-map" | "channel-graph") => {
+      setPinnedSkeletonId((prev) => {
+        const next = togglePinnedSkeletonId(prev, skeletonId);
+        // Record the panel that raised an "owner" pin; any other transition
+        // (unpin, or pinning a non-owner) clears the recorded source.
+        ownerPinSourceRef.current = next === "owner" ? source : null;
+        return next;
+      });
+    },
+    []
+  );
+
   const handlePinSkeleton = useCallback((skeletonId: string | null) => {
-    setPinnedSkeletonId((prev) => togglePinnedSkeletonId(prev, skeletonId));
+    setPinnedSkeletonId((prev) => {
+      const next = togglePinnedSkeletonId(prev, skeletonId);
+      ownerPinSourceRef.current = next === "owner" ? "default" : null;
+      return next;
+    });
   }, []);
+
+  const handleCryptMapPin = useCallback(
+    (skeletonId: string | null) => pinWithSource(skeletonId, "crypt-map"),
+    [pinWithSource]
+  );
+
+  const handleChannelGraphPin = useCallback(
+    (skeletonId: string | null) => pinWithSource(skeletonId, "channel-graph"),
+    [pinWithSource]
+  );
 
   // Clearing a pin unmounts the Clear-pin button; if it or a child held focus,
   // move focus to the stage container so focus is never dropped to <body>.
   const clearPinPreservingFocus = useCallback(() => {
+    ownerPinSourceRef.current = null;
     const clearBtn = clearPinBtnRef.current;
     const active = typeof document !== "undefined" ? document.activeElement : null;
     const focusWasOnClearBtn =
@@ -310,6 +344,23 @@ export function ReplayStage({
     const prevIndex = pinIndexRef.current;
     pinCursorRef.current = cursor;
     pinIndexRef.current = index;
+    // The owner pin is validated before the no-op guard so an initial mount with
+    // defaultPinnedSkeletonId="owner" is checked immediately (not only after a
+    // cursor move). The CryptMap Needs-you marker vanishes as the cursor moves,
+    // but the ChannelGraph "You" node is always mounted; revalidate against the
+    // panel that actually raised the pin.
+    if (pinnedSkeletonId === "owner") {
+      if (ownerPinSourceRef.current === "channel-graph") {
+        if (channelGraph.nodes.some((n) => n.id === "owner")) return;
+      } else {
+        const ownerStillAnchored = cryptMap.edges.some(
+          (e) => e.kind === "waiting" || e.from === "owner" || e.to === "owner"
+        );
+        if (ownerStillAnchored) return;
+      }
+      clearPinPreservingFocus();
+      return;
+    }
     if ((prevCursor === cursor && prevIndex === index) || pinnedSkeletonId === null) {
       return;
     }
@@ -317,14 +368,6 @@ export function ReplayStage({
     // Needs-you marker is not: keep an "owner" pin only while a waiting or owner
     // edge still anchors it, otherwise clear it so the pin never dangles.
     if (pinnedSkeletonId === "necromancer") return;
-    if (pinnedSkeletonId === "owner") {
-      const ownerStillAnchored = cryptMap.edges.some(
-        (e) => e.kind === "waiting" || e.from === "owner" || e.to === "owner"
-      );
-      if (ownerStillAnchored) return;
-      clearPinPreservingFocus();
-      return;
-    }
     const stillInRoster = [
       ...cryptMap.roster.groups.active,
       ...cryptMap.roster.groups.needsYou,
@@ -659,7 +702,7 @@ export function ReplayStage({
               hoveredSkeletonId={focusedSkeletonId}
               pinnedSkeletonId={pinnedSkeletonId}
               onHoverSkeleton={setHoveredSkeletonId}
-              onPinSkeleton={handlePinSkeleton}
+              onPinSkeleton={handleCryptMapPin}
               reducedMotion={reducedMotion}
               brieflyWorkingId={brieflyWorkingId}
               recentlyMergedPlotIds={recentlyMergedPlotIds}
@@ -673,7 +716,7 @@ export function ReplayStage({
               hoveredSkeletonId={focusedSkeletonId}
               pinnedSkeletonId={pinnedSkeletonId}
               onHoverSkeleton={setHoveredSkeletonId}
-              onPinSkeleton={handlePinSkeleton}
+              onPinSkeleton={handleChannelGraphPin}
               reducedMotion={reducedMotion}
             />
           </div>

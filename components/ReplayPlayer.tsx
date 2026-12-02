@@ -227,6 +227,9 @@ export function ReplayPlayer({
   const [reducedMotion, setReducedMotion] = useState<boolean>(false);
   const activeCursorRowRef = useRef<HTMLDivElement | null>(null);
   const eventLogRef = useRef<HTMLDivElement | null>(null);
+  // The transport deck's play/pause button. "Replay from start" moves keyboard
+  // focus here so it stays inside the player instead of dropping to <body>.
+  const togglePlayBtnRef = useRef<HTMLButtonElement | null>(null);
   // Hover and focus are tracked separately so moving the pointer off a focused
   // log does not clear the focus interaction (and vice versa); auto-scroll keeps
   // running while either is active.
@@ -753,6 +756,7 @@ export function ReplayPlayer({
               <button
                 type="button"
                 data-testid="replay-toggle-play"
+                ref={togglePlayBtnRef}
                 onClick={handleTogglePlay}
                 className="crypt-btn-primary crypt-btn-sm rounded-xl font-mono"
               >
@@ -1022,6 +1026,9 @@ export function ReplayPlayer({
                 type="button"
                 data-testid="replay-again-cta"
                 onClick={() => {
+                  // Keep keyboard focus inside the player: the transport deck's
+                  // play/pause button is the natural landing spot after restart.
+                  togglePlayBtnRef.current?.focus();
                   setPlaybackIndex(0);
                   setElapsedReplayMs(0);
                   setIsPlaying(true);
