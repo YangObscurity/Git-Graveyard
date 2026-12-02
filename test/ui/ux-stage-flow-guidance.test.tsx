@@ -463,5 +463,21 @@ describe("ReliquaryView Step 5 guidance", () => {
     assert.ok(emptyHtml.includes("Step 5 of 5 · Packing Reliquary"));
     assert.ok(emptyHtml.includes("Return to Legion"));
     assert.ok(!emptyHtml.includes("Watch Replay"));
+
+    const racedHtml = render(
+      <ReliquaryView
+        runId="run-reliquary-racing"
+        owner="octocat"
+        repo="legacy"
+        outcome="resurrected"
+        packing={true}
+      />
+    );
+    assert.ok(racedHtml.includes("Step 5 of 5 · Packing Reliquary"));
+    assert.ok(racedHtml.includes("Return to Legion"));
+    assert.ok(
+      !racedHtml.includes("Watch Replay"),
+      "an outcome with packing still true must not advertise the replay"
+    );
   });
 });

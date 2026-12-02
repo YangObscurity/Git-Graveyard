@@ -54,6 +54,8 @@ export function CryptMap({
   altarBumpKey = 0,
 }: CryptMapProps) {
   const wellRef = useRef<HTMLDivElement | null>(null);
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const needsYouFocusedRef = useRef(false);
   const [measuredWidth, setMeasuredWidth] = useState<number>(DEFAULT_CRYPT_WIDTH);
 
   useEffect(() => {
@@ -96,14 +98,23 @@ export function CryptMap({
   useEffect(() => {
     const wasShown = prevShowNeedsYouRef.current;
     prevShowNeedsYouRef.current = showNeedsYouMarker;
-    if (
-      wasShown &&
-      !showNeedsYouMarker &&
-      hoveredSkeletonId === "owner" &&
-      hoveredFromMarkerRef.current
-    ) {
-      hoveredFromMarkerRef.current = false;
-      onHoverSkeleton?.(null);
+    if (wasShown && !showNeedsYouMarker) {
+      if (hoveredSkeletonId === "owner" && hoveredFromMarkerRef.current) {
+        hoveredFromMarkerRef.current = false;
+        onHoverSkeleton?.(null);
+      }
+      // If the unmounting marker button held keyboard focus, focus is dropped to
+      // document.body. Restore it to the map section so keyboard users are not
+      // stranded, but never steal focus from another focused control.
+      if (needsYouFocusedRef.current) {
+        needsYouFocusedRef.current = false;
+        if (
+          typeof document !== "undefined" &&
+          (!document.activeElement || document.activeElement === document.body)
+        ) {
+          sectionRef.current?.focus({ preventScroll: true });
+        }
+      }
     }
   }, [showNeedsYouMarker, hoveredSkeletonId, onHoverSkeleton]);
 
@@ -143,9 +154,11 @@ export function CryptMap({
 
   return (
     <section
+      ref={sectionRef}
       data-testid="crypt-map"
       aria-label="Crypt task and resident map"
-      className="crypt-panel p-4 flex flex-col gap-3 h-full"
+      tabIndex={-1}
+      className="crypt-panel p-4 flex flex-col gap-3 h-full focus:outline-none"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
@@ -208,10 +221,12 @@ export function CryptMap({
                 onHoverSkeleton?.(null);
               }}
               onFocus={() => {
+                needsYouFocusedRef.current = true;
                 hoveredFromMarkerRef.current = true;
                 onHoverSkeleton?.("owner");
               }}
               onBlur={() => {
+                needsYouFocusedRef.current = false;
                 hoveredFromMarkerRef.current = false;
                 onHoverSkeleton?.(null);
               }}

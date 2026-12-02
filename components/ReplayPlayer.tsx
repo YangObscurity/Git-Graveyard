@@ -1028,7 +1028,7 @@ export function ReplayPlayer({
                 onClick={() => {
                   // Keep keyboard focus inside the player: the transport deck's
                   // play/pause button is the natural landing spot after restart.
-                  togglePlayBtnRef.current?.focus();
+                  togglePlayBtnRef.current?.focus({ preventScroll: true });
                   setPlaybackIndex(0);
                   setElapsedReplayMs(0);
                   setIsPlaying(true);

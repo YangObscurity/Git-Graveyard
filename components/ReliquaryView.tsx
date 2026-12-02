@@ -770,9 +770,9 @@ export function ReliquaryView({
             }
             if (runData.run.headSha) setHeadSha(runData.run.headSha);
           }
-          if (runData.phase === "report" || runData.phase === "final_check") {
+          if (!runData.outcome && (runData.phase === "report" || runData.phase === "final_check")) {
             setPacking(true);
-          } else if (runData.phase === "done") {
+          } else if (runData.outcome || runData.phase === "done") {
             setPacking(false);
           }
           if (runData.certificate) {
@@ -820,6 +820,9 @@ export function ReliquaryView({
         if (parsed) {
           if (!runData?.outcome && parsed.outcome !== undefined) {
             setOutcome(parsed.outcome);
+          }
+          if (parsed.outcome) {
+            setPacking(false);
           }
           if (runData?.hidden === undefined && parsed.hidden !== undefined) {
             setHidden(parsed.hidden);
