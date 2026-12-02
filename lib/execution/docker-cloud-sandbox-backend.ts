@@ -28,7 +28,335 @@ import {
   isForbiddenEnvValue,
   isRootUser,
 } from "../backend/docker-exec-stream";
-import { validateSyncOutOrThrow, type SyncFileEntry } from "./sync-validator";
+import {
+  MAX_SYNC_FILE_BYTES,
+  SandboxSyncValidationError,
+  isBuildOutputExcluded,
+  validateSyncFileOrThrow,
+  validateSyncOutOrThrow,
+  validateSyncPathOrThrow,
+  type SyncFileEntry,
+} from "./sync-validator";
+import {
+  syncIn,
+  type HostWorktree,
+  type SyncTransport,
+} from "./sandbox-sync";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import * as crypto from "node:crypto";
+
+/**
+ * Directory names skipped when mirroring a host worktree into a sandbox.
+ * VCS/metadata trees and package caches are never uploaded. Root `build/`
+ * output is still filtered by the shared build-output exclusion in `syncIn`,
+ * while nested source directories (e.g. `src/build/`) are preserved.
+ */
+const HOST_SYNC_EXCLUDED_DIRS = new Set([
+  ".git",
+  ".kiro",
+  "node_modules",
+  ".next",
+  "dist",
+  "__pycache__",
+]);
+
+/**
+ * Upper bound on a single host -> sandbox mirror step. A stalled remote
+ * filesystem must not hang a run indefinitely.
+ */
+export const DEFAULT_HOST_SYNC_TIMEOUT_MS = 60_000;
+
+/** Exact entry names that must never leave the host. */
+const SENSITIVE_SYNC_NAMES = new Set([
+  ".ssh",
+  ".aws",
+  ".gnupg",
+  ".npmrc",
+  ".netrc",
+  ".pypirc",
+  ".docker",
+]);
+
+/** Dotenv files (`.env`, `.env.local`, `.env.production`, ...). */
+const DOTENV_SYNC_PATTERN = /^\.env(?:$|\.)/i;
+
+/** Cryptographic key / certificate material by extension. */
+const SENSITIVE_KEY_EXTENSION_PATTERN = /\.(?:pem|key|p12|pfx|jks|ppk)$/i;
+
+/**
+ * Broad word-segment pattern for credential/key material. Matches a segment
+ * anywhere in the name delimited by a boundary, so `secrets.env`,
+ * `aws-credentials.json` and `id_rsa.bak` are all caught.
+ */
+const CREDENTIAL_WORD_SEGMENT_PATTERN =
+  /(?:^|[-_.])(?:credentials|secrets|private[-_.]?key|id_(?:rsa|ed25519|ecdsa|dsa))(?:$|[-_.])/i;
+
+/**
+ * Directory names built from a `secrets`/`credentials` word segment that are
+ * treated as traversable source folders (e.g. `src/secrets/`). Credential
+ * config files inside them are still filtered individually at file level.
+ */
+const SOURCE_SECRET_DIR_SEGMENT_PATTERN =
+  /(?:^|[-_.])(?:credentials|secrets)(?:$|[-_.])/i;
+
+/**
+ * Common source/documentation code extensions. A credential-like *name* with
+ * one of these extensions (e.g. `credentials.ts`, `secrets.py`,
+ * `private-key.ts`) is legitimate source code, never a bare secret file.
+ */
+const SOURCE_DOC_EXTENSION_PATTERN =
+  /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs|py|pyi|go|rs|java|kt|rb|php|cs|cpp|cc|c|h|hpp|md|mdx)$/i;
+
+/**
+ * True when a file or directory name matches the secret/credential denylist and
+ * must not be mirrored into a sandbox.
+ *
+ * `isDirectory` lets a directory whose name is a `secrets`/`credentials` word
+ * segment (e.g. `src/secrets/`) be traversed as source, while credential
+ * *config* files inside it are still filtered per file at listing time. Other
+ * credential/key-named directories remain blocked.
+ */
+export function isSensitiveSyncEntry(name: string, isDirectory = false): boolean {
+  if (typeof name !== "string" || name.length === 0) return false;
+  // Exact sensitive names and always-dangerous patterns apply to files and
+  // directories alike.
+  if (SENSITIVE_SYNC_NAMES.has(name)) return true;
+  if (DOTENV_SYNC_PATTERN.test(name)) return true;
+  if (SENSITIVE_KEY_EXTENSION_PATTERN.test(name)) return true;
+  if (CREDENTIAL_WORD_SEGMENT_PATTERN.test(name)) {
+    // Only `secrets`/`credentials` directories are traversable source folders;
+    // their credential config files are still filtered individually. Other
+    // credential/key-named directories (e.g. `id_rsa`, `private-key`) are
+    // blocked outright so nested key material can never leak.
+    if (isDirectory) return !SOURCE_SECRET_DIR_SEGMENT_PATTERN.test(name);
+    // Source/doc files carrying a secret-like name are legitimate code.
+    if (SOURCE_DOC_EXTENSION_PATTERN.test(name)) return false;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * `O_NOFOLLOW` refuses to open a path whose final component is a symlink. It is
+ * absent on some platforms, in which case `0` degrades to a plain read that the
+ * descriptor realpath check still guards.
+ */
+const O_NOFOLLOW_FLAG =
+  typeof (fs.constants as { O_NOFOLLOW?: number }).O_NOFOLLOW === "number"
+    ? (fs.constants as { O_NOFOLLOW: number }).O_NOFOLLOW
+    : 0;
+
+/**
+ * `O_NONBLOCK` keeps `open` from blocking on a FIFO swapped in after listing,
+ * so `fstatSync` can reject the non-regular file instead of hanging the event
+ * loop forever. It is absent on some platforms, in which case `0` degrades to a
+ * blocking open that the descriptor `fstatSync` check still guards.
+ */
+const O_NONBLOCK_FLAG =
+  typeof (fs.constants as { O_NONBLOCK?: number }).O_NONBLOCK === "number"
+    ? (fs.constants as { O_NONBLOCK: number }).O_NONBLOCK
+    : 0;
+
+/**
+ * True when a path computed relative to the host worktree root escapes it.
+ * Only an exact `..` segment, a `../` prefix, or an absolute path counts as an
+ * escape: a legitimate root entry may start with two dots (e.g. `..foo`).
+ */
+function escapesBase(rel: string): boolean {
+  return (
+    rel === ".." ||
+    rel.startsWith(".." + path.sep) ||
+    rel.startsWith("../") ||
+    path.isAbsolute(rel)
+  );
+}
+
+/**
+ * Rejects a listing whose entries collapse to the same sandbox path once
+ * backslashes are normalized to `/`. Two distinct `entry.path` values that map
+ * to one normalized path would silently overwrite each other in the sandbox, so
+ * the collision fails the mirror loud. Exposed so the rule can be exercised
+ * offline without a platform that allows backslashes in filenames.
+ */
+export function assertNoSandboxPathCollision(
+  entries: Iterable<SyncFileEntry>
+): void {
+  const seen = new Map<string, string>();
+  for (const entry of entries) {
+    const norm = entry.path.replace(/\\/g, "/");
+    const earlier = seen.get(norm);
+    if (earlier !== undefined && earlier !== entry.path) {
+      throw new SandboxSyncValidationError(
+        "Normalized sandbox path collision",
+        entry.path
+      );
+    }
+    seen.set(norm, entry.path);
+  }
+}
+
+/**
+ * Host filesystem adapter for `syncIn`. It walks the host worktree rooted at
+ * `root`, skipping symlinks and excluded build directories, and reads or writes
+ * individual files by workspace-relative path. All path validation is delegated
+ * to `syncIn`/`syncOut` so the security rules live in one place.
+ */
+export class FsHostWorktree implements HostWorktree {
+  readonly root: string;
+
+  constructor(root: string) {
+    this.root = root;
+  }
+
+  async listFiles(root?: string): Promise<SyncFileEntry[]> {
+    const base = root ? path.resolve(this.root, root) : this.root;
+    const entries: SyncFileEntry[] = [];
+    this.walk(base, "", entries);
+    return entries;
+  }
+
+  private walk(dir: string, relDir: string, out: SyncFileEntry[]): void {
+    // Inside an already-validated existing worktree root, filesystem scan errors
+    // must propagate cleanly: silently swallowing a failed readdir/lstat on an
+    // unreadable subdirectory would make its files look deleted on the next
+    // sync and wipe them from the sandbox.
+    const dirents = fs.readdirSync(dir, { withFileTypes: true });
+    for (const dirent of dirents) {
+      const name = dirent.name;
+      if (HOST_SYNC_EXCLUDED_DIRS.has(name)) continue;
+      if (isSensitiveSyncEntry(name, dirent.isDirectory())) continue;
+      const childRel = relDir ? `${relDir}/${name}` : name;
+      // On POSIX a backslash is a legal filename character that the sandbox
+      // path normalization would rewrite to `/`, silently colliding with a
+      // different file. Reject it during the walk so such an entry never
+      // reaches the mirror.
+      if (process.platform !== "win32" && name.includes("\\")) {
+        throw new SandboxSyncValidationError(
+          "Backslashes are forbidden in POSIX filenames",
+          childRel
+        );
+      }
+      const abs = path.join(dir, name);
+      const stat = fs.lstatSync(abs);
+      if (stat.isSymbolicLink()) continue;
+      if (stat.isDirectory()) {
+        this.walk(abs, childRel, out);
+        continue;
+      }
+      if (!stat.isFile()) continue;
+      out.push({ path: childRel, size: stat.size, mtimeMs: stat.mtimeMs });
+    }
+  }
+
+  async readFile(
+    relPath: string,
+    maxBytes = MAX_SYNC_FILE_BYTES
+  ): Promise<Uint8Array> {
+    const realRoot = fs.realpathSync(this.root);
+    const fullPath = path.resolve(this.root, relPath);
+    // Lexical containment check first: a `..` clause must never escape the root.
+    const lexicalRel = path.relative(this.root, fullPath);
+    if (escapesBase(lexicalRel)) {
+      throw new SandboxSyncValidationError(
+        "Read path escapes the host worktree root",
+        relPath
+      );
+    }
+
+    let fd: number;
+    try {
+      fd = fs.openSync(
+        fullPath,
+        fs.constants.O_RDONLY | O_NOFOLLOW_FLAG | O_NONBLOCK_FLAG
+      );
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "ELOOP" || code === "EMLINK") {
+        // `O_NOFOLLOW` refused to traverse a symlink swapped in after listing.
+        throw new SandboxSyncValidationError(
+          "Symbolic links are forbidden",
+          relPath
+        );
+      }
+      throw err;
+    }
+
+    try {
+      const fdStat = fs.fstatSync(fd);
+      // Reject symlinks/non-regular files: only a real file may be uploaded.
+      if (!fdStat.isFile()) {
+        throw new SandboxSyncValidationError(
+          "Symbolic links and non-regular files are forbidden",
+          relPath
+        );
+      }
+
+      // Confirm the opened descriptor really lives inside the worktree root.
+      // Prefer the descriptor's real path; fall back to comparing device/inode
+      // plus the resolved path. On any mismatch reject outright (never fall back
+      // to a path-based read).
+      let insideRoot = false;
+      try {
+        const fdReal = fs.realpathSync(`/proc/self/fd/${fd}`);
+        const fdRel = path.relative(realRoot, fdReal);
+        insideRoot = !escapesBase(fdRel);
+      } catch {
+        const pathStat = fs.lstatSync(fullPath);
+        const realFull = fs.realpathSync(fullPath);
+        const realRel = path.relative(realRoot, realFull);
+        insideRoot =
+          fdStat.dev === pathStat.dev &&
+          fdStat.ino === pathStat.ino &&
+          !escapesBase(realRel);
+      }
+      if (!insideRoot) {
+        throw new SandboxSyncValidationError(
+          "Read path escapes the host worktree root",
+          relPath
+        );
+      }
+
+      // Reject an oversized file BEFORE allocating its full buffer.
+      if (fdStat.size > maxBytes) {
+        throw new SandboxSyncValidationError(
+          `File size ${fdStat.size} bytes exceeds maximum limit of ${maxBytes} bytes`,
+          relPath
+        );
+      }
+
+      // Read in chunks up to `maxBytes + 1` so growth after the stat is caught
+      // instead of silently uploading more bytes than allowed.
+      const limit = maxBytes + 1;
+      const bufSize = Math.min(64 * 1024, limit);
+      const buf = Buffer.allocUnsafe(bufSize);
+      const chunks: Buffer[] = [];
+      let total = 0;
+      while (total < limit) {
+        const want = Math.min(bufSize, limit - total);
+        const read = fs.readSync(fd, buf, 0, want, null);
+        if (read <= 0) break;
+        chunks.push(Buffer.from(buf.subarray(0, read)));
+        total += read;
+      }
+      if (total > maxBytes) {
+        throw new SandboxSyncValidationError(
+          `File size exceeds maximum limit of ${maxBytes} bytes`,
+          relPath
+        );
+      }
+      return new Uint8Array(Buffer.concat(chunks, total));
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+
+  async writeFile(relPath: string, data: Uint8Array | string): Promise<void> {
+    const abs = path.resolve(this.root, relPath);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, data);
+  }
+}
 
 /**
  * Recorded probe result used for Topology P-B enforcement. A probe "passes"
@@ -151,6 +479,8 @@ export interface CloudExecOutcome {
   readonly stdoutTail: string;
   readonly stderrTail: string;
   readonly logRef: string;
+  /** True when stdout/stderr were truncated or the run was incomplete. */
+  readonly truncated?: boolean;
 }
 
 /**
@@ -188,6 +518,8 @@ export interface DockerCloudClient {
   readFile(id: string, path: string): Promise<Uint8Array | string>;
   /** Writes a file into the sandbox by relative path. */
   writeFile(id: string, path: string, data: Uint8Array | string): Promise<void>;
+  /** Removes a file from the sandbox by relative path, if supported. */
+  removeFile?(id: string, path: string): Promise<void>;
   /** Lists sandbox file entries under an optional root. */
   listFiles(id: string, root?: string): Promise<SyncFileEntry[]>;
   /** Exports sandbox logs. */
@@ -203,6 +535,11 @@ export interface DockerCloudSandboxBackendOptions {
   networkPolicy?: RunNetworkPolicy;
   /** Default labels applied to created sandboxes. */
   labels?: Record<string, string>;
+  /**
+   * Override for the host-sync timeout (ms). Defaults to
+   * `DEFAULT_HOST_SYNC_TIMEOUT_MS`; tests use a small value.
+   */
+  syncTimeoutMs?: number;
 }
 /**
  * Validates that a command payload is a non-empty argv array of non-empty
@@ -241,7 +578,8 @@ export class DockerCloudSandbox implements Sandbox {
     private readonly spec: SandboxSpec,
     private readonly separateStderr: boolean,
     labels?: Record<string, string>,
-    private readonly guard?: ExecGuard
+    private readonly guard?: ExecGuard,
+    private readonly beforeExec?: (id: string) => Promise<void>
   ) {
     this.id = id;
     this.labels = { ...(labels ?? spec.labels ?? {}) };
@@ -267,6 +605,8 @@ export class DockerCloudSandbox implements Sandbox {
     this.rejectRoot((req as Record<string, unknown>).user);
     this.rejectRoot((req as Record<string, unknown>).uid);
     this.guard?.(req);
+    // Mirror any host-side edits into the sandbox before running.
+    await this.beforeExec?.(this.id);
 
     const outcome = await this.client.exec(this.id, argv, {
       cwd: req.cwd,
@@ -310,6 +650,8 @@ export class DockerCloudSandbox implements Sandbox {
     this.rejectRoot((req as Record<string, unknown>).user);
     this.rejectRoot((req as Record<string, unknown>).uid);
     this.guard?.(req);
+    // Mirror any host-side edits into the sandbox before running.
+    await this.beforeExec?.(this.id);
 
     const outcome = await this.client.exec(this.id, argv, {
       cwd: req.cwd,
@@ -325,7 +667,7 @@ export class DockerCloudSandbox implements Sandbox {
       exitCode: outcome.exitCode,
       stdoutTail: outcome.stdoutTail,
       stderrTail: outcome.stderrTail,
-      truncated: false,
+      truncated: Boolean(outcome.truncated),
       separateStderr: this.separateStderr,
     };
     return result;
@@ -357,6 +699,13 @@ export class DockerCloudSandbox implements Sandbox {
 }
 /**
  * DockerCloudSandboxBackend: production ExecutionBackend under Topology P-B.
+ *
+ * Workspace sync is host-authoritative and single-direction (Topology P-B): the
+ * host git worktree is the source of truth for edits. `syncIn` mirrors host
+ * worktree changes into the sandbox `/workspace` before each execution, while
+ * source edits themselves are made on the host via gateway tools. Sandbox-side
+ * modifications to tracked files are intentionally overwritten by host state
+ * and are never synced back to the host.
  */
 export class DockerCloudSandboxBackend implements ExecutionBackend {
   readonly kind: BackendKind = "docker-cloud-sandbox";
@@ -375,12 +724,39 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
   private readonly execIdempotency = new Map<string, Promise<CloudExecOutcome>>();
   /** Shared Topology P-B + env denylist guard enforced on every exec path. */
   private readonly execGuard: ExecGuard;
+  /**
+   * Host worktree roots keyed by sandbox id. When a create carries an existing
+   * `workspace.hostPath`, its files are mirrored into the sandbox on create and
+   * before every exec so host edits under Topology P-B stay authoritative.
+   */
+  private readonly hostWorktrees = new Map<string, string>();
+  /** Per-sandbox serialization chain so concurrent syncs never interleave. */
+  private readonly syncChains = new Map<string, Promise<void>>();
+  /**
+   * Last synced (size, mtimeMs, content hash) per sandbox id and
+   * workspace-relative path. The hash catches content changes that preserve
+   * both size and mtime (e.g. `cp -p` / `tar`).
+   */
+  private readonly syncedFileStates = new Map<
+    string,
+    Map<string, { size: number; mtimeMs: number; hash: string }>
+  >();
+  /**
+   * Paths whose upload/removal may not have completed when a sync step failed or
+   * timed out. On the next sync they are forcibly re-offered (upload or remove)
+   * even when their local metadata is unchanged, so a partially-completed mirror
+   * always converges.
+   */
+  private readonly dirtyPaths = new Map<string, Set<string>>();
+  /** Timeout applied to a single host -> sandbox mirror step. */
+  private readonly syncTimeoutMs: number;
 
   constructor(options: DockerCloudSandboxBackendOptions) {
     if (!options || !options.client) {
       throw new SpecValidationError("DockerCloudSandboxBackend requires a client adapter");
     }
     this.options = options;
+    this.syncTimeoutMs = options.syncTimeoutMs ?? DEFAULT_HOST_SYNC_TIMEOUT_MS;
     this.execGuard = this.buildExecGuard();
   }
 
@@ -449,6 +825,345 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
     return valuePassed(lookupProbe(this.options.probes, "P16"));
   }
 
+  /**
+   * Records the host worktree for a sandbox when the create carried an existing
+   * `workspace.hostPath` directory on the local host. A non-existent synthetic
+   * path (e.g. an offline test's "/host/worktree") is ignored.
+   */
+  private rememberHostWorktree(spec: SandboxSpec, id: string): void {
+    const workspace = spec.workspace;
+    if (
+      !workspace ||
+      typeof workspace !== "object" ||
+      workspace.mode !== "bind" ||
+      typeof workspace.hostPath !== "string"
+    ) {
+      return;
+    }
+    const hostPath = workspace.hostPath;
+    try {
+      if (fs.existsSync(hostPath) && fs.statSync(hostPath).isDirectory()) {
+        this.hostWorktrees.set(id, hostPath);
+      }
+    } catch {
+      // Ignore unreadable host paths; no automatic sync occurs.
+    }
+  }
+
+  /** Builds a sync transport backed by the client for a sandbox id. */
+  private transportFor(id: string): SyncTransport {
+    return {
+      readSandboxFile: (relPath: string) =>
+        this.options.client.readFile(id, relPath),
+      writeSandboxFile: (relPath: string, data: Uint8Array | string) =>
+        this.options.client.writeFile(id, relPath, data),
+      listSandboxFiles: (root?: string) =>
+        this.options.client.listFiles(id, root),
+    };
+  }
+
+  /**
+   * Mirrors the host worktree into the sandbox via `syncIn`. Syncs for one id
+   * are serialized so concurrent runs never interleave their uploads. A run is
+   * fail-loud: rejected paths or transport failures reject the returned promise
+   * so the caller never proceeds on a partial mirror.
+   *
+   * A timeout rejects the caller immediately, but the per-id chain barrier is
+   * held open until the underlying mirror step actually settles, so a stalled
+   * step from one attempt can never overlap the next sync.
+   */
+  private async syncHostWorktree(id: string): Promise<void> {
+    const hostPath = this.hostWorktrees.get(id);
+    if (!hostPath) return;
+
+    const previous = this.syncChains.get(id) ?? Promise.resolve();
+
+    // Register this caller's barrier SYNCHRONOUSLY, before the first `await`, so
+    // two concurrent callers launched before either awaits chain strictly rather
+    // than both reading the same `previous`.
+    let markSettled!: () => void;
+    const ourBarrier = new Promise<void>((resolve) => {
+      markSettled = resolve;
+    });
+    this.syncChains.set(id, ourBarrier);
+
+    const clearBarrier = (): void => {
+      markSettled();
+      if (this.syncChains.get(id) === ourBarrier) {
+        this.syncChains.delete(id);
+      }
+    };
+
+    try {
+      // Bound the wait on any earlier step: a stalled earlier barrier must not
+      // block this caller past the sync timeout.
+      await this.waitForPreviousWithTimeout(previous);
+    } catch (err) {
+      // Timed out waiting on an earlier stalled barrier: do NOT start a sync and
+      // do NOT release our barrier early. Release it only after the stalled
+      // predecessor settles, so a later timed-out waiter never overlaps it.
+      void previous
+        .catch(() => {})
+        .finally(() => {
+          clearBarrier();
+        });
+      throw err;
+    }
+
+    // Runs the mirror step; `clearBarrier` is invoked exactly once when the step
+    // has truly settled (or immediately when no step was started).
+    await this.performHostSync(id, hostPath, clearBarrier);
+  }
+
+  /**
+   * Awaits an earlier sync barrier, but never longer than `this.syncTimeoutMs`.
+   * A stalled earlier step rejects this caller promptly so it neither overlaps
+   * the in-flight step nor releases its barrier early. The timer is always
+   * cleared.
+   */
+  private async waitForPreviousWithTimeout(previous: Promise<void>): Promise<void> {
+    const settled = previous.catch(() => {});
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const timeout = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(
+            new Error(
+              `Host worktree sync timed out after ${this.syncTimeoutMs}ms`
+            )
+          );
+        }, this.syncTimeoutMs);
+        timer.unref?.();
+      });
+      await Promise.race([settled, timeout]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Performs a single incremental host -> sandbox mirror. Only new or changed
+   * files are uploaded; files removed on the host are deleted from the sandbox.
+   * A per-file content hash catches edits that preserve size and mtime, and the
+   * (size, mtimeMs, hash) snapshot is committed only after the upload and the
+   * deletions both succeed. Paths touched by a failed/timed-out step are
+   * remembered as dirty and re-offered on the next sync.
+   *
+   * `onStepSettled` is invoked exactly once, when the underlying mirror step has
+   * truly finished (or immediately when no step was started), so the caller's
+   * serialization barrier is never released while a step is still in flight.
+   */
+  private async performHostSync(
+    id: string,
+    hostPath: string,
+    onStepSettled: () => void
+  ): Promise<void> {
+    let stepStarted = false;
+    try {
+      // A registered host root that disappeared mid-run must block the run
+      // (fail loud) rather than silently skipping the mirror. `statSync` throws
+      // when the path is missing or unreadable.
+      if (!fs.statSync(hostPath).isDirectory()) {
+        throw new Error(`Host worktree root '${hostPath}' is not a directory`);
+      }
+
+      const host = new FsHostWorktree(hostPath);
+      const allEntries = await host.listFiles();
+      const previous = this.syncedFileStates.get(id) ?? new Map();
+      const dirty = this.dirtyPaths.get(id) ?? new Set<string>();
+
+      // Every entry must clear the build-output filter BEFORE validation: a
+      // large ignored artifact (e.g. `Dist/bundle.bin`) is skipped exactly like
+      // `syncIn` would, never failing the size check on its way out.
+      const currentEntries: SyncFileEntry[] = [];
+      for (const entry of allEntries) {
+        if (isBuildOutputExcluded(entry.path)) continue;
+        currentEntries.push(entry);
+      }
+
+      // Two distinct host paths that collapse to one sandbox path (a backslash
+      // normalized to `/`) would overwrite each other in the sandbox. Fail the
+      // whole mirror loud instead.
+      assertNoSandboxPathCollision(currentEntries);
+
+      // Fail loud before any upload: every remaining entry must be sync-safe.
+      // An invalid, symlinked, or oversized entry is rejected here, never read.
+      for (const entry of currentEntries) {
+        validateSyncPathOrThrow(entry.path);
+        validateSyncFileOrThrow(entry);
+      }
+
+      const currentPaths = new Set<string>();
+      for (const entry of currentEntries) currentPaths.add(entry.path);
+
+      const nextStates = new Map<
+        string,
+        { size: number; mtimeMs: number; hash: string }
+      >();
+
+      const removed: string[] = [];
+      for (const relPath of previous.keys()) {
+        if (!currentPaths.has(relPath)) removed.push(relPath);
+      }
+      // A dirty path that no longer exists on the host must still be removed
+      // from the sandbox, even if a partial step already dropped it from the
+      // committed state map.
+      for (const relPath of dirty) {
+        if (!currentPaths.has(relPath) && !removed.includes(relPath)) {
+          removed.push(relPath);
+        }
+      }
+
+      // File -> directory conflict resolution: when a previously synced file is
+      // now a parent directory of newly added nested files (e.g. a `src` file
+      // replaced by `src/main.ts`), the parent must be removed before its
+      // children are uploaded.
+      const conflictParents = new Set<string>();
+      for (const entry of currentEntries) {
+        const relPath = entry.path;
+        let slash = relPath.lastIndexOf("/");
+        while (slash > 0) {
+          const parent = relPath.slice(0, slash);
+          if (removed.includes(parent)) conflictParents.add(parent);
+          slash = relPath.lastIndexOf("/", slash - 1);
+        }
+      }
+      const removedAfterUpload = removed.filter(
+        (relPath) => !conflictParents.has(relPath)
+      );
+
+      // Every path the step actually attempted, so a failed or timed-out step
+      // marks only the paths that may be half-done for the next sync to retry.
+      const touchedPaths = new Set<string>();
+
+      const step = async (): Promise<void> => {
+        const removeFile = this.options.client.removeFile;
+        // Remove conflicting parent files first so their children can be
+        // created as directories.
+        for (const parent of conflictParents) {
+          if (removeFile) {
+            touchedPaths.add(parent);
+            await removeFile.call(this.options.client, id, parent);
+          }
+        }
+        // Upload one file at a time. Each file's bytes are read ONCE, hashed,
+        // and offered to `syncIn` through a 1-entry worktree whose readFile
+        // returns those exact bytes, so peak extra memory is bounded to a single
+        // file and the recorded SHA-256 always matches what is written. The
+        // bytes become collectable as soon as the upload resolves.
+        for (const entry of currentEntries) {
+          const relPath = entry.path;
+          const size = typeof entry.size === "number" ? entry.size : 0;
+          const mtimeMs = typeof entry.mtimeMs === "number" ? entry.mtimeMs : 0;
+          const bytes = await host.readFile(relPath);
+          const hash = crypto
+            .createHash("sha256")
+            .update(Buffer.from(bytes))
+            .digest("hex");
+          nextStates.set(relPath, { size, mtimeMs, hash });
+          const recorded = previous.get(relPath);
+          // A path left dirty by a failed earlier step is always re-offered,
+          // even when its hash did not change since that attempt.
+          if (!recorded || recorded.hash !== hash || dirty.has(relPath)) {
+            touchedPaths.add(relPath);
+            const single: HostWorktree = {
+              root: host.root,
+              listFiles: async () => [{ ...entry, size, mtimeMs }],
+              readFile: async () => bytes,
+              writeFile: (innerRel: string, data: Uint8Array | string) =>
+                host.writeFile(innerRel, data),
+            };
+            const result = await syncIn(single, this.transportFor(id));
+            if (!result.ok) {
+              const detail = result.rejected
+                .map((r) => `${r.path}: ${r.reason}`)
+                .join("; ");
+              throw new Error(
+                `Host worktree sync rejected ${result.rejected.length} path(s): ${detail}`
+              );
+            }
+          }
+        }
+        for (const relPath of removedAfterUpload) {
+          if (removeFile) {
+            touchedPaths.add(relPath);
+            await removeFile.call(this.options.client, id, relPath);
+          }
+        }
+      };
+
+      // Flush every path the step has attempted so far into the committed dirty
+      // set. A sandbox destroyed or being destroyed mid-flight is gone for good,
+      // so its sync state is never re-recorded.
+      let attemptFailed = false;
+      const mergeTouchedIntoDirty = (): void => {
+        if (this.destroyedIds.has(id) || this.destroyingIds.has(id)) return;
+        const pending = this.dirtyPaths.get(id) ?? new Set<string>();
+        for (const relPath of touchedPaths) pending.add(relPath);
+        this.dirtyPaths.set(id, pending);
+      };
+
+      const stepPromise = step();
+      stepStarted = true;
+      // Release the barrier only when the step itself settles, not when the
+      // timeout rejects this attempt. If this attempt already failed/timed out,
+      // a background step that keeps running can touch MORE paths after the
+      // catch below has run; flush those extra paths before unblocking the next
+      // queued sync so none are silently dropped.
+      void stepPromise
+        .catch(() => {})
+        .finally(() => {
+          if (attemptFailed) {
+            mergeTouchedIntoDirty();
+          }
+          onStepSettled();
+        });
+
+      try {
+        await this.withHostSyncTimeout(stepPromise);
+      } catch (err) {
+        // The step failed or timed out (possibly after a partial upload or
+        // delete): remember every path it touched so the next sync re-does them.
+        attemptFailed = true;
+        mergeTouchedIntoDirty();
+        throw err;
+      }
+      // Never commit sync state for a sandbox destroyed while the step ran.
+      if (!this.destroyedIds.has(id) && !this.destroyingIds.has(id)) {
+        this.syncedFileStates.set(id, nextStates);
+        this.dirtyPaths.delete(id);
+      }
+    } finally {
+      // No step ran (missing host dir or a pre-step failure): release the
+      // barrier immediately so the next sync is never blocked forever.
+      if (!stepStarted) onStepSettled();
+    }
+  }
+
+  /**
+   * Races an already-started sync step against the configured timeout and always
+   * clears the timer so a stalled remote filesystem cannot hang a run.
+   */
+  private async withHostSyncTimeout(step: Promise<void>): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const timeout = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(
+            new Error(
+              `Host worktree sync timed out after ${this.syncTimeoutMs}ms`
+            )
+          );
+        }, this.syncTimeoutMs);
+        timer.unref?.();
+      });
+      await Promise.race([step, timeout]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+
   async create(spec: SandboxSpec): Promise<DockerCloudSandbox> {
     if (!spec || typeof spec !== "object") {
       throw new SpecValidationError("SandboxSpec must be an object");
@@ -497,10 +1212,9 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
     try {
       return await pending;
     } catch (err) {
-      // Do not leave a rejected promise cached for a failed creation.
-      if (this.sandboxesByIdempotencyKey.get(spec.idempotencyKey) === pending) {
-        this.sandboxesByIdempotencyKey.delete(spec.idempotencyKey);
-      }
+      // A failed create or initial sync must never leave a cached entry behind:
+      // drop the idempotency key so a retry provisions cleanly.
+      this.sandboxesByIdempotencyKey.delete(spec.idempotencyKey);
       throw err;
     }
   }
@@ -540,8 +1254,37 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
         !this.destroyedIds.has(s.id)
     );
     if (match) {
-      const attached = this.attach(match.id, match.labels, idempotencyKey);
-      if (attached) return attached;
+      // Re-attach WITHOUT publishing yet: `this.sandboxesByIdempotencyKey`
+      // already holds this create's in-flight promise, and a concurrent caller
+      // awaiting it must never observe a wrapper for a sandbox whose initial
+      // sync has not succeeded. Publish only after the sync and destroy check.
+      const attached = this.attach(
+        match.id,
+        match.labels,
+        idempotencyKey,
+        false
+      );
+      if (attached) {
+        // Re-attached pre-existing sandbox: mirror the host worktree, but never
+        // destroy an already-existing sandbox if that mirror fails.
+        this.rememberHostWorktree(spec, attached.id);
+        await this.syncHostWorktree(attached.id);
+        // A destroy that started while the sync was in flight must win: drop the
+        // cache entry and refuse to hand back a destroyed sandbox.
+        if (
+          this.destroyedIds.has(attached.id) ||
+          this.destroyingIds.has(attached.id)
+        ) {
+          this.sandboxesById.delete(attached.id);
+          this.sandboxesByIdempotencyKey.delete(idempotencyKey);
+          throw new SandboxDestroyedDuringCreateError(attached.id);
+        }
+        // The initial sync succeeded and the sandbox is healthy: publish it now
+        // so a concurrent waiter's `pending` resolves to the real sandbox.
+        this.sandboxesById.set(attached.id, attached);
+        this.sandboxesByIdempotencyKey.set(idempotencyKey, attached);
+        return attached;
+      }
     }
 
     const { id } = await this.options.client.createSandbox(specWithLabels);
@@ -557,8 +1300,34 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
       specWithLabels,
       this.separateStderr,
       labels,
-      this.execGuard
+      this.execGuard,
+      (sandboxId) => this.syncHostWorktree(sandboxId)
     );
+    // Mirror the host worktree (if any) into the freshly created sandbox BEFORE
+    // caching it, so a failed initial sync never leaves a cached or leaked
+    // sandbox behind.
+    this.rememberHostWorktree(spec, id);
+    try {
+      await this.syncHostWorktree(id);
+    } catch (err) {
+      this.hostWorktrees.delete(id);
+      this.syncedFileStates.delete(id);
+      this.syncChains.delete(id);
+      this.dirtyPaths.delete(id);
+      // Best-effort cleanup of the freshly provisioned remote sandbox; an
+      // already-existing re-attached sandbox is never destroyed here.
+      await this.options.client.destroySandbox(id).catch(() => {});
+      throw err;
+    }
+    // A destroy that started while the initial sync was in flight must win:
+    // clear all sync state and refuse to cache or return the destroyed sandbox.
+    if (this.destroyedIds.has(id) || this.destroyingIds.has(id)) {
+      this.hostWorktrees.delete(id);
+      this.syncedFileStates.delete(id);
+      this.syncChains.delete(id);
+      this.dirtyPaths.delete(id);
+      throw new SandboxDestroyedDuringCreateError(id);
+    }
     this.sandboxesById.set(id, sandbox);
     this.sandboxesByIdempotencyKey.set(idempotencyKey, sandbox);
     return sandbox;
@@ -566,12 +1335,16 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
 
   /**
    * Builds (or reuses) a sandbox wrapper for an existing remote sandbox and
-   * indexes it by its `git-graveyard.idempotency-key` label.
+   * indexes it by its `git-graveyard.idempotency-key` label. When `publish` is
+   * false the wrapper is returned but neither map is touched, so a caller whose
+   * initial sync has not yet succeeded never displaces the in-flight promise a
+   * concurrent `create()` is already awaiting.
    */
   private attach(
     id: string,
     labels: Record<string, string> | undefined,
-    idempotencyKey: string
+    idempotencyKey: string,
+    publish = true
   ): DockerCloudSandbox | undefined {
     // Never re-attach or cache a sandbox that was destroyed in this process.
     if (this.destroyedIds.has(id) || this.destroyingIds.has(id)) return undefined;
@@ -583,12 +1356,13 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
         { idempotencyKey, labels },
         this.separateStderr,
         labels,
-        this.execGuard
+        this.execGuard,
+        (sandboxId) => this.syncHostWorktree(sandboxId)
       );
-      this.sandboxesById.set(id, sandbox);
+      if (publish) this.sandboxesById.set(id, sandbox);
     }
     const key = labels?.["git-graveyard.idempotency-key"] ?? idempotencyKey;
-    if (key) {
+    if (publish && key) {
       this.sandboxesByIdempotencyKey.set(key, sandbox);
     }
     return sandbox;
@@ -653,6 +1427,10 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
       else this.destroyingIds.delete(id);
     }
     this.sandboxesById.delete(id);
+    this.hostWorktrees.delete(id);
+    this.syncChains.delete(id);
+    this.syncedFileStates.delete(id);
+    this.dirtyPaths.delete(id);
     for (const [key, s] of this.sandboxesByIdempotencyKey.entries()) {
       if (s instanceof Promise) continue;
       if (s.id === id) this.sandboxesByIdempotencyKey.delete(key);

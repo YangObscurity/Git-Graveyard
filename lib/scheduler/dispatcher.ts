@@ -1765,8 +1765,16 @@ export class TaskDispatcher {
         let taskRunbox: any = undefined;
         let createdTaskRunbox = false;
 
-        if (this.host?.backend?.kind === "instabox-docker") {
-          this.ensureLiveRunNetworkPolicy();
+        if (
+          this.host?.backend?.kind === "instabox-docker" ||
+          this.host?.backend?.kind === "docker-cloud-sandbox"
+        ) {
+          // Cloud sandboxes enforce buildSandboxNetworkSpec directly via
+          // network.policies; only the local Docker proxy containers need the
+          // live-run network policy probe.
+          if (this.host?.backend?.kind === "instabox-docker") {
+            this.ensureLiveRunNetworkPolicy();
+          }
           const cleanTaskId = task.id.replace(/[^A-Za-z0-9_.-]/g, "_");
           taskRunbox = await this.host.backend.create({
             idempotencyKey: `runbox-${this.runId}-${cleanTaskId}-a${task.attempts}-${Date.now()}`,
