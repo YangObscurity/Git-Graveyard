@@ -52,6 +52,8 @@ import {
   DockerSandboxesSdkClient,
   createDockerSandboxesClientFromEnv,
   DEFAULT_CLOUD_EXEC_TIMEOUT_MS,
+  SANDBOX_WORKSPACE_ROOT,
+  resolveWorkingDir,
   type SdkFileEntry,
   type SdkListPage,
   type SdkRunResult,
@@ -1462,11 +1464,11 @@ describe("DockerSandboxesSdkClient: env credentials and offline lifecycle", () =
       { cpus: 2, memoryMib: 1024 }
     );
 
-    // /workspace is ensured through safe argv execution.
+    // The writable workspace root is ensured through safe argv execution.
     const sandbox = sdk.sandboxes.get(id)!;
     assert.ok(
       sandbox.runs.some(
-        (r) => r.argv[0] === "mkdir" && r.argv.includes("/workspace")
+        (r) => r.argv[0] === "mkdir" && r.argv.includes(SANDBOX_WORKSPACE_ROOT)
       )
     );
 
@@ -1841,6 +1843,98 @@ describe("DockerSandboxesSdkClient: exec timeout and truncation", () => {
     });
     const outcome = await client.exec(id, ["echo", "hi"]);
     assert.equal(outcome.truncated, false);
+  });
+});
+
+describe("DockerSandboxesSdkClient: workspace root and cwd mapping", () => {
+  it("uses the writable /home/agent/workspace root", () => {
+    assert.equal(SANDBOX_WORKSPACE_ROOT, "/home/agent/workspace");
+  });
+
+  it("maps legacy /workspace cwds onto the real workspace root", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "cwd-map",
+      network: { default: "deny", allow: [] },
+    });
+    const sandbox = sdk.sandboxes.get(id)!;
+    const lastWorkingDir = (): string | undefined =>
+      sandbox.runs[sandbox.runs.length - 1].options?.workingDir;
+
+    // Omitted cwd -> default writable workspace root.
+    await client.exec(id, ["echo", "a"]);
+    assert.equal(lastWorkingDir(), "/home/agent/workspace");
+
+    // Exact /workspace -> writable workspace root.
+    await client.exec(id, ["echo", "b"], { cwd: "/workspace" });
+    assert.equal(lastWorkingDir(), "/home/agent/workspace");
+
+    // /workspace/sub -> writable workspace root + sub.
+    await client.exec(id, ["echo", "c"], { cwd: "/workspace/sub" });
+    assert.equal(lastWorkingDir(), "/home/agent/workspace/sub");
+
+    // An unrelated absolute path passes through unchanged.
+    await client.exec(id, ["echo", "d"], { cwd: "/tmp" });
+    assert.equal(lastWorkingDir(), "/tmp");
+  });
+
+  it("rejects a cwd that escapes the workspace root", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "cwd-escape",
+      network: { default: "deny", allow: [] },
+    });
+    await assert.rejects(
+      () => client.exec(id, ["echo", "x"], { cwd: "/workspace/../etc" }),
+      (err: unknown) => err instanceof SpecValidationError
+    );
+  });
+
+  it("resolveWorkingDir normalizes empty/blank and passthrough inputs", () => {
+    assert.equal(resolveWorkingDir(), SANDBOX_WORKSPACE_ROOT);
+    assert.equal(resolveWorkingDir("   "), SANDBOX_WORKSPACE_ROOT);
+    assert.equal(resolveWorkingDir("/workspace"), SANDBOX_WORKSPACE_ROOT);
+    assert.equal(resolveWorkingDir("/workspace/"), SANDBOX_WORKSPACE_ROOT);
+    assert.equal(
+      resolveWorkingDir("/workspace/sub"),
+      "/home/agent/workspace/sub"
+    );
+    assert.equal(resolveWorkingDir("/tmp"), "/tmp");
+  });
+});
+
+describe("DockerSandboxesSdkClient: inline imageRef resource defaults", () => {
+  it("fills default cpus/memoryMib for an inline imageRef when resources are omitted", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    await client.createSandbox({
+      idempotencyKey: "img-default",
+      image: "node:22-bookworm",
+      network: { default: "deny", allow: [] },
+    });
+    assert.equal(sdk.created.length, 1);
+    assert.equal(sdk.launched.length, 0);
+    const created = sdk.created[0] as {
+      imageRef?: string;
+      resources?: unknown;
+    };
+    assert.equal(created.imageRef, "node:22-bookworm");
+    assert.deepEqual(created.resources, { cpus: 2, memoryMib: 2048 });
+  });
+
+  it("preserves explicit resources for an inline imageRef", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    await client.createSandbox({
+      idempotencyKey: "img-explicit",
+      image: "node:22-bookworm",
+      resources: { cpus: 4, memoryMiB: 4096 },
+      network: { default: "deny", allow: [] },
+    });
+    const created = sdk.created[0] as { resources?: unknown };
+    assert.deepEqual(created.resources, { cpus: 4, memoryMib: 4096 });
   });
 });
 
@@ -2221,7 +2315,7 @@ describe("DockerSandboxesSdkClient: non-root user cache lifecycle", () => {
     const sandbox = sdk.sandboxes.get(id)!;
     const rm = sandbox.runs.find((r) => r.argv[0] === "rm");
     assert.ok(rm);
-    assert.equal(rm!.options?.workingDir, "/workspace");
+    assert.equal(rm!.options?.workingDir, SANDBOX_WORKSPACE_ROOT);
     assert.equal(rm!.options?.user, "1000");
 
     await client.destroySandbox(id);

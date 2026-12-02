@@ -3301,6 +3301,18 @@ export class TaskDispatcher {
   }
 
   private resolveBoxImage(): string {
+    if (this.host?.backend?.kind === "docker-cloud-sandbox") {
+      // The Docker Cloud `shell` kit already ships Node/npm/Python/git as
+      // `uid=1000(agent)`. Unless the caller pins an image explicitly, return
+      // an empty string so `DockerSandboxesSdkClient` launches that pre-warmed
+      // kit rather than forcing a separate OCI imageRef pull.
+      return (
+        (typeof this.options.boxImage === "string" &&
+          this.options.boxImage.trim()) ||
+        process.env.DOCKER_SANDBOX_IMAGE?.trim() ||
+        ""
+      );
+    }
     const raw =
       (typeof this.options.boxImage === "string" && this.options.boxImage.trim()) ||
       process.env.INSTABOX_DOCKER_IMAGE ||

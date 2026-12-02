@@ -29,8 +29,39 @@ export const DEFAULT_DOCKER_SANDBOX_KIT = "shell";
  */
 export type SandboxImageSource = "registry" | "managed";
 
-/** Absolute mount point of the workspace inside every cloud sandbox. */
-export const SANDBOX_WORKSPACE_ROOT = "/workspace";
+/**
+ * Absolute mount point of the writable workspace inside every cloud sandbox.
+ * The `shell` kit runs as `uid=1000(agent)` whose home is `/home/agent`; the
+ * root `/` is `root:root`, so `/workspace` is neither creatable nor writable.
+ */
+export const SANDBOX_WORKSPACE_ROOT = "/home/agent/workspace";
+
+/**
+ * Resolves a caller-supplied `cwd` to an absolute sandbox path. Callers still
+ * pass the legacy `/workspace...` root, which maps transparently onto the real
+ * writable workspace root (`SANDBOX_WORKSPACE_ROOT`) exposed by the `shell`
+ * kit. Absolute paths outside `/workspace` pass through unchanged; a path that
+ * tries to escape the workspace root is rejected.
+ */
+export function resolveWorkingDir(cwd?: string): string {
+  if (cwd === undefined || cwd.trim() === "") return SANDBOX_WORKSPACE_ROOT;
+  if (cwd === "/workspace" || cwd === "/workspace/") {
+    return SANDBOX_WORKSPACE_ROOT;
+  }
+  if (cwd.startsWith("/workspace/")) {
+    const normalized = path.posix.normalize(cwd);
+    const rel = path.posix.relative("/workspace", normalized);
+    if (rel.startsWith("..") || path.posix.isAbsolute(rel)) {
+      throw new SpecValidationError(
+        `Invalid working directory '${cwd}': escapes workspace root`
+      );
+    }
+    if (rel === "" || rel === ".") return SANDBOX_WORKSPACE_ROOT;
+    return path.posix.join(SANDBOX_WORKSPACE_ROOT, rel);
+  }
+  return cwd;
+}
+
 
 /**
  * Execution timeout applied when a caller omits `timeoutMs`. Without an
@@ -393,7 +424,19 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
         // resources. Routing by the explicit `imageSource` discriminator means
         // an OCI reference that merely looks like `images/...` is still sent as
         // a registry reference.
-        sandbox = await this.sdk.create({ ...input, imageRef: spec.image });
+        //
+        // `imageRef` inline mode requires `cpus`; fill a safe default while
+        // still letting an explicit spec value win.
+        const inlineResources = {
+          cpus: 2,
+          memoryMib: 2048,
+          ...(resources ?? {}),
+        };
+        sandbox = await this.sdk.create({
+          ...input,
+          resources: inlineResources,
+          imageRef: spec.image,
+        });
       }
       if (typeof sandbox.waitUntilRunning === "function") {
         try {
@@ -493,7 +536,7 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
       env?: Record<string, string>;
       user?: string;
     } = {
-      workingDir: options?.cwd ?? SANDBOX_WORKSPACE_ROOT,
+      workingDir: resolveWorkingDir(options?.cwd),
     };
     if (options?.env) runOptions.env = { ...options.env };
     // Forward a non-root user cached from the spec, without overriding an
