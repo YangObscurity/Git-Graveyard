@@ -437,25 +437,25 @@
   html:not([data-ui-reduced-motion="true"]) .modal-scrim.is-closing .crypt-panel-engraved {
     animation: crypt-modal-out var(--dur-base) var(--ease-out) both;
   }
-  /* View transitions between stages (nav stays fixed) */
+  /* View transitions between stages (nav stays fixed; snappy zero-delay cross-fade) */
   html:not([data-ui-reduced-motion="true"])::view-transition-old(.ritual-forward),
   html:not([data-ui-reduced-motion="true"])::view-transition-old(root) {
-    animation: vt-out 160ms var(--ease-in) both;
+    animation: vt-out 90ms var(--ease-in) both;
   }
 
   html:not([data-ui-reduced-motion="true"])::view-transition-new(.ritual-forward),
   html:not([data-ui-reduced-motion="true"])::view-transition-new(root) {
-    animation: vt-in 260ms var(--ease-out) 120ms both;
+    animation: vt-in 130ms var(--ease-out) both;
   }
 
   html:not([data-ui-reduced-motion="true"])::view-transition-old(.ritual-back) {
     --vt-shift: 24px;
-    animation: vt-out 160ms var(--ease-in) both;
+    animation: vt-out 90ms var(--ease-in) both;
   }
 
   html:not([data-ui-reduced-motion="true"])::view-transition-new(.ritual-back) {
     --vt-shift-in: -24px;
-    animation: vt-in 260ms var(--ease-out) 120ms both;
+    animation: vt-in 130ms var(--ease-out) both;
   }
 }
 

@@ -23,6 +23,7 @@ import { StatusPill } from "./ui/StatusPill";
 import { StateGlyph, type StateFamily, type StateGlyphVariant } from "./ui/StateGlyph";
 import { Mascot, type MascotRole } from "./ui/Mascot";
 import { GlossedTerm } from "./GlossedTerm";
+import { StageActionBar } from "./ui/StageActionBar";
 
 // ---------------------------------------------------------------------------
 // Pure Constants & Utilities (Client-Safe, No Node.js Dependencies)
@@ -1570,6 +1571,43 @@ export function PactEditor({
       data-ui-variant={editorVariant}
       className="space-y-6 font-mono text-xs"
     >
+      {(phase === "legion" || phase === "final_check" || phase === "report") &&
+      isApproved ? (
+        <StageActionBar
+          testId="pact-next-step"
+          stepLabel="Step 3 of 5 · Pact Approved"
+          tone="emerald"
+          statusText="The repair Pact is sealed. Continue to the Legion to watch Skeletons execute it."
+          primaryAction={
+            <Link
+              href={routes.legion(runId)}
+              transitionTypes={["ritual-forward"]}
+              className="crypt-btn-primary crypt-btn-sm rounded-xl whitespace-nowrap"
+            >
+              Continue to Legion →
+            </Link>
+          }
+        />
+      ) : !isReadOnlyPhase ? (
+        <StageActionBar
+          testId="pact-next-step"
+          stepLabel="Step 3 of 5 · Review Pact"
+          tone="purple"
+          statusText="Review or edit planned tasks below, then seal the Pact to launch the Legion."
+          primaryAction={
+            <button
+              type="button"
+              data-testid="pact-topbar-approve"
+              onClick={handleApprove}
+              disabled={isApproving || isRevising || isSavingEdit || isReadOnlyPhase}
+              className="crypt-btn-primary crypt-btn-sm rounded-xl whitespace-nowrap"
+            >
+              {isApproving ? "Approving..." : "Next: Seal & Approve Pact →"}
+            </button>
+          }
+        />
+      ) : null}
+
       {/* Where the run is, when it has already moved past Pact review */}
       {(phase === "legion" || phase === "final_check" || phase === "report") && (
         <div

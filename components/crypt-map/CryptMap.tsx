@@ -54,6 +54,8 @@ export function CryptMap({
   altarBumpKey = 0,
 }: CryptMapProps) {
   const wellRef = useRef<HTMLDivElement | null>(null);
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const needsYouFocusedRef = useRef(false);
   const [measuredWidth, setMeasuredWidth] = useState<number>(DEFAULT_CRYPT_WIDTH);
 
   useEffect(() => {
@@ -75,6 +77,46 @@ export function CryptMap({
     () => map.edges.filter((e) => e.kind === "waiting").length,
     [map.edges]
   );
+  const showNeedsYouMarker = useMemo(
+    () =>
+      waitingCount > 0 ||
+      map.edges.some((e) => e.from === "owner" || e.to === "owner"),
+    [waitingCount, map.edges]
+  );
+
+  // Tracks whether the current "owner" hover originated from this marker (as
+  // opposed to the ChannelGraph's always-visible "You" node). Only a marker-born
+  // hover may be cleared when the marker unmounts, so a hover from the channel
+  // graph's "You" node is never wiped out from under it.
+  const hoveredFromMarkerRef = useRef(false);
+  const prevShowNeedsYouRef = useRef(showNeedsYouMarker);
+
+  // When the Needs-you marker unmounts (no waiting/owner edges remain) the
+  // button is removed without firing onMouseLeave/onBlur. Clear only a hover
+  // that this marker itself raised, so the ChannelGraph "You" node keeps its
+  // highlight/edge focus alive.
+  useEffect(() => {
+    const wasShown = prevShowNeedsYouRef.current;
+    prevShowNeedsYouRef.current = showNeedsYouMarker;
+    if (wasShown && !showNeedsYouMarker) {
+      if (hoveredSkeletonId === "owner" && hoveredFromMarkerRef.current) {
+        hoveredFromMarkerRef.current = false;
+        onHoverSkeleton?.(null);
+      }
+      // If the unmounting marker button held keyboard focus, focus is dropped to
+      // document.body. Restore it to the map section so keyboard users are not
+      // stranded, but never steal focus from another focused control.
+      if (needsYouFocusedRef.current) {
+        needsYouFocusedRef.current = false;
+        if (
+          typeof document !== "undefined" &&
+          (!document.activeElement || document.activeElement === document.body)
+        ) {
+          sectionRef.current?.focus({ preventScroll: true });
+        }
+      }
+    }
+  }, [showNeedsYouMarker, hoveredSkeletonId, onHoverSkeleton]);
 
   const layout = useMemo(
     () =>
@@ -112,9 +154,11 @@ export function CryptMap({
 
   return (
     <section
+      ref={sectionRef}
       data-testid="crypt-map"
       aria-label="Crypt task and resident map"
-      className="crypt-panel p-4 flex flex-col gap-3 h-full"
+      tabIndex={-1}
+      className="crypt-panel p-4 flex flex-col gap-3 h-full focus:outline-none"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
@@ -154,37 +198,53 @@ export function CryptMap({
             reducedMotion={reducedMotion}
           />
 
-          {/* "Needs you" marker anchor */}
-          <button
-            type="button"
-            data-testid="crypt-needs-you-marker"
-            style={{
-              left: `${layout.needsYouRect.x}px`,
-              top: `${layout.needsYouRect.y}px`,
-              width: `${layout.needsYouRect.width}px`,
-              height: `${layout.needsYouRect.height}px`,
-            }}
-            data-highlighted={effectiveFocusedId === "owner" ? "true" : "false"}
-            data-pinned={pinnedSkeletonId === "owner" ? "true" : "false"}
-            aria-pressed={pinnedSkeletonId === "owner"}
-            onMouseEnter={() => onHoverSkeleton?.("owner")}
-            onMouseLeave={() => onHoverSkeleton?.(null)}
-            onFocus={() => onHoverSkeleton?.("owner")}
-            onBlur={() => onHoverSkeleton?.(null)}
-            onClick={() => onPinSkeleton?.("owner")}
-            className={`absolute z-10 inline-flex items-center justify-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold border whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] ${
-              reducedMotion ? "" : "transition-colors crypt-card-interactive"
-            } ${
-              waitingCount > 0
-                ? "border-[var(--arcane-amber-border)] bg-[var(--arcane-amber-dim)] text-[var(--state-wait-fg)]"
-                : "border-white/15 bg-[var(--bg-slab)] text-ash"
-            } ${effectiveFocusedId === "owner" ? "ring-2 ring-[var(--candle-flame)]" : ""}`.trim()}
-          >
-            <span>Needs you</span>
-            {waitingCount > 0 && (
-              <span className="font-mono t-num">({waitingCount})</span>
-            )}
-          </button>
+          {/* "Needs you" marker anchor — only rendered when waiting items or owner edges exist */}
+          {showNeedsYouMarker && (
+            <button
+              type="button"
+              data-testid="crypt-needs-you-marker"
+              style={{
+                left: `${layout.needsYouRect.x}px`,
+                top: `${layout.needsYouRect.y}px`,
+                width: `${layout.needsYouRect.width}px`,
+                height: `${layout.needsYouRect.height}px`,
+              }}
+              data-highlighted={effectiveFocusedId === "owner" ? "true" : "false"}
+              data-pinned={pinnedSkeletonId === "owner" ? "true" : "false"}
+              aria-pressed={pinnedSkeletonId === "owner"}
+              onMouseEnter={() => {
+                hoveredFromMarkerRef.current = true;
+                onHoverSkeleton?.("owner");
+              }}
+              onMouseLeave={() => {
+                hoveredFromMarkerRef.current = false;
+                onHoverSkeleton?.(null);
+              }}
+              onFocus={() => {
+                needsYouFocusedRef.current = true;
+                hoveredFromMarkerRef.current = true;
+                onHoverSkeleton?.("owner");
+              }}
+              onBlur={() => {
+                needsYouFocusedRef.current = false;
+                hoveredFromMarkerRef.current = false;
+                onHoverSkeleton?.(null);
+              }}
+              onClick={() => onPinSkeleton?.("owner")}
+              className={`absolute z-10 inline-flex items-center justify-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold border whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] ${
+                reducedMotion ? "" : "transition-colors crypt-card-interactive"
+              } ${
+                waitingCount > 0
+                  ? "border-[var(--arcane-amber-border)] bg-[var(--arcane-amber-dim)] text-[var(--state-wait-fg)]"
+                  : "border-white/15 bg-[var(--bg-slab)] text-ash"
+              } ${effectiveFocusedId === "owner" ? "ring-2 ring-[var(--candle-flame)]" : ""}`.trim()}
+            >
+              <span>Needs you</span>
+              {waitingCount > 0 && (
+                <span className="font-mono t-num">({waitingCount})</span>
+              )}
+            </button>
+          )}
 
           {/* Centre Altar */}
           <div

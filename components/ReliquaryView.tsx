@@ -10,6 +10,7 @@ import { describeOutcome, repoFromUrl, routes } from "@/lib/ui/run-routes";
 import { SealBadge } from "@/components/ui/SealBadge";
 import { StateGlyph } from "@/components/ui/StateGlyph";
 import { StatusPill } from "@/components/ui/StatusPill";
+import { StageActionBar } from "@/components/ui/StageActionBar";
 import {
   ReliquaryBeforeAfterTable,
   type BeforeAfterRowData,
@@ -769,9 +770,9 @@ export function ReliquaryView({
             }
             if (runData.run.headSha) setHeadSha(runData.run.headSha);
           }
-          if (runData.phase === "report" || runData.phase === "final_check") {
+          if (!runData.outcome && (runData.phase === "report" || runData.phase === "final_check")) {
             setPacking(true);
-          } else if (runData.phase === "done") {
+          } else if (runData.outcome || runData.phase === "done") {
             setPacking(false);
           }
           if (runData.certificate) {
@@ -819,6 +820,9 @@ export function ReliquaryView({
         if (parsed) {
           if (!runData?.outcome && parsed.outcome !== undefined) {
             setOutcome(parsed.outcome);
+          }
+          if (parsed.outcome) {
+            setPacking(false);
           }
           if (runData?.hidden === undefined && parsed.hidden !== undefined) {
             setHidden(parsed.hidden);
@@ -1043,6 +1047,11 @@ export function ReliquaryView({
   // With no before/after rows recorded, both lists stay empty and the
   // breakdown says so; no step is assumed to have passed or failed.
 
+  // The Step 5 bar only advertises finished artifacts once the outcome is
+  // recorded and nothing is still packing; otherwise it hands back to the live
+  // run so the user follows progress instead of a premature "ready" claim.
+  const artifactsReady = Boolean(outcome) && !packing;
+
   return (
     <div
       className="space-y-8 font-mono"
@@ -1050,6 +1059,49 @@ export function ReliquaryView({
       data-ui-element="reliquary-view"
       data-ui-state={reliquaryUiState}
     >
+      {artifactsReady ? (
+        <StageActionBar
+          testId="reliquary-next-step"
+          stepLabel="Step 5 of 5 · Reliquary"
+          tone="emerald"
+          statusText="Resurrection artifacts are ready. Review the diff, download patches, or watch the full replay."
+          primaryAction={
+            <Link
+              href={routes.replay(runId)}
+              transitionTypes={["ritual-forward"]}
+              className="crypt-btn-primary crypt-btn-sm rounded-xl whitespace-nowrap"
+            >
+              Watch Replay →
+            </Link>
+          }
+          secondaryAction={
+            <Link
+              href={routes.gate()}
+              transitionTypes={["ritual-back"]}
+              className="crypt-btn-ghost crypt-btn-sm rounded-xl whitespace-nowrap"
+            >
+              Resurrect Another Repo
+            </Link>
+          }
+        />
+      ) : (
+        <StageActionBar
+          testId="reliquary-next-step"
+          stepLabel="Step 5 of 5 · Packing Reliquary"
+          tone="amber"
+          statusText="Final checks and artifacts are still being assembled. Return to the live run to follow progress."
+          primaryAction={
+            <Link
+              href={routes.legion(runId)}
+              transitionTypes={["ritual-back"]}
+              className="crypt-btn-primary crypt-btn-sm rounded-xl whitespace-nowrap"
+            >
+              Return to Legion →
+            </Link>
+          }
+        />
+      )}
+
       {/* 1. Header & Outcome Banner */}
       <section className="space-y-5" data-testid="reliquary-header-section">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border-hairline)] pb-4">

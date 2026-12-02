@@ -156,8 +156,11 @@ describe("CryptMap component", () => {
       const map = buildCryptMap(events, events.length);
       const html = render(<CryptMap map={map} />);
       const slots = parseSlotRects(html);
+      const hasOwnerMarker = map.edges.some(
+        (e) => e.kind === "waiting" || e.from === "owner" || e.to === "owner"
+      );
       assert.ok(
-        slots.length >= map.plots.length + 2,
+        slots.length >= map.plots.length + 1 + (hasOwnerMarker ? 1 : 0),
         `${label}: expected all plot + altar + needs-you rects in rendered attributes`
       );
       for (let i = 0; i < slots.length; i++) {

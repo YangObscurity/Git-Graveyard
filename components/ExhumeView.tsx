@@ -269,11 +269,12 @@ export function ExhumeView({
 
   return (
     <section
+      id="exhume-section"
       data-testid="exhume-section"
       data-ui-element="exhume-view"
       data-ui-state={exhumeUiState}
       data-run-id={runId ?? undefined}
-      className={`crypt-panel p-6 font-mono text-xs space-y-6 transition-colors ${panelAccentClass}`.trim()}
+      className={`crypt-panel p-6 font-mono text-xs space-y-6 transition-colors scroll-mt-24 ${panelAccentClass}`.trim()}
     >
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[var(--border-hairline)]">
         <div className="flex items-start gap-3.5 min-w-0">
