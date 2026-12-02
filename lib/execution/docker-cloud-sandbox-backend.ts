@@ -29,6 +29,9 @@ import {
   isRootUser,
 } from "../backend/docker-exec-stream";
 import {
+  MAX_SYNC_FILE_BYTES,
+  SandboxSyncValidationError,
+  validateSyncFileOrThrow,
   validateSyncOutOrThrow,
   validateSyncPathOrThrow,
   type SyncFileEntry,
@@ -134,6 +137,16 @@ export function isSensitiveSyncEntry(name: string, isDirectory = false): boolean
 }
 
 /**
+ * `O_NOFOLLOW` refuses to open a path whose final component is a symlink. It is
+ * absent on some platforms, in which case `0` degrades to a plain read that the
+ * descriptor realpath check still guards.
+ */
+const O_NOFOLLOW_FLAG =
+  typeof (fs.constants as { O_NOFOLLOW?: number }).O_NOFOLLOW === "number"
+    ? (fs.constants as { O_NOFOLLOW: number }).O_NOFOLLOW
+    : 0;
+
+/**
  * Host filesystem adapter for `syncIn`. It walks the host worktree rooted at
  * `root`, skipping symlinks and excluded build directories, and reads or writes
  * individual files by workspace-relative path. All path validation is delegated
@@ -176,8 +189,104 @@ export class FsHostWorktree implements HostWorktree {
     }
   }
 
-  async readFile(relPath: string): Promise<Uint8Array> {
-    return fs.readFileSync(path.resolve(this.root, relPath));
+  async readFile(
+    relPath: string,
+    maxBytes = MAX_SYNC_FILE_BYTES
+  ): Promise<Uint8Array> {
+    const realRoot = fs.realpathSync(this.root);
+    const fullPath = path.resolve(this.root, relPath);
+    // Lexical containment check first: a `..` clause must never escape the root.
+    const lexicalRel = path.relative(this.root, fullPath);
+    if (lexicalRel.startsWith("..") || path.isAbsolute(lexicalRel)) {
+      throw new SandboxSyncValidationError(
+        "Read path escapes the host worktree root",
+        relPath
+      );
+    }
+
+    let fd: number;
+    try {
+      fd = fs.openSync(fullPath, fs.constants.O_RDONLY | O_NOFOLLOW_FLAG);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "ELOOP" || code === "EMLINK") {
+        // `O_NOFOLLOW` refused to traverse a symlink swapped in after listing.
+        throw new SandboxSyncValidationError(
+          "Symbolic links are forbidden",
+          relPath
+        );
+      }
+      throw err;
+    }
+
+    try {
+      const fdStat = fs.fstatSync(fd);
+      // Reject symlinks/non-regular files: only a real file may be uploaded.
+      if (!fdStat.isFile()) {
+        throw new SandboxSyncValidationError(
+          "Symbolic links and non-regular files are forbidden",
+          relPath
+        );
+      }
+
+      // Confirm the opened descriptor really lives inside the worktree root.
+      // Prefer the descriptor's real path; fall back to comparing device/inode
+      // plus the resolved path. On any mismatch reject outright (never fall back
+      // to a path-based read).
+      let insideRoot = false;
+      try {
+        const fdReal = fs.realpathSync(`/proc/self/fd/${fd}`);
+        const fdRel = path.relative(realRoot, fdReal);
+        insideRoot = !fdRel.startsWith("..") && !path.isAbsolute(fdRel);
+      } catch {
+        const pathStat = fs.lstatSync(fullPath);
+        const realFull = fs.realpathSync(fullPath);
+        const realRel = path.relative(realRoot, realFull);
+        insideRoot =
+          fdStat.dev === pathStat.dev &&
+          fdStat.ino === pathStat.ino &&
+          !realRel.startsWith("..") &&
+          !path.isAbsolute(realRel);
+      }
+      if (!insideRoot) {
+        throw new SandboxSyncValidationError(
+          "Read path escapes the host worktree root",
+          relPath
+        );
+      }
+
+      // Reject an oversized file BEFORE allocating its full buffer.
+      if (fdStat.size > maxBytes) {
+        throw new SandboxSyncValidationError(
+          `File size ${fdStat.size} bytes exceeds maximum limit of ${maxBytes} bytes`,
+          relPath
+        );
+      }
+
+      // Read in chunks up to `maxBytes + 1` so growth after the stat is caught
+      // instead of silently uploading more bytes than allowed.
+      const limit = maxBytes + 1;
+      const bufSize = Math.min(64 * 1024, limit);
+      const buf = Buffer.allocUnsafe(bufSize);
+      const chunks: Buffer[] = [];
+      let total = 0;
+      while (total < limit) {
+        const want = Math.min(bufSize, limit - total);
+        const read = fs.readSync(fd, buf, 0, want, null);
+        if (read <= 0) break;
+        chunks.push(Buffer.from(buf.subarray(0, read)));
+        total += read;
+      }
+      if (total > maxBytes) {
+        throw new SandboxSyncValidationError(
+          `File size exceeds maximum limit of ${maxBytes} bytes`,
+          relPath
+        );
+      }
+      return new Uint8Array(Buffer.concat(chunks, total));
+    } finally {
+      fs.closeSync(fd);
+    }
   }
 
   async writeFile(relPath: string, data: Uint8Array | string): Promise<void> {
@@ -706,31 +815,42 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
     if (!hostPath) return;
 
     const previous = this.syncChains.get(id) ?? Promise.resolve();
-    // Bound the wait on any earlier step: a stalled earlier barrier must not
-    // block this caller past the sync timeout. Rejecting here never starts an
-    // overlapping sync nor releases the still-running barrier.
-    await this.waitForPreviousWithTimeout(previous);
 
-    // Resolves only once the underlying mirror step has settled, even when the
-    // caller-visible attempt already rejected at the timeout.
-    let markStepSettled!: () => void;
-    const stepSettled = new Promise<void>((resolve) => {
-      markStepSettled = resolve;
+    // Register this caller's barrier SYNCHRONOUSLY, before the first `await`, so
+    // two concurrent callers launched before either awaits chain strictly rather
+    // than both reading the same `previous`.
+    let markSettled!: () => void;
+    const ourBarrier = new Promise<void>((resolve) => {
+      markSettled = resolve;
     });
+    this.syncChains.set(id, ourBarrier);
 
-    const started = this.performHostSync(id, hostPath, markStepSettled);
-    const barrier = Promise.all([started.catch(() => {}), stepSettled]).then(
-      () => {}
-    );
-    this.syncChains.set(id, barrier);
-    // Clear the chain only after the barrier settles (i.e. the step ended),
-    // never early on the timeout rejection.
-    void barrier.finally(() => {
-      if (this.syncChains.get(id) === barrier) {
+    const clearBarrier = (): void => {
+      markSettled();
+      if (this.syncChains.get(id) === ourBarrier) {
         this.syncChains.delete(id);
       }
-    });
-    await started;
+    };
+
+    try {
+      // Bound the wait on any earlier step: a stalled earlier barrier must not
+      // block this caller past the sync timeout.
+      await this.waitForPreviousWithTimeout(previous);
+    } catch (err) {
+      // Timed out waiting on an earlier stalled barrier: do NOT start a sync and
+      // do NOT release our barrier early. Release it only after the stalled
+      // predecessor settles, so a later timed-out waiter never overlaps it.
+      void previous
+        .catch(() => {})
+        .finally(() => {
+          clearBarrier();
+        });
+      throw err;
+    }
+
+    // Runs the mirror step; `clearBarrier` is invoked exactly once when the step
+    // has truly settled (or immediately when no step was started).
+    await this.performHostSync(id, hostPath, clearBarrier);
   }
 
   /**
@@ -778,8 +898,12 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
   ): Promise<void> {
     let stepStarted = false;
     try {
-      // A synthetic unit-test fixture path is skipped cleanly.
-      if (!fs.existsSync(hostPath)) return;
+      // A registered host root that disappeared mid-run must block the run
+      // (fail loud) rather than silently skipping the mirror. `statSync` throws
+      // when the path is missing or unreadable.
+      if (!fs.statSync(hostPath).isDirectory()) {
+        throw new Error(`Host worktree root '${hostPath}' is not a directory`);
+      }
 
       const host = new FsHostWorktree(hostPath);
       const allEntries = await host.listFiles();
@@ -791,23 +915,29 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
         string,
         { size: number; mtimeMs: number; hash: string }
       >();
+      // Exact bytes read for each changed file in this pass, so the upload and
+      // its recorded hash are guaranteed to describe the same bytes even if the
+      // host file changes again between the hash pass and the upload.
+      const uploadedSnapshots = new Map<string, Uint8Array>();
       for (const entry of allEntries) {
         const relPath = entry.path;
         const size = typeof entry.size === "number" ? entry.size : 0;
         const mtimeMs =
           typeof entry.mtimeMs === "number" ? entry.mtimeMs : 0;
-        const data = await host.readFile(relPath);
-        const bytes =
-          typeof data === "string"
-            ? Buffer.from(data, "utf8")
-            : Buffer.from(data);
-        const hash = crypto.createHash("sha256").update(bytes).digest("hex");
+        // Validate BEFORE reading so an invalid, symlinked, or oversized entry
+        // is never read into memory; a rejection fails the run loud.
+        validateSyncPathOrThrow(relPath);
+        validateSyncFileOrThrow(entry);
+        const bytes = await host.readFile(relPath);
+        const buf = Buffer.from(bytes);
+        const hash = crypto.createHash("sha256").update(buf).digest("hex");
         nextStates.set(relPath, { size, mtimeMs, hash });
         const recorded = previous.get(relPath);
         const contentChanged = !recorded || recorded.hash !== hash;
         // A path left dirty by a failed earlier step is always re-offered, even
         // when its hash did not change since that attempt.
         if (contentChanged || dirty.has(relPath)) {
+          uploadedSnapshots.set(relPath, bytes);
           changed.push({ ...entry, size, mtimeMs });
         }
       }
@@ -850,10 +980,20 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
 
       // `syncIn` performs the security validation for each changed entry; only
       // new/changed files are offered so unchanged files are never re-uploaded.
+      // `readFile` returns the exact bytes already hashed above, never re-reading
+      // from disk, so the recorded SHA-256 always matches what is written.
       const filtered: HostWorktree = {
         root: host.root,
         listFiles: async () => changed,
-        readFile: (relPath: string) => host.readFile(relPath),
+        readFile: async (relPath: string) => {
+          const snapshot = uploadedSnapshots.get(relPath);
+          if (!snapshot) {
+            throw new Error(
+              `No cached upload snapshot for '${relPath}'`
+            );
+          }
+          return snapshot;
+        },
         writeFile: (relPath: string, data: Uint8Array | string) =>
           host.writeFile(relPath, data),
       };

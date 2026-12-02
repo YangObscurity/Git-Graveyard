@@ -145,9 +145,19 @@ function truncateUtf8(text: string, maxBytes: number): string {
 function isNotFoundError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
   const rec = err as Record<string, unknown>;
-  if (rec.httpStatus === 404 || rec.status === 404 || rec.statusCode === 404) {
-    return true;
-  }
+  // An explicit numeric HTTP status is authoritative: a 500/403 whose message
+  // merely mentions "not found" must propagate, never be swallowed.
+  const status =
+    typeof rec.httpStatus === "number"
+      ? rec.httpStatus
+      : typeof rec.status === "number"
+      ? rec.status
+      : typeof rec.statusCode === "number"
+      ? rec.statusCode
+      : undefined;
+  if (status !== undefined) return status === 404;
+  // Only fall back to the textual/code heuristics when no numeric HTTP status
+  // property is present at all.
   if (typeof rec.code === "string" && rec.code.toUpperCase() === "NOT_FOUND") {
     return true;
   }
@@ -199,14 +209,13 @@ function extractAllowedHosts(network: SandboxSpec["network"]): string[] {
     if (typeof entry === "string") {
       host = entry.trim();
     } else if (entry && typeof entry === "object") {
-      // `@docker/sandboxes` NetworkPolicy has no per-port allowlist concept, so
-      // a restricted allow entry would be silently widened to all ports if it
-      // were accepted. Refuse it outright instead.
-      const ports = (entry as { ports?: unknown }).ports;
-      // Reject ANY explicit `ports` field, including an empty array: in local
-      // proxy rules `ports: []` allows zero ports, so ignoring it would open the
-      // entire host on Docker Cloud.
-      if (ports !== undefined && ports !== null) {
+      // Docker Cloud `NetworkPolicy` grants host-level egress without port
+      // filtering (unlike the local proxy's default 80/443), so only entries
+      // that leave `ports` unset (`undefined`) are forwarded; any explicit
+      // `ports` rule (`null`, `[]`, or a populated list) is refused rather than
+      // silently widened to every port on the host.
+      const entryWithPorts = entry as { ports?: unknown };
+      if ("ports" in entryWithPorts && entryWithPorts.ports !== undefined) {
         throw new SpecValidationError(
           "@docker/sandboxes NetworkPolicy does not support per-port allowlist restrictions; remove 'ports' from the allow entry"
         );
@@ -358,9 +367,20 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
 
     let sandbox: SdkSandbox;
     if (typeof spec.image === "string" && spec.image.length > 0) {
-      // An explicit image takes precedence over the default kit: launch a
-      // sandbox from the image and wait until it is running.
-      sandbox = await this.sdk.create({ ...input, image: spec.image });
+      if (/^images\//i.test(spec.image)) {
+        // A server-managed image resource id (`images/...`) provisions from an
+        // existing image; the SDK rejects `resources` on that path, so it is
+        // omitted while labels/network/environment are still forwarded.
+        const imageInput: Record<string, unknown> = { labels };
+        if (input.environment) imageInput.environment = input.environment;
+        if (input.network) imageInput.network = input.network;
+        imageInput.image = spec.image;
+        sandbox = await this.sdk.create(imageInput);
+      } else {
+        // An OCI image ref (e.g. `python:3.12` or a digest-pinned reference) is
+        // launched via `imageRef`, preserving any requested resources.
+        sandbox = await this.sdk.create({ ...input, imageRef: spec.image });
+      }
       if (typeof sandbox.waitUntilRunning === "function") {
         try {
           sandbox = await sandbox.waitUntilRunning();
@@ -577,27 +597,31 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
     validateSyncPathOrThrow(relPath);
     const target = resolveWorkspacePath(relPath);
     const sandbox = await this.requireSandbox(id);
-    try {
-      if (typeof sandbox.files.remove === "function") {
+    if (typeof sandbox.files.remove === "function") {
+      // Only the SDK filesystem remove gets the not-found tolerance: removing an
+      // already-absent file through it is not an error.
+      try {
         await sandbox.files.remove(target);
-      } else {
-        const user = this.nonRootUserById.get(id);
-        const rmRes = await sandbox.run(["rm", "-f", target], {
-          workingDir: SANDBOX_WORKSPACE_ROOT,
-          ...(user ? { user } : {}),
-        });
-        // `rm -f` reports failures (e.g. EACCES, a directory target) via a
-        // non-zero exit code rather than rejecting; a failed delete must never
-        // be treated as a successful removal.
-        if (typeof rmRes.exitCode === "number" && rmRes.exitCode !== 0) {
-          throw new Error(
-            rmRes.stderr?.trim() || "exit code " + rmRes.exitCode
-          );
-        }
+      } catch (err) {
+        if (!isNotFoundError(err)) throw err;
       }
-    } catch (err) {
-      // Removing an already-absent file is not an error.
-      if (!isNotFoundError(err)) throw err;
+      return;
+    }
+    const user = this.nonRootUserById.get(id);
+    const rmRes = await sandbox.run(["rm", "-f", target], {
+      workingDir: SANDBOX_WORKSPACE_ROOT,
+      ...(user ? { user } : {}),
+    });
+    // `rm -f` reports failures (e.g. EACCES, a directory target) via a non-zero
+    // exit code rather than rejecting. This check is deliberately outside any
+    // not-found handler: a failed delete must ALWAYS throw, even when the
+    // stderr text happens to contain a filename that matches "not found".
+    if (typeof rmRes.exitCode === "number" && rmRes.exitCode !== 0) {
+      const err = new Error(
+        rmRes.stderr?.trim() || "exit code " + rmRes.exitCode
+      ) as Error & { code?: string };
+      err.code = "REMOVE_FILE_FAILED";
+      throw err;
     }
   }
 

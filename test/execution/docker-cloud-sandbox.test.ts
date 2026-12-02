@@ -58,6 +58,7 @@ import {
   type SandboxesSdk,
 } from "../../lib/execution/docker-sandboxes-sdk-client";
 import { TimeoutError } from "@docker/sandboxes";
+import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -1509,17 +1510,52 @@ describe("DockerSandboxesSdkClient: env credentials and offline lifecycle", () =
   });
 
 
-  it("launches from an explicit image when one is supplied", async () => {
+  it("launches from an OCI image ref via imageRef and preserves resources", async () => {
     const sdk = new MockSandboxesSdk();
     const client = new DockerSandboxesSdkClient({ sdk });
     const { id } = await client.createSandbox({
       idempotencyKey: "img-1",
       image: PINNED_IMAGE,
+      resources: { cpus: 2, memoryMiB: 1024 },
       network: { default: "deny", allow: [] },
     });
     assert.equal(sdk.created.length, 1);
     assert.equal(sdk.launched.length, 0);
-    assert.equal((sdk.created[0] as { image?: string }).image, PINNED_IMAGE);
+    const created = sdk.created[0] as {
+      image?: string;
+      imageRef?: string;
+      resources?: unknown;
+    };
+    assert.equal(created.imageRef, PINNED_IMAGE);
+    assert.equal(created.image, undefined);
+    // An OCI image ref keeps the requested resources.
+    assert.deepEqual(created.resources, { cpus: 2, memoryMib: 1024 });
+    assert.ok(sdk.sandboxes.get(id));
+  });
+
+  it("launches a server-managed image resource via image and omits resources", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "img-2",
+      image: "images/custom-1",
+      resources: { cpus: 2, memoryMiB: 1024 },
+      network: { default: "deny", allow: [] },
+    });
+    assert.equal(sdk.created.length, 1);
+    assert.equal(sdk.launched.length, 0);
+    const created = sdk.created[0] as {
+      image?: string;
+      imageRef?: string;
+      resources?: unknown;
+      network?: unknown;
+    };
+    assert.equal(created.image, "images/custom-1");
+    assert.equal(created.imageRef, undefined);
+    // A server-managed image resource id must not carry `resources`.
+    assert.equal(created.resources, undefined);
+    // The resolved default-deny network is still forwarded.
+    assert.deepEqual(created.network, { policies: [{ mode: "denyAll" }] });
     assert.ok(sdk.sandboxes.get(id));
   });
 
@@ -2113,6 +2149,27 @@ describe("DockerSandboxesSdkClient: per-port allowlist rejection", () => {
     assert.equal(sdk.launched.length, 0);
     assert.equal(sdk.created.length, 0);
   });
+
+  it("rejects an allow entry with an explicit ports: null", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    // Any explicit `ports` field, including `null`, is refused: only an omitted
+    // (`undefined`) field can be safely widened to host-level egress.
+    await assert.rejects(
+      () =>
+        client.createSandbox({
+          idempotencyKey: "ports-4",
+          network: {
+            default: "deny",
+            allow: [{ host: "crates.io", ports: null }],
+          } as unknown as SandboxSpec["network"],
+        }),
+      (err: unknown) =>
+        err instanceof SpecValidationError && /ports/.test(err.message)
+    );
+    assert.equal(sdk.launched.length, 0);
+    assert.equal(sdk.created.length, 0);
+  });
 });
 
 describe("DockerSandboxesSdkClient: non-root user cache lifecycle", () => {
@@ -2173,7 +2230,7 @@ describe("DockerSandboxesSdkClient: non-root user cache lifecycle", () => {
     assert.equal(internal.labelsById.has(id), true);
   });
 
-  it("clears the cached non-root user on an already-deleted (404) sandbox", async () => {
+  it("clears both caches on a 404 from an already-removed sandbox", async () => {
     const sdk = new MockSandboxesSdk();
     const client = new DockerSandboxesSdkClient({ sdk });
     const { id } = await client.createSandbox({
@@ -2186,13 +2243,43 @@ describe("DockerSandboxesSdkClient: non-root user cache lifecycle", () => {
       labelsById: Map<string, Record<string, string>>;
     };
     assert.equal(internal.nonRootUserById.get(id), "1000");
+    assert.equal(internal.labelsById.has(id), true);
 
-    // The first delete removes the sandbox (200); the second reports 404 and is
-    // idempotent. In both cases the cache is cleared.
+    // Remove the sandbox directly on the mock SDK so the next delete reports a
+    // genuine 404, independently exercising the already-deleted branch.
+    sdk.sandboxes.delete(id);
     await client.destroySandbox(id);
-    await client.destroySandbox(id);
+
     assert.equal(internal.nonRootUserById.has(id), false);
     assert.equal(internal.labelsById.has(id), false);
+  });
+
+  it("re-throws a 500 whose message mentions 'not found' without clearing caches", async () => {
+    class NotFoundMessage500Sdk extends MockSandboxesSdk {
+      override async deleteSandbox(_input: { name: string }): Promise<void> {
+        const err = new Error("upstream said not found while deleting");
+        (err as { httpStatus?: number }).httpStatus = 500;
+        throw err;
+      }
+    }
+    const sdk = new NotFoundMessage500Sdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "rm-user-500-nf",
+      network: { default: "deny", allow: [] },
+      user: { uid: 1000 },
+    });
+    const internal = client as unknown as {
+      nonRootUserById: Map<string, string>;
+      labelsById: Map<string, Record<string, string>>;
+    };
+    assert.equal(internal.nonRootUserById.get(id), "1000");
+
+    await assert.rejects(() => client.destroySandbox(id), /not found/);
+    // An explicit 500 is authoritative: a "not found" message must not make it
+    // look like a 404, so the sandbox may still be alive and its caches stay.
+    assert.equal(internal.nonRootUserById.get(id), "1000");
+    assert.equal(internal.labelsById.has(id), true);
   });
 
   it("throws when the removeFile fallback reports a non-zero exit code", async () => {
@@ -2233,6 +2320,50 @@ describe("DockerSandboxesSdkClient: non-root user cache lifecycle", () => {
     await assert.rejects(
       () => client.removeFile(id, "src/locked.ts"),
       /Permission denied/
+    );
+  });
+
+  it("still throws when the rm fallback exits non-zero and stderr mentions 'not found'", async () => {
+    const fakeSandbox: SdkSandbox = {
+      name: "box-rm-nf",
+      core: { labels: {} },
+      files: {
+        read: async () => new Uint8Array(),
+        write: async () => undefined,
+        all: async () => [],
+      },
+      run: async (argv) => {
+        if (argv[0] === "rm") {
+          return {
+            exitCode: 1,
+            stdout: "",
+            // The stderr text names a path containing "not found"; a naive
+            // not-found heuristic could swallow this and report success.
+            stderr: "rm: cannot remove '/workspace/not found.txt': Operation not permitted\n",
+          };
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    };
+    const sdk: SandboxesSdk = {
+      create: async () => fakeSandbox,
+      get: async () => fakeSandbox,
+      list: async () => ({ items: [] }),
+      deleteSandbox: async () => undefined,
+      kits: { launchAndWait: async () => fakeSandbox },
+    };
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "rm-fail-nf",
+      network: { default: "deny", allow: [] },
+    });
+    await assert.rejects(
+      () => client.removeFile(id, "nested/not found.txt"),
+      (err: unknown) => {
+        assert.ok(err instanceof Error);
+        assert.equal((err as Error & { code?: string }).code, "REMOVE_FILE_FAILED");
+        return /Operation not permitted|not found/.test((err as Error).message);
+      }
     );
   });
 });
@@ -2748,4 +2879,324 @@ describe("DockerCloudSandboxBackend: content-hash and conflict-aware host sync",
   });
 });
 
+
+
+describe("DockerCloudSandboxBackend: synchronous queue registration", () => {
+  it("registers the sync barrier synchronously so two simultaneous runs never overlap uploads", async () => {
+    const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), "gg-sync-reg-"));
+    try {
+      fs.writeFileSync(path.join(hostDir, "a.ts"), "export const a = 1;");
+
+      class GatedClient extends FakeCloudClient {
+        inFlight = 0;
+        maxInFlight = 0;
+        private release!: () => void;
+        private gate: Promise<void> = Promise.resolve();
+
+        arm(): void {
+          this.gate = new Promise<void>((resolve) => {
+            this.release = resolve;
+          });
+        }
+
+        open(): void {
+          this.release();
+        }
+
+        override async writeFile(
+          id: string,
+          p: string,
+          data: Uint8Array | string
+        ): Promise<void> {
+          this.inFlight += 1;
+          this.maxInFlight = Math.max(this.maxInFlight, this.inFlight);
+          await this.gate;
+          this.inFlight -= 1;
+          return super.writeFile(id, p, data);
+        }
+      }
+
+      const client = new GatedClient();
+      const backend = makeBackend(client, allProbesPass());
+      const box = await backend.create({
+        idempotencyKey: "sync-reg",
+        image: PINNED_IMAGE,
+        workspace: { mode: "bind", hostPath: hostDir, mountAt: "/workspace" },
+      });
+      // Ignore the create-time initial sync; measure only the concurrent runs.
+      client.maxInFlight = 0;
+
+      // A new host file forces the next sync to upload.
+      fs.writeFileSync(path.join(hostDir, "b.ts"), "export const b = 2;");
+      client.arm();
+
+      // Launch BOTH runs synchronously, before either can await, so the first
+      // must register its barrier before the second reads `previous`.
+      const first = box.run({ argv: ["true"] });
+      const second = box.run({ argv: ["true"] });
+
+      let spins = 0;
+      while (client.inFlight === 0 && spins < 500) {
+        await new Promise((r) => setTimeout(r, 1));
+        spins += 1;
+      }
+      assert.ok(client.inFlight >= 1, "first sync should be uploading");
+
+      // A racy registration would let the second sync overlap its upload here.
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(client.maxInFlight, 1);
+
+      client.open();
+      await Promise.all([first, second]);
+      assert.equal(client.maxInFlight, 1);
+    } finally {
+      fs.rmSync(hostDir, { recursive: true, force: true });
+    }
+  });
+
+  it("timed-out waiters reject cleanly without clearing the barrier", async () => {
+    const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), "gg-sync-reg-timeout-"));
+    try {
+      class StallingClient extends FakeCloudClient {
+        inFlight = 0;
+        maxInFlight = 0;
+        private stall = false;
+        private release!: () => void;
+        private gate: Promise<void> = Promise.resolve();
+
+        arm(): void {
+          this.gate = new Promise<void>((resolve) => {
+            this.release = resolve;
+          });
+          this.stall = true;
+        }
+
+        open(): void {
+          this.stall = false;
+          this.release();
+        }
+
+        override async writeFile(
+          id: string,
+          p: string,
+          data: Uint8Array | string
+        ): Promise<void> {
+          if (this.stall) {
+            this.inFlight += 1;
+            this.maxInFlight = Math.max(this.maxInFlight, this.inFlight);
+            await this.gate;
+            this.inFlight -= 1;
+          }
+          return super.writeFile(id, p, data);
+        }
+      }
+
+      const client = new StallingClient();
+      const backend = new DockerCloudSandboxBackend({
+        client,
+        probes: allProbesPass(),
+        networkPolicy: buildRunNetworkPolicy("run-sync-reg-timeout"),
+        syncTimeoutMs: 20,
+      });
+      const box = await backend.create({
+        idempotencyKey: "sync-reg-timeout",
+        image: PINNED_IMAGE,
+        workspace: { mode: "bind", hostPath: hostDir, mountAt: "/workspace" },
+      });
+
+      fs.writeFileSync(path.join(hostDir, "a.ts"), "export const a = 1;");
+      client.arm();
+
+      const first = box.run({ argv: ["true"] });
+      const firstOutcome = first.then(
+        () => ({ ok: true as const, err: undefined }),
+        (err: unknown) => ({ ok: false as const, err })
+      );
+      let spins = 0;
+      while (client.inFlight === 0 && spins < 500) {
+        await new Promise((r) => setTimeout(r, 1));
+        spins += 1;
+      }
+      assert.ok(client.inFlight >= 1, "first sync should be uploading");
+
+      // A second run queued synchronously behind the stalled barrier must also
+      // time out cleanly rather than block forever.
+      const second = box.run({ argv: ["true"] });
+      const secondOutcome = second.then(
+        () => ({ ok: true as const, err: undefined }),
+        (err: unknown) => ({ ok: false as const, err })
+      );
+
+      await new Promise((r) => setTimeout(r, 80));
+      const firstRes = await firstOutcome;
+      const secondRes = await secondOutcome;
+      assert.equal(firstRes.ok, false);
+      assert.match(String((firstRes.err as Error).message), /timed out/);
+      assert.equal(secondRes.ok, false);
+      assert.match(String((secondRes.err as Error).message), /timed out/);
+      assert.equal(client.maxInFlight, 1);
+
+      // Neither timed-out waiter may clear the barrier early: it is still held
+      // by the stalled step.
+      const internal = backend as unknown as {
+        syncChains: Map<string, Promise<void>>;
+      };
+      assert.equal(internal.syncChains.has(box.id), true);
+
+      // Releasing the stalled step clears the chain so a later run proceeds and
+      // reaches the transport exactly once.
+      client.open();
+      await new Promise((r) => setTimeout(r, 30));
+      await box.run({ argv: ["true"] });
+      assert.equal(client.execCalls.length, 1);
+      assert.equal(internal.syncChains.has(box.id), false);
+    } finally {
+      fs.rmSync(hostDir, { recursive: true, force: true });
+    }
+  });
+});
+
+
+describe("DockerCloudSandboxBackend: disappeared host worktree root blocks run", () => {
+  it("throws on run when the registered root is removed, then succeeds once restored", async () => {
+    const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), "gg-root-gone-"));
+    try {
+      fs.writeFileSync(path.join(hostDir, "a.ts"), "export const a = 1;");
+      const client = new FakeCloudClient();
+      const backend = makeBackend(client, allProbesPass());
+      const box = await backend.create({
+        idempotencyKey: "root-gone",
+        image: PINNED_IMAGE,
+        workspace: { mode: "bind", hostPath: hostDir, mountAt: "/workspace" },
+      });
+      assert.ok(client.files.get(box.id)!.has("a.ts"));
+
+      // The registered root disappears mid-run: the run must fail loud rather
+      // than silently skipping the mirror.
+      fs.rmSync(hostDir, { recursive: true, force: true });
+      await assert.rejects(() => box.run({ argv: ["true"] }));
+      assert.equal(client.execCalls.length, 0);
+
+      // Restoring the root lets a subsequent run sync and exec again.
+      fs.mkdirSync(hostDir, { recursive: true });
+      fs.writeFileSync(path.join(hostDir, "a.ts"), "export const a = 1;");
+      const result = await box.run({ argv: ["true"] });
+      assert.equal(result.exitCode, 0);
+      assert.equal(client.execCalls.length, 1);
+    } finally {
+      fs.rmSync(hostDir, { recursive: true, force: true });
+    }
+  });
+});
+
+
+describe("FsHostWorktree: symlink-safe readFile and byte cap", () => {
+  it("rejects a symlink swapped in after enumeration", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gg-readlink-"));
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "gg-outside-"));
+    try {
+      fs.writeFileSync(path.join(dir, "real.ts"), "export const a = 1;");
+      const worktree = new FsHostWorktree(dir);
+      const entries = await worktree.listFiles();
+      assert.ok(entries.some((e) => e.path === "real.ts"));
+
+      // Swap the regular file for a symlink pointing outside the worktree root.
+      fs.rmSync(path.join(dir, "real.ts"));
+      fs.writeFileSync(path.join(outsideDir, "secret.txt"), "secret");
+      fs.symlinkSync(
+        path.join(outsideDir, "secret.txt"),
+        path.join(dir, "real.ts")
+      );
+
+      await assert.rejects(
+        () => worktree.readFile("real.ts"),
+        (err: unknown) => err instanceof SandboxSyncValidationError
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a file larger than MAX_SYNC_FILE_BYTES", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gg-readbig-"));
+    try {
+      const worktree = new FsHostWorktree(dir);
+      fs.writeFileSync(
+        path.join(dir, "big.txt"),
+        "a".repeat(MAX_SYNC_FILE_BYTES + 1)
+      );
+      await assert.rejects(
+        () => worktree.readFile("big.txt"),
+        (err: unknown) =>
+          err instanceof SandboxSyncValidationError &&
+          /exceeds maximum limit/.test(err.message)
+      );
+
+      // A small explicit cap rejects an over-cap file without a huge write, and
+      // a file within the cap reads back exactly.
+      fs.writeFileSync(path.join(dir, "small.txt"), "0123456789");
+      await assert.rejects(
+        () => worktree.readFile("small.txt", 4),
+        (err: unknown) => err instanceof SandboxSyncValidationError
+      );
+      const ok = await worktree.readFile("small.txt");
+      assert.equal(Buffer.from(ok).toString(), "0123456789");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+
+describe("DockerCloudSandboxBackend: single-read hash consistency", () => {
+  it("uploads bytes that match the recorded hash even when a file changes mid-sync", async () => {
+    const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), "gg-single-read-"));
+    try {
+      fs.writeFileSync(path.join(hostDir, "a.ts"), "export const a = 1;");
+      fs.writeFileSync(path.join(hostDir, "b.ts"), "export const b = 1;");
+
+      class MutationClient extends FakeCloudClient {
+        override async writeFile(
+          id: string,
+          p: string,
+          data: Uint8Array | string
+        ): Promise<void> {
+          await super.writeFile(id, p, data);
+          // Mutate b.ts on disk while a.ts is uploaded, i.e. AFTER the hash pass
+          // has already read b.ts.
+          if (p === "a.ts") {
+            fs.writeFileSync(path.join(hostDir, "b.ts"), "export const b = 2;");
+          }
+        }
+      }
+
+      const client = new MutationClient();
+      const backend = makeBackend(client, allProbesPass());
+      const box = await backend.create({
+        idempotencyKey: "single-read",
+        image: PINNED_IMAGE,
+        workspace: { mode: "bind", hostPath: hostDir, mountAt: "/workspace" },
+      });
+
+      const bOriginal = "export const b = 1;";
+      const stored = client.files.get(box.id)!.get("b.ts");
+      // The upload must use the exact bytes that were hashed, not a later disk
+      // read that would store a stale hash for the new bytes.
+      assert.equal(Buffer.from(stored as Uint8Array).toString(), bOriginal);
+
+      const internal = backend as unknown as {
+        syncedFileStates: Map<string, Map<string, { hash: string }>>;
+      };
+      const recorded = internal.syncedFileStates.get(box.id)!.get("b.ts")!.hash;
+      const expected = crypto
+        .createHash("sha256")
+        .update(Buffer.from(bOriginal))
+        .digest("hex");
+      assert.equal(recorded, expected);
+    } finally {
+      fs.rmSync(hostDir, { recursive: true, force: true });
+    }
+  });
+});
 
