@@ -547,6 +547,144 @@ describe("ReplayPlayer: interactive event seeking, seq order, and Req 46.17 scro
   });
 });
 
+describe("ReplayPlayer: single unified side-by-side replay deck (WP-UI-POLISH-B)", () => {
+  const sampleEvents: EventEnvelope[] = [
+    { runId: "r1", seq: 1, ts: 1000, kind: "run.phase", actor: "necromancer", data: { phase: "legion", refs: [] } },
+    { runId: "r1", seq: 3, ts: 2000, kind: "skeleton.raised", actor: "necromancer", data: { role: "bonesetter", refs: [] } },
+    { runId: "r1", seq: 4, ts: 3000, kind: "run.done", actor: "necromancer", data: { outcome: "resurrected", refs: [] } },
+  ];
+
+  it("renders the Timeline Scrubber side-by-side with a bounded, scrollable Event log", () => {
+    const html = render(<ReplayPlayer runId="r1" initialEvents={sampleEvents} />);
+
+    const scrubIdx = html.indexOf("Timeline Scrubber");
+    const logIdx = html.indexOf("Event log");
+    assert.ok(scrubIdx > -1, "the Timeline Scrubber renders");
+    assert.ok(logIdx > -1, "the Event log renders");
+    assert.ok(scrubIdx < logIdx, "the Timeline Scrubber renders beside the Event log");
+
+    assert.ok(html.includes("max-w-[1600px] mx-auto px-4 sm:px-6"));
+    assert.ok(html.includes("grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch"));
+    assert.ok(html.includes("lg:col-span-5 flex flex-col"));
+    assert.ok(html.includes("lg:col-span-7 relative min-h-[300px] lg:min-h-0"));
+
+    assert.ok(html.includes('data-testid="replay-event-count"'));
+    assert.ok(
+      html.includes("lg:absolute lg:inset-0 flex flex-col crypt-panel-engraved rounded-2xl")
+    );
+    assert.ok(html.includes("flex-1 min-h-0 overflow-y-auto space-y-2.5 pt-2.5 pr-1"));
+    assert.ok(
+      html.includes(
+        "flex items-center justify-between gap-2 pb-2.5 border-b border-[var(--border-hairline)] shrink-0"
+      )
+    );
+
+    // Pacing stays reachable in the unified deck.
+    assert.ok(html.includes('data-testid="replay-pacing-even"'));
+    assert.ok(html.includes('data-testid="replay-pacing-real"'));
+  });
+
+  it("hides the duplicate Timeline inside ReplayStage so only the lower deck remains", () => {
+    const html = render(<ReplayPlayer runId="r1" initialEvents={sampleEvents} />);
+    assert.ok(!html.includes('data-testid="replay-timeline"'));
+    assert.equal((html.match(/aria-label="Replay timeline scrubber"/g) ?? []).length, 1);
+  });
+
+  it("keeps replay-ended-state before Event log", () => {
+    const html = render(<ReplayPlayer runId="r1" initialEvents={sampleEvents} />);
+    const endedIdx = html.indexOf('data-testid="replay-ended-state"');
+    const logIdx = html.indexOf("Event log");
+    assert.ok(endedIdx > -1 && logIdx > -1);
+    assert.ok(endedIdx < logIdx, "replay-ended-state appears above Event log");
+  });
+
+  it("wires hideTimeline/hideEventPanel and keeps the single bounded lower deck (source contract)", () => {
+    const src = readSource("components/ReplayPlayer.tsx");
+    assert.ok(src.includes("hideTimeline"));
+    assert.ok(src.includes("hideEventPanel"));
+    assert.ok(src.includes("flex-1 min-h-0 overflow-y-auto space-y-2.5 pt-2.5 pr-1"));
+    assert.ok(src.includes("lg:absolute lg:inset-0 flex flex-col"));
+  });
+});
+
+describe("LegionDashboard live wiring (WP-UI-POLISH-B)", () => {
+  it("hides the inline Timeline only when live and lifts the workspace into afterPanesSlot (source contract)", () => {
+    const src = readSource("components/LegionDashboard.tsx");
+    assert.ok(src.includes("hideTimeline={!isReplayOrStatic}"));
+    assert.ok(src.includes("afterPanesSlot={interactiveWorkspace}"));
+    assert.ok(src.includes("timelineToggle="));
+    assert.ok(src.includes("timelineSlot="));
+  });
+
+  it("renders the header timeline toggle collapsed by default when a timeline is supplied", () => {
+    const html = render(
+      <LegionRunHeader
+        runId="run-live-hdr"
+        phase="legion"
+        timelineToggle={{ open: false, onToggle: () => {} }}
+        timelineSlot={<span data-testid="timeline-slot-body">TIMELINE-BODY</span>}
+      />
+    );
+    assert.ok(
+      /data-testid="legion-header-timeline-toggle"[^>]*aria-expanded="false"/.test(html)
+    );
+    assert.ok(!html.includes("timeline-slot-body"), "the collapsed slot body stays hidden");
+  });
+
+  it("drives live stage playback with nextDelayMs and never remounts the workspace when the run concludes (source contract)", () => {
+    const src = readSource("components/LegionDashboard.tsx");
+    assert.ok(
+      src.includes("nextDelayMs"),
+      "the live stage playback timer uses the shared replay clock"
+    );
+    assert.ok(
+      src.includes("setStageCursor((prev) => Math.min(latestLen, prev + 1))"),
+      "the live play timer advances the stage cursor from the live stream ref"
+    );
+    assert.ok(
+      !src.includes('key={isDone ? "done" : "live"}'),
+      "concluding a live run must not remount the workspace through a stage key"
+    );
+  });
+
+  it("keeps ReplayStage fully controlled across live and done and reads the live stream through a ref (source contract)", () => {
+    const src = readSource("components/LegionDashboard.tsx");
+
+    // The stage is always controlled: it is never handed `undefined` on isDone,
+    // so finishing a run never jumps back to a stale internal cursor.
+    assert.ok(src.includes("isFollowingLive={!isReplayOrStatic ? isFollowingLive : false}"));
+    assert.ok(
+      src.includes(
+        "onIsFollowingLiveChange={!isReplayOrStatic ? setIsFollowingLive : undefined}"
+      ),
+      "Timeline actions notify the parent while the stage is live"
+    );
+    assert.ok(src.includes("cursor={effectiveStageCursor}"), "cursor is always controlled");
+    assert.ok(src.includes("onCursorChange={handleStageCursorChange}"));
+    assert.ok(src.includes("playing={stagePlaying}"));
+    assert.ok(src.includes("pacing={stagePacing}"));
+    assert.ok(src.includes("speed={stageSpeed}"));
+    assert.ok(
+      !src.includes("cursor={!isReplayOrStatic ? effectiveStageCursor : undefined}"),
+      "the stage must stay controlled when the run concludes"
+    );
+
+    // The playback effect reads the current stream through a ref so an arriving
+    // SSE event never resets an in-flight playback step, keeping streamEvents out
+    // of the effect's dependency array.
+    assert.ok(src.includes("const streamEventsRef = useRef(streamEvents);"));
+    assert.ok(src.includes("streamEventsRef.current = streamEvents;"));
+    assert.ok(
+      src.includes("const eventsNow = streamEventsRef.current;"),
+      "the playback timer reads the current stream through the ref"
+    );
+    assert.ok(
+      src.includes("}, [stagePlaying, effectiveStageCursor, stagePacing, stageSpeed]);"),
+      "streamEvents is not in the playback effect's dependency array"
+    );
+  });
+});
+
 describe("ReplayStage, CryptMap, ChannelGraph & Roster: click-to-pin & Escape clear", () => {
   it("resolves hover-over-pin focus precedence and togglePinnedSkeletonId", () => {
     assert.equal(resolveFocusedSkeletonId("skel-A", "skel-B"), "skel-A");
@@ -2673,4 +2811,52 @@ describe("Mounted React 19 DOM behavior (createRoot + React.act)", () => {
       "ViewTransition stage cross-fade must enforce zero delay (no 120ms)"
     );
   });
+  it("keeps a controlled cursor put when isFollowingLive is false and the event list grows", async () => {
+    await withMountedEnv(async ({ container, createRoot }) => {
+      const root = createRoot(container as unknown as HTMLElement);
+      const baseEvents = REPLAY_STAGE_MULTI_TASK_EVENTS.slice(0, 3);
+      const grownEvents = REPLAY_STAGE_MULTI_TASK_EVENTS.slice(0, 5);
+      try {
+        await React.act(async () => {
+          root.render(
+            <ReplayStage
+              events={baseEvents}
+              cursor={0}
+              onCursorChange={() => {}}
+              isFollowingLive={false}
+            />
+          );
+        });
+        const readout = container.findByTestId("timeline-readout");
+        assert.ok(readout, "the timeline readout renders");
+        assert.ok(
+          readout!.textContent.includes(`0 of ${baseEvents.length}`),
+          "the controlled cursor starts at 0"
+        );
+
+        // New events stream in; a controlled cursor must never be yanked to the
+        // live tail by the stage's own auto-follow.
+        await React.act(async () => {
+          root.render(
+            <ReplayStage
+              events={grownEvents}
+              cursor={0}
+              onCursorChange={() => {}}
+              isFollowingLive={false}
+            />
+          );
+        });
+        const readoutAfter = container.findByTestId("timeline-readout");
+        assert.ok(
+          readoutAfter!.textContent.includes(`0 of ${grownEvents.length}`),
+          "a controlled cursor with isFollowingLive={false} must not jump to the newest event"
+        );
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+
 });

@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Git-Graveyard">
+  <defs>
+    <radialGradient id="gg-glow" cx="50%" cy="40%" r="62%">
+      <stop offset="0%" stop-color="#9046ff" stop-opacity="0.55" />
+      <stop offset="52%" stop-color="#9046ff" stop-opacity="0.18" />
+      <stop offset="100%" stop-color="#9046ff" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="gg-stone" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#2b2745" />
+      <stop offset="100%" stop-color="#191630" />
+    </linearGradient>
+    <linearGradient id="gg-rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#c198ff" />
+      <stop offset="100%" stop-color="#9046ff" />
+    </linearGradient>
+  </defs>
+
+  <!-- Recessed crypt background -->
+  <rect width="64" height="64" rx="12" fill="#14121f" />
+  <rect width="64" height="64" rx="12" fill="url(#gg-glow)" />
+
+  <!-- Rounded-arch gravestone with spectral-violet rim -->
+  <path
+    d="M20 53 L20 29 A12 12 0 0 1 44 29 L44 53 Z"
+    fill="url(#gg-stone)"
+    stroke="url(#gg-rim)"
+    stroke-width="2.4"
+  />
+  <!-- subtle inner stone bevel -->
+  <path
+    d="M24 51 L24 30 A8 8 0 0 1 40 30 L40 51 Z"
+    fill="none"
+    stroke="#3d3766"
+    stroke-width="1.1"
+    opacity="0.85"
+  />
+
+  <!-- Necromancer bone-skull mascot -->
+  <g transform="translate(32 38)">
+    <path
+      d="M0 -10 C5.6 -10 9 -6.4 9 -1.9 C9 2.6 6.5 4.6 6.5 6.1 L6.5 7.6 C6.5 9.1 5.5 10.2 4 10.2 L-4 10.2 C-5.5 10.2 -6.5 9.1 -6.5 7.6 L-6.5 6.1 C-6.5 4.6 -9 2.6 -9 -1.9 C-9 -6.4 -5.6 -10 0 -10 Z"
+      fill="#f5efe6"
+    />
+    <!-- eye sockets -->
+    <circle cx="-3.8" cy="-1.7" r="2.7" fill="#1e1b29" />
+    <circle cx="3.8" cy="-1.7" r="2.7" fill="#1e1b29" />
+    <!-- nose hollow -->
+    <path d="M0 1.3 L1.5 4 L-1.5 4 Z" fill="#1e1b29" />
+    <!-- jaw ticks -->
+    <rect x="-3.4" y="6.1" width="1.1" height="2.5" rx="0.4" fill="#1e1b29" />
+    <rect x="2.3" y="6.1" width="1.1" height="2.5" rx="0.4" fill="#1e1b29" />
+    <!-- arcane forehead orb accent -->
+    <circle cx="0" cy="-6.3" r="1.5" fill="#9046ff" />
+  </g>
+</svg>

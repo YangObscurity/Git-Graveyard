@@ -20,6 +20,7 @@ import { TombstoneView } from "@/components/TombstoneView";
 import { ExhumeView } from "@/components/ExhumeView";
 import { PactEditor } from "@/components/PactEditor";
 import { LegionDashboard } from "@/components/LegionDashboard";
+import { LegionRunHeader } from "@/components/LegionRunHeader";
 import { ReliquaryView } from "@/components/ReliquaryView";
 import type { AutopsyResult } from "@/lib/grimoire/autopsy";
 import type { PactTask } from "@/lib/pact/pact-parser";
@@ -479,5 +480,60 @@ describe("ReliquaryView Step 5 guidance", () => {
       !racedHtml.includes("Watch Replay"),
       "an outcome with packing still true must not advertise the replay"
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 6. WP-UI-POLISH-B: live collapsible header timeline + workspace below the maps
+// ---------------------------------------------------------------------------
+
+describe("LegionDashboard: workspace lifted below CryptMap & ChannelGraph", () => {
+  it("places the interactive workspace inside the stage, after the maps and ahead of the roster", () => {
+    const html = render(
+      <LegionDashboard
+        runId="run-guidance-layout"
+        initialEvents={[
+          legionEvent({ kind: "run.phase", seq: 1, data: { phase: "legion" } }),
+          legionEvent({
+            kind: "task.state",
+            seq: 2,
+            data: { taskId: "T1", state: "running", dependencies: [] },
+          }),
+          legionEvent({
+            kind: "skeleton.raised",
+            seq: 3,
+            skeletonId: "sk-1",
+            data: { role: "bonesetter", taskIds: ["T1"] },
+          }),
+        ]}
+      />
+    );
+
+    const stageIdx = html.indexOf('data-testid="legion-stage"');
+    const cryptIdx = html.indexOf('data-testid="crypt-map"');
+    const channelIdx = html.indexOf('data-testid="channel-graph"');
+    const controlsIdx = html.indexOf('data-ui-element="legion-controls"');
+    const rosterIdx = html.indexOf('data-testid="roster-panel"');
+
+    assert.ok(stageIdx > -1 && cryptIdx > -1 && channelIdx > -1 && controlsIdx > -1 && rosterIdx > -1);
+    assert.ok(stageIdx < cryptIdx, "the maps stay inside the stage");
+    assert.ok(cryptIdx < channelIdx, "CryptMap precedes ChannelGraph");
+    assert.ok(channelIdx < controlsIdx, "Command Controls sit immediately below the maps");
+    assert.ok(controlsIdx < rosterIdx, "Command Controls render ahead of the Roster");
+  });
+
+  it("keeps the collapsible header timeline collapsed by default", () => {
+    const html = render(
+      <LegionRunHeader
+        runId="run-guidance-hdr"
+        phase="legion"
+        timelineToggle={{ open: false, onToggle: () => {} }}
+        timelineSlot={<span data-testid="timeline-slot-body">TIMELINE-BODY</span>}
+      />
+    );
+    assert.ok(
+      /data-testid="legion-header-timeline-toggle"[^>]*aria-expanded="false"/.test(html)
+    );
+    assert.ok(!html.includes("timeline-slot-body"));
   });
 });

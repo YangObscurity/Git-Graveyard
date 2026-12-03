@@ -688,9 +688,8 @@ export function ReplayPlayer({
     );
 
     return (
-      <div className="max-w-6xl mx-auto px-4 sm:px-6">
-        <div className="crypt-panel-engraved rounded-2xl bg-[var(--bg-glass)] backdrop-blur-md p-4 sm:p-5 space-y-3.5 shadow-2xl">
-          {/* Interactive Timeline Scrubber Track */}
+      <div className="crypt-panel-engraved rounded-2xl bg-[var(--bg-glass)] backdrop-blur-md p-4 sm:p-5 space-y-3.5 shadow-2xl">
+        {/* Interactive Timeline Scrubber Track */}
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs text-ash">
               <div className="flex items-center gap-2.5">
@@ -826,6 +825,28 @@ export function ReplayPlayer({
                 ))}
               </div>
 
+              {/* Pacing Selector Pills */}
+              <div className="flex items-center gap-1" role="group" aria-label="Replay pacing">
+                {(["even", "real"] as const).map((option) => (
+                  <button
+                    key={option}
+                    type="button"
+                    data-testid={`replay-pacing-${option}`}
+                    aria-pressed={pacing === option}
+                    onClick={() => setPacing(option)}
+                    className={`crypt-btn-ghost crypt-btn-sm rounded-lg text-xs ${
+                      reducedMotion ? "transition-none" : "transition-colors"
+                    } ${
+                      pacing === option
+                        ? "bg-[var(--kiro-purple-soft)] text-[var(--fg-bone)] border-[var(--kiro-purple)] font-semibold"
+                        : "bg-[var(--bg-recessed)] text-ash border-[var(--border-hairline)] hover:text-bone"
+                    }`}
+                  >
+                    {option === "even" ? "Even" : "Real"}
+                  </button>
+                ))}
+              </div>
+
               {/* Keyboard Hints */}
               <div
                 data-testid="replay-shortcut-hints"
@@ -845,7 +866,6 @@ export function ReplayPlayer({
             </div>
           </div>
         </div>
-      </div>
     );
   };
 
@@ -989,6 +1009,8 @@ export function ReplayPlayer({
             }
             onSpeedChange={(nextSpeed) => setPlaybackSpeed(nextSpeed)}
             introTrigger={introTrigger}
+            hideTimeline
+            hideEventPanel
           />
         </section>
       )}
@@ -1049,24 +1071,42 @@ export function ReplayPlayer({
         </div>
       ) : null}
 
-      <div
-        ref={eventLogRef}
-        onMouseEnter={() => setLogHovered(true)}
-        onMouseLeave={() => setLogHovered(false)}
-        onFocusCapture={() => setLogFocused(true)}
-        onBlurCapture={(e) => {
-          // Only drop the focus interaction when focus truly leaves the log; a
-          // blur that moves focus to another control inside the log must keep it.
-          const next = e.relatedTarget as Node | null;
-          if (next && eventLogRef.current?.contains?.(next)) return;
-          setLogFocused(false);
-        }}
-        className="max-w-6xl mx-auto px-4 sm:px-6 space-y-3"
-      >
-        <h2 className="text-xs uppercase tracking-wider text-[var(--fg-ash)] pt-2">
-          Event log
-        </h2>
-        {visibleItems.map((item, idx) => {
+      <div className="max-w-[1600px] mx-auto px-4 sm:px-6">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+          {/* Left column: the unified transport deck (Timeline Scrubber + controls) */}
+          <div className="lg:col-span-5 flex flex-col">
+            {renderTransportDeck()}
+          </div>
+
+          {/* Right column: a bounded, scrollable Event log pinned to the left column height */}
+          <div className="lg:col-span-7 relative min-h-[300px] lg:min-h-0">
+            <div className="lg:absolute lg:inset-0 flex flex-col crypt-panel-engraved rounded-2xl bg-[var(--bg-glass)] p-4 overflow-hidden">
+              <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[var(--border-hairline)] shrink-0">
+                <h2 className="text-xs uppercase tracking-wider text-[var(--fg-ash)]">
+                  Event log
+                </h2>
+                <span
+                  data-testid="replay-event-count"
+                  className="text-xs text-ash tabular-nums"
+                >
+                  {stageCursor} / {stageEvents.length}
+                </span>
+              </div>
+              <div
+                ref={eventLogRef}
+                onMouseEnter={() => setLogHovered(true)}
+                onMouseLeave={() => setLogHovered(false)}
+                onFocusCapture={() => setLogFocused(true)}
+                onBlurCapture={(e) => {
+                  // Only drop the focus interaction when focus truly leaves the log; a
+                  // blur that moves focus to another control inside the log must keep it.
+                  const next = e.relatedTarget as Node | null;
+                  if (next && eventLogRef.current?.contains?.(next)) return;
+                  setLogFocused(false);
+                }}
+                className="flex-1 min-h-0 overflow-y-auto space-y-2.5 pt-2.5 pr-1"
+              >
+                {visibleItems.map((item, idx) => {
           if (item.type === "gap") {
             const isCurrentGapCursor = idx === visibleItems.length - 1;
             const gapLabel =
@@ -1226,10 +1266,12 @@ export function ReplayPlayer({
               ) : null}
             </div>
           );
-        })}
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
-
-      {renderTransportDeck()}
     </div>
   );
 }

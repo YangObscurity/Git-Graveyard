@@ -43,6 +43,13 @@ export interface ReplayStageProps {
   playing?: boolean;
   onPlayingChange?: (nextPlaying: boolean) => void;
   /**
+   * Optional controlled "following live" flag. When provided the parent owns the
+   * follow state, so the stage never yanks a controlled cursor to `total` on its
+   * own as new events stream in.
+   */
+  isFollowingLive?: boolean;
+  onIsFollowingLiveChange?: (next: boolean) => void;
+  /**
    * Optional controlled pacing and speed so Timeline controls stay wired to
    * parent playback timers (e.g., ReplayPlayer).
    */
@@ -50,6 +57,20 @@ export interface ReplayStageProps {
   onPacingChange?: (nextPacing: ReplayPacing) => void;
   speed?: ReplaySpeed;
   onSpeedChange?: (nextSpeed: ReplaySpeed) => void;
+  /**
+   * When true, the internal <Timeline /> deck is not rendered here. A parent
+   * (e.g. LegionDashboard / ReplayPlayer) owns the single timeline instead so
+   * the page never shows a redundant second transport deck.
+   */
+  hideTimeline?: boolean;
+  /** When true, the internal <EventPanel /> is not rendered. */
+  hideEventPanel?: boolean;
+  /**
+   * Optional slot rendered immediately after the CryptMap & ChannelGraph panes,
+   * before <Timeline /> / <EventPanel /> / <Roster />. Used to lift the
+   * interactive workspace directly below the maps.
+   */
+  afterPanesSlot?: React.ReactNode;
 }
 
 const INTRO_DURATION_MS = 10_000;
@@ -89,10 +110,15 @@ export function ReplayStage({
   onCursorChange,
   playing: controlledPlaying,
   onPlayingChange,
+  isFollowingLive: controlledIsFollowingLive,
+  onIsFollowingLiveChange,
   pacing: controlledPacing,
   onPacingChange,
   speed: controlledSpeed,
   onSpeedChange,
+  hideTimeline = false,
+  hideEventPanel = false,
+  afterPanesSlot,
 }: ReplayStageProps) {
   const total = events.length;
   const resolvedInitialCursor =
@@ -186,9 +212,19 @@ export function ReplayStage({
       setSpeed(saved);
     }
   }, [setSpeed]);
-  const [isFollowingLive, setIsFollowingLive] = useState<boolean>(
+  const [internalIsFollowingLive, setInternalIsFollowingLive] = useState<boolean>(
     Boolean(live && !autoplayIntro && initialCursor === undefined)
   );
+  const isFollowingLive =
+    controlledIsFollowingLive !== undefined
+      ? controlledIsFollowingLive
+      : internalIsFollowingLive;
+  const onIsFollowingLiveChangeRef = useRef(onIsFollowingLiveChange);
+  onIsFollowingLiveChangeRef.current = onIsFollowingLiveChange;
+  const setIsFollowingLive = useCallback((next: boolean) => {
+    setInternalIsFollowingLive(next);
+    onIsFollowingLiveChangeRef.current?.(next);
+  }, []);
   const consumedIntroTriggerRef = useRef<number>(0);
   const [hoveredSkeletonId, setHoveredSkeletonId] = useState<string | null>(
     defaultHoveredSkeletonId
@@ -399,13 +435,13 @@ export function ReplayStage({
       return;
     }
 
-    if (isFollowingLive && total > prevEventsLengthRef.current) {
+    if (!isControlled && isFollowingLive && total > prevEventsLengthRef.current) {
       setCursor(total);
     } else if (cursor > total) {
       setCursor(total);
     }
     prevEventsLengthRef.current = total;
-  }, [total, isFollowingLive, cursor]);
+  }, [total, isControlled, isFollowingLive, cursor]);
 
   // Trigger intro once per distinct positive introTrigger value (waiting until events exist)
   useEffect(() => {
@@ -650,7 +686,7 @@ export function ReplayStage({
       data-pinned-skeleton={pinnedSkeletonId ?? ""}
       className={`space-y-4 ${className}`.trim()}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 min-h-[34px]">
         <div className="text-xs text-ash font-mono">
           {introActive
             ? "Intro preview running at 2x (any input stops)"
@@ -677,7 +713,7 @@ export function ReplayStage({
                 setPinnedSkeletonId(null);
                 stageRef.current?.focus();
               }}
-              className="crypt-btn-ghost crypt-btn-sm rounded-md"
+              className="crypt-btn-ghost crypt-btn-sm rounded-md py-0.5 leading-tight"
             >
               Clear pin (Esc)
             </button>
@@ -721,28 +757,34 @@ export function ReplayStage({
             />
           </div>
 
-          <Timeline
-            events={events}
-            cursor={cursor}
-            onCursorChange={handleCursorChange}
-            playing={playing}
-            onTogglePlay={handleTogglePlay}
-            pacing={pacing}
-            onPacingChange={setPacing}
-            speed={speed}
-            onSpeedChange={setSpeed}
-            live={live}
-            isFollowingLive={isFollowingLive}
-            onJumpLive={handleJumpLive}
-            onUserInteract={stopIntro}
-            reducedMotion={reducedMotion}
-            className="sticky bottom-2 z-20 xl:static"
-          />
+          {afterPanesSlot}
 
-          <EventPanel
-            current={cryptMap.current}
-            reducedMotion={reducedMotion}
-          />
+          {!hideTimeline && (
+            <Timeline
+              events={events}
+              cursor={cursor}
+              onCursorChange={handleCursorChange}
+              playing={playing}
+              onTogglePlay={handleTogglePlay}
+              pacing={pacing}
+              onPacingChange={setPacing}
+              speed={speed}
+              onSpeedChange={setSpeed}
+              live={live}
+              isFollowingLive={isFollowingLive}
+              onJumpLive={handleJumpLive}
+              onUserInteract={stopIntro}
+              reducedMotion={reducedMotion}
+              className="sticky bottom-2 z-20 xl:static"
+            />
+          )}
+
+          {!hideEventPanel && (
+            <EventPanel
+              current={cryptMap.current}
+              reducedMotion={reducedMotion}
+            />
+          )}
         </div>
 
         {/* The Roster is a full-width row below the stage so it never squeezes

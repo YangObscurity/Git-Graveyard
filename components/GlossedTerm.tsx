@@ -9,6 +9,7 @@
  * SSR (no provider) and inside a provider.
  */
 import React, { createContext, useContext } from "react";
+import { createPortal } from "react-dom";
 import { glossary } from "@/lib/copy/glossary";
 
 export type GothicTerm = keyof typeof glossary;
@@ -60,6 +61,15 @@ export interface GlossedTermProps {
  * with the `.crypt-popover.is-closing` animation duration in styles/motion.css.
  */
 const POPOVER_EXIT_MS = 150;
+
+/**
+ * Hover-leave grace window (ms). The tooltip is portaled to <body> and clamped
+ * to the viewport, so it no longer sits in the same hover wrapper as the term.
+ * A short grace lets the pointer travel from the term into the tooltip without
+ * the popover snapping shut; the timeout re-checks the live hover/focus refs, so
+ * re-entering either the term or the tooltip cancels the dismissal.
+ */
+const HOVER_LEAVE_GRACE_MS = 100;
 
 /**
  * `useLayoutEffect` on the client (so popover placement is measured and
@@ -153,12 +163,18 @@ export function GlossedTerm({
   const [open, setOpen] = React.useState(defaultOpen);
   const [mounted, setMounted] = React.useState(defaultOpen);
   const [closing, setClosing] = React.useState(false);
-  const [placement, setPlacement] = React.useState<{ right: boolean; up: boolean }>({
-    right: false,
-    up: false,
-  });
+  // Fixed-position, viewport-clamped coordinates for the portaled tooltip. `null`
+  // until the first measurement, so the tooltip starts parked off-screen and
+  // never flashes at a stale position. Recomputed on open, resize and scroll.
+  const [coords, setCoords] = React.useState<{
+    top: number;
+    left: number;
+    maxWidth: number;
+  } | null>(null);
   const anchorRef = React.useRef<HTMLSpanElement | null>(null);
   const tipRef = React.useRef<HTMLSpanElement | null>(null);
+  // Pending hover-leave dismissal timer; cleared whenever the pointer re-enters.
+  const closeTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Focus, hover and an explicit dismissal are tracked separately: a pointer that
   // leaves the trigger but stays inside the shared hover wrapper (term → tooltip)
@@ -172,9 +188,6 @@ export function GlossedTerm({
   const isHoveredRef = React.useRef(isHovered);
   isHoveredRef.current = isHovered;
   const explicitlyClosedRef = React.useRef(false);
-  // Clamped tooltip width (px), recomputed on open + resize so a long definition
-  // never spills past a narrow (e.g. 320px) viewport.
-  const [maxWidth, setMaxWidth] = React.useState<number | null>(null);
 
   // Mirror of `open` that the pointer/keyboard handlers can read synchronously,
   // before React has re-rendered, so a hover/focus that opened the popover is
@@ -219,10 +232,12 @@ export function GlossedTerm({
     return () => clearTimeout(timer);
   }, [open, mounted]);
 
-  // Flip the popover to the left / above the term when it would overflow the
-  // viewport and clamp its width so a long definition stays inside a narrow
-  // (e.g. 320px) viewport. Measured in a layout effect (before paint) so the
-  // first visible frame is already correctly placed, and re-measured on resize.
+  // Clamp the fixed-position tooltip into the viewport: place it 6px below the
+  // term by default, flip it above when the below placement would overflow the
+  // viewport bottom (and there is room above), clamp its left edge inside the
+  // 8px margins, and clamp its width so a long definition never spills past a
+  // narrow (e.g. 320px) viewport. Measured before paint so the first visible
+  // frame is already correctly placed, and re-measured on resize/scroll.
   const measure = React.useCallback(() => {
     if (typeof window === "undefined") return;
     const anchor = anchorRef.current;
@@ -232,37 +247,67 @@ export function GlossedTerm({
     const t = tip.getBoundingClientRect();
     const margin = 8;
     const viewportWidth = window.innerWidth;
-    const clampedMax = Math.max(0, Math.min(320, viewportWidth - margin * 2));
-    const right = a.left + t.width + margin > viewportWidth;
-    const up = a.bottom + t.height + margin > window.innerHeight;
-    setMaxWidth((prev) => (prev === clampedMax ? prev : clampedMax));
-    setPlacement((prev) =>
-      prev.right === right && prev.up === up ? prev : { right, up }
+    const viewportHeight = window.innerHeight;
+    const clampedMax = Math.max(0, Math.min(320, viewportWidth - 16));
+    // Default: 6px below the anchor. Flip above only when the below placement
+    // would overflow the viewport bottom AND there is room above the anchor.
+    let top = a.bottom + 6;
+    if (a.bottom + t.height + 10 > viewportHeight) {
+      const flipped = a.top - t.height - 6;
+      if (flipped >= margin) {
+        top = Math.max(margin, flipped);
+      }
+    }
+    const left = Math.max(margin, Math.min(a.left, viewportWidth - t.width - margin));
+    setCoords((prev) =>
+      prev && prev.top === top && prev.left === left && prev.maxWidth === clampedMax
+        ? prev
+        : { top, left, maxWidth: clampedMax }
     );
   }, []);
 
   useIsomorphicLayoutEffect(() => {
     if (!open || !mounted) return;
     measure();
-  }, [open, mounted, measure]);
+  }, [open, mounted, measure, coords?.maxWidth]);
 
-  // Keep the clamped coordinates valid while the viewport is resized open.
+  // Keep the clamped coordinates valid while the viewport is resized or the page
+  // scrolls (capture phase catches scrolls inside nested scroll containers too).
   React.useEffect(() => {
     if (!open || !mounted || typeof window === "undefined") return;
-    const onResize = () => measure();
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
+    const onRecalc = () => measure();
+    window.addEventListener("resize", onRecalc);
+    window.addEventListener("scroll", onRecalc, true);
+    return () => {
+      window.removeEventListener("resize", onRecalc);
+      window.removeEventListener("scroll", onRecalc, true);
+    };
   }, [open, mounted, measure]);
+
+  // Clear the pending hover-leave dismissal when the component unmounts.
+  React.useEffect(() => {
+    return () => {
+      if (closeTimerRef.current !== null) {
+        clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // Dismiss on an outside tap/click anywhere in the document. Touch devices never
   // fire a reliable mouseleave/blur, so without this a tapped tooltip could stick
-  // open; a pointerdown outside the term closes it. Escape remains the keyboard
-  // path and the onClick toggle lets a second tap dismiss it too.
+  // open; a pointerdown outside both the term and the portaled tooltip closes it.
+  // Escape remains the keyboard path and the onClick toggle lets a second tap
+  // dismiss it too.
   React.useEffect(() => {
     if (!open || typeof document === "undefined") return;
     function handlePointerDown(event: PointerEvent) {
       const anchor = anchorRef.current;
-      if (anchor && event.target instanceof Node && !anchor.contains(event.target)) {
+      if (!anchor || !(event.target instanceof Node)) return;
+      if (
+        !anchor.contains(event.target) &&
+        !tipRef.current?.contains(event.target)
+      ) {
         openedDuringGestureRef.current = false;
         explicitlyClosedRef.current = true;
         setIsHovered(false);
@@ -273,11 +318,36 @@ export function GlossedTerm({
     return () => document.removeEventListener("pointerdown", handlePointerDown, true);
   }, [open]);
 
+  // Clear a pending hover-leave dismissal (pointer came back).
+  function clearCloseTimer() {
+    if (closeTimerRef.current !== null) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }
+
+  // Close once the pointer leaves, honouring focus and an explicit dismissal. The
+  // 100ms grace always applies (even under reduced motion) so the pointer can
+  // cross the small gap between the term and the fixed-position tooltip; the
+  // timeout re-checks the live refs so re-entry cancels the dismissal.
+  function scheduleHoverClose() {
+    if (explicitlyClosedRef.current || hasFocusRef.current) return;
+    clearCloseTimer();
+    closeTimerRef.current = setTimeout(() => {
+      closeTimerRef.current = null;
+      if (explicitlyClosedRef.current || hasFocusRef.current || isHoveredRef.current) {
+        return;
+      }
+      openedDuringGestureRef.current = false;
+      setOpen(false);
+    }, HOVER_LEAVE_GRACE_MS);
+  }
+
   // Pointer leaving the trigger only clears hover; a blur only clears focus. The
   // popover closes only when both are gone, so moving from the term into the
-  // tooltip (both inside the wrapper) or tabbing away while still hovering never
-  // closes it prematurely.
+  // tooltip or tabbing away while still hovering never closes it prematurely.
   function handleMouseEnter() {
+    clearCloseTimer();
     if (!openRef.current) openedDuringGestureRef.current = true;
     explicitlyClosedRef.current = false;
     setIsHovered(true);
@@ -285,17 +355,35 @@ export function GlossedTerm({
   }
 
   function handleMouseLeave(event: React.MouseEvent<HTMLElement>) {
-    const next = event.relatedTarget as Node | null;
-    if (next && anchorRef.current?.contains(next)) return;
+    const next = event.relatedTarget;
+    if (
+      next instanceof Node &&
+      (anchorRef.current?.contains(next) || tipRef.current?.contains(next))
+    ) {
+      return;
+    }
     setIsHovered(false);
-    // An explicit dismissal (Escape / outside tap) wins; otherwise close only
-    // once neither hover nor focus is holding the popover open.
-    if (explicitlyClosedRef.current || hasFocusRef.current) return;
-    openedDuringGestureRef.current = false;
-    setOpen(false);
+    scheduleHoverClose();
+  }
+
+  // Entering the portaled tooltip cancels any pending dismissal and keeps hover
+  // held; leaving it clears hover and schedules the same dismissal as the term.
+  function handleTooltipMouseEnter() {
+    clearCloseTimer();
+    explicitlyClosedRef.current = false;
+    setIsHovered(true);
+    setOpen(true);
+  }
+
+  function handleTooltipMouseLeave(event: React.MouseEvent<HTMLElement>) {
+    const next = event.relatedTarget;
+    if (next instanceof Node && anchorRef.current?.contains(next)) return;
+    setIsHovered(false);
+    scheduleHoverClose();
   }
 
   function handleFocus() {
+    clearCloseTimer();
     if (!openRef.current) openedDuringGestureRef.current = true;
     explicitlyClosedRef.current = false;
     setHasFocus(true);
@@ -335,6 +423,14 @@ export function GlossedTerm({
     }
   }
 
+  // Portal capability is resolved after mount so SSR (where `document` is
+  // undefined) and the first client render always agree, avoiding a hydration
+  // mismatch when a `defaultOpen` popover is present.
+  const [canPortal, setCanPortal] = React.useState(false);
+  React.useEffect(() => {
+    setCanPortal(Boolean(document.body));
+  }, []);
+
   if (!isFirstAppearance) {
     // A repeat occurrence normally renders as bare text (no wrapper <span>) so a
     // repeated term never adds a second <span>: the first appearance already owns
@@ -343,19 +439,51 @@ export function GlossedTerm({
     return className ? <span className={className}>{visible}</span> : <>{visible}</>;
   }
 
-  // The tooltip is a sibling *after* the trigger inside a shared, relatively-
-  // positioned hover wrapper — never nested inside the abbr (where ARIA makes the
-  // abbr presentational and would hide the tooltip). The wrapper bridges the
-  // visual gap with pt-1/pb-1 so the pointer never crosses an un-hoverable strip
-  // on its way from the term into the tooltip.
-  const bridgeClass = mounted ? (placement.up ? "pt-1" : "pb-1") : "";
-  const alignClass = placement.right ? "right-0" : "left-0";
-  const verticalClass = placement.up ? "bottom-full" : "top-full";
+  // The tooltip is a sibling *after* the trigger — never nested inside the abbr
+  // (where ARIA makes the abbr presentational and would hide the tooltip). On the
+  // client it renders through a portal into <body> as a `position: fixed` element
+  // so it is never clipped by an ancestor's `overflow-hidden` and is clamped into
+  // the viewport. During SSR (`document` undefined) it renders inline so
+  // renderToStaticMarkup keeps emitting the full tooltip markup.
+
+  // The wrapper carries NO bridge padding: toggling the popover never changes its
+  // line-box height, so adjacent text and icons never jump vertically.
+  const wrapperClass = `relative inline ${className ?? ""}`.trim();
+
+  const tooltip = mounted ? (
+    <span
+      ref={tipRef}
+      role="tooltip"
+      id={tooltipId}
+      style={
+        canPortal
+          ? {
+              top: coords?.top ?? -9999,
+              left: coords?.left ?? -9999,
+              maxWidth: coords?.maxWidth ?? 320,
+            }
+          : undefined
+      }
+      className={
+        canPortal
+          ? `crypt-popover fixed z-[100] w-max max-w-xs rounded-lg border border-[var(--border-control)] bg-[var(--bg-slab)] px-3 py-2 text-xs font-normal text-[var(--fg-parchment)] shadow-lg${
+              closing ? " is-closing" : ""
+            }`
+          : `crypt-popover absolute left-0 top-full z-50 w-max max-w-xs rounded-lg border border-[var(--border-control)] bg-[var(--bg-slab)] px-3 py-2 text-xs font-normal text-[var(--fg-parchment)] shadow-lg${
+              closing ? " is-closing" : ""
+            }`
+      }
+      onMouseEnter={handleTooltipMouseEnter}
+      onMouseLeave={handleTooltipMouseLeave}
+    >
+      {definition}
+    </span>
+  ) : null;
 
   return (
     <span
       ref={anchorRef}
-      className={`relative inline-block ${bridgeClass} ${className ?? ""}`.trim()}
+      className={wrapperClass}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
     >
@@ -376,19 +504,7 @@ export function GlossedTerm({
       >
         {visible}
       </abbr>
-      {mounted ? (
-        <span
-          ref={tipRef}
-          role="tooltip"
-          id={tooltipId}
-          style={maxWidth === null ? undefined : { maxWidth }}
-          className={`crypt-popover absolute ${alignClass} ${verticalClass} z-50 w-max max-w-xs rounded-lg border border-[var(--border-control)] bg-[var(--bg-slab)] px-3 py-2 text-xs font-normal text-[var(--fg-parchment)] shadow-lg${
-            closing ? " is-closing" : ""
-          }`}
-        >
-          {definition}
-        </span>
-      ) : null}
+      {canPortal && tooltip ? createPortal(tooltip, document.body) : tooltip}
     </span>
   );
 }

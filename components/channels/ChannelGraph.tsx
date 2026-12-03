@@ -584,7 +584,7 @@ export function ChannelGraph({
 
       <div
         ref={wellRef}
-        className="crypt-well w-full flex-1 flex items-center justify-center overflow-x-auto p-2"
+        className="crypt-well w-full flex-1 flex items-center justify-center overflow-hidden p-2"
       >
         <svg
           ref={svgRef}
@@ -593,7 +593,7 @@ export function ChannelGraph({
           viewBox={`0 0 ${layout.width} ${layout.height}`}
           role="group"
           aria-label="Channel graph between Necromancer, skeletons, Warden, and You"
-          className="block shrink-0"
+          className="block w-full h-auto max-w-full"
         >
           <defs>
             {[
