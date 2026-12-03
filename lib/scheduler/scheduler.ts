@@ -664,7 +664,9 @@ export class Scheduler {
         !target ||
         (target.state !== "failed" &&
           target.state !== "blocked" &&
-          target.state !== "rejected")
+          target.state !== "rejected" &&
+          target.state !== "ready" &&
+          target.state !== "pending")
       ) {
         continue;
       }

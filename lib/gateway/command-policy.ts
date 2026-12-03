@@ -965,8 +965,34 @@ export function checkAllowedRules(
     }
   }
 
-  if ((cmd === "pip" || cmd === "pip3") && sub1 === "install" && sub2 === "-r") {
-    return { allowed: true, ruleId: "pip-install-r" };
+  if ((cmd === "pip" || cmd === "pip3") && sub1 === "install") {
+    if (sub2 === "-r") {
+      return { allowed: true, ruleId: "pip-install-r" };
+    }
+    if (
+      (argv.length === 3 && sub2 === ".") ||
+      (argv.length === 4 && sub2 === "-e" && argv[3]?.toLowerCase() === ".")
+    ) {
+      return { allowed: true, ruleId: "pip-install-local" };
+    }
+  }
+
+  if (
+    (cmd === "python" || cmd === "python3") &&
+    sub1 === "-m" &&
+    sub2 === "pip" &&
+    argv[3]?.toLowerCase() === "install"
+  ) {
+    const pipArg = argv[4]?.toLowerCase();
+    if (pipArg === "-r") {
+      return { allowed: true, ruleId: "pip-install-r" };
+    }
+    if (
+      (argv.length === 5 && pipArg === ".") ||
+      (argv.length === 6 && pipArg === "-e" && argv[5]?.toLowerCase() === ".")
+    ) {
+      return { allowed: true, ruleId: "pip-install-local" };
+    }
   }
 
   if (cmd === "poetry" && sub1 === "install") {

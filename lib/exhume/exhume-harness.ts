@@ -1370,6 +1370,8 @@ export class ExhumerHarness {
         data: {
           baseSha: deathCertificate.baseSha,
           healthy: deathCertificate.healthy,
+          primaryLanguage: deathCertificate.primaryLanguage,
+          packageManager: deathCertificate.packageManager,
           failureClasses: deathCertificate.failureClasses,
           sha256: deathCertificate.sha256,
           refs: [`cert:${deathCertificate.sha256}`],

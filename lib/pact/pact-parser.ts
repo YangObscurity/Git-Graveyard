@@ -3,6 +3,7 @@
 
 import { CLOUD_METADATA_IPS } from "../backend/connect-proxy";
 import type { RuleId } from "../grimoire/types";
+import { isHostBindVolumeMount } from "../policy/hard-blocks";
 
 export type { RuleId };
 
@@ -217,10 +218,11 @@ export function isCommandBlocked(
 
   // 4. Host mounts and system mount directories (Requirement 29.12)
   if (
-    argv.some(
-      (arg) => arg === "--mount" || arg === "--volume" || arg === "-v"
-    ) ||
-    /(?:--mount\b|--volume\b|-v\s+\/|\/(?:proc|sys)\b)/.test(trimmed)
+    argv.some((arg) => arg === "--mount" || arg === "--volume") ||
+    isHostBindVolumeMount(argv) ||
+    /(?:--mount\b|--volume\b|-v\s+\/(?:host\b|etc\b|var\b|proc\b|sys\b|$)|\/(?:proc|sys)\b)/.test(
+      trimmed
+    )
   ) {
     return {
       blocked: true,

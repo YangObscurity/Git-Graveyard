@@ -77,6 +77,12 @@
       "description": "pip3 install -r requirements against allowlisted PyPI index"
     },
     {
+      "id": "pip-install-local",
+      "name": "pip install . / -e .",
+      "argvPrefix": ["pip", "install", "."],
+      "description": "pip or pip3 local project install (. or -e .) against allowlisted PyPI index"
+    },
+    {
       "id": "poetry-install",
       "name": "poetry install",
       "argvPrefix": ["poetry", "install"],

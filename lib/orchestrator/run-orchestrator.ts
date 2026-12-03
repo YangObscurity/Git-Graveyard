@@ -3014,7 +3014,9 @@ export class RunOrchestrator extends EventEmitter {
       grew = false;
       for (const candidate of allTasks) {
         if (
-          (candidate.state === "blocked" || candidate.state === "pending") &&
+          (candidate.state === "blocked" ||
+            candidate.state === "pending" ||
+            candidate.state === "ready") &&
           !blockedByFailure.has(candidate.id) &&
           candidate.dependencies.some(
             (depId) => failureSeeds.has(depId) || blockedByFailure.has(depId)
@@ -4431,10 +4433,28 @@ export class RunOrchestrator extends EventEmitter {
         : {}),
     };
 
+    const primaryLang = (deathCertificate?.primaryLanguage ?? "").toLowerCase();
+    const pkgMgr = (deathCertificate?.packageManager ?? "").toLowerCase();
+    const recordedInstallCmd = deathCertificate?.install?.command ?? "";
+    const recordedTestCmd = deathCertificate?.test?.command ?? "";
+    const isPython =
+      primaryLang === "python" ||
+      pkgMgr === "pip" ||
+      pkgMgr === "poetry" ||
+      /\bpip3?\b|\bpoetry\b/.test(recordedInstallCmd) ||
+      /\b(?:pytest|unittest)\b/.test(recordedTestCmd);
+    const normalizedPythonTestCmd =
+      recordedTestCmd && recordedTestCmd !== "not recorded"
+        ? recordedTestCmd.replace(/^python(?=\s)/, "python3")
+        : "python3 -m unittest";
+
     return {
       prompt: async (promptText: string) => {
         chunks.length = 0;
         const beforeTurn = snapshotSpecFiles();
+        const languageReplanRule = isPython
+          ? `5. This is a Python repository — keep Python tooling (e.g. '${normalizedPythonTestCmd}', 'python3 -m unittest', or 'python3 -m pytest'). NEVER invent package.json or 'npm test', and NEVER skip or weaken existing tests (Warden rejects any increase in skipped tests).`
+          : `5. Keep existing tests intact — NEVER skip, delete, or weaken existing tests (Warden rejects any test-weakening edits).`;
         const guidance = parseOptions?.isReplan
           ? [
               promptText,
@@ -4443,6 +4463,7 @@ export class RunOrchestrator extends EventEmitter {
               "2. Put ONLY your additional `- [ ] T<n>. ...` replacement tasks and indented fields (including `- supersedes: <ids>`) inside a single ```markdown ... ``` fence, with NO prose, headings, or trailing `Rules:` section inside the fence.",
               "3. New task IDs must continue after the highest existing task ID and may depend only on merged tasks or earlier tasks in this re-plan batch.",
               "4. Use a single direct command for `- accept:` on every task (do NOT use shell `&&` chains or require files outside the git repository).",
+              languageReplanRule,
             ]
               .filter(Boolean)
               .join("\n\n")
@@ -4453,8 +4474,12 @@ export class RunOrchestrator extends EventEmitter {
               "1. Cite ONLY rule IDs M1 through M6 in `- rules:` (NEVER cite M7 or higher).",
               "2. Put ONLY the `- [ ] T1. ...` task list and indented fields inside a single ```markdown ... ``` fence, with NO prose, headings, or trailing `Rules:` section inside the fence.",
               "3. Every failure listed in the Death Certificate must match at least one task by ruleId, file path, or failure step keyword ('test', 'build', 'install', or 'retry') in the task title.",
-              "4. OVERRIDE REQUIREMENT #3 ABOVE FOR LIVE EXECUTION: Output ONLY actionable code/dependency repair task(s) (prefer a SINGLE 'soul-stitcher' task covering package.json, package-lock.json, and source/test files, or 'bonesetter' ONLY if root manifest/lockfile changes alone make 'npm test' pass). Do NOT include separate no-op 'Grimoire syntax/gate', 'Warden final check', or 'Scribe report' placeholder tasks — RunOrchestrator executes Grimoire, Warden final check, and Scribe report automatically and every task in tasks.md must produce a non-empty git diff.",
-              "5. Use a single direct command for '- accept:' on every task — prefer 'npm test' (do NOT use shell '&&' chains or require non-existent files like 'spec/tasks.md').",
+              isPython
+                ? "4. OVERRIDE REQUIREMENT #3 ABOVE FOR LIVE EXECUTION: This is a Python repository — NEVER create package.json, package-lock.json, or 'npm test'. Output ONLY actionable code/dependency repair task(s) (prefer a SINGLE 'soul-stitcher' task covering requirements*.txt, setup.py, setup.cfg, pyproject.toml, Pipfile, and Python source/test files, or 'bonesetter' ONLY if root Python manifest changes alone make tests pass). Do NOT include separate no-op 'Grimoire syntax/gate', 'Warden final check', or 'Scribe report' placeholder tasks — RunOrchestrator executes Grimoire, Warden final check, and Scribe report automatically and every task in tasks.md must produce a non-empty git diff."
+                : "4. OVERRIDE REQUIREMENT #3 ABOVE FOR LIVE EXECUTION: Output ONLY actionable code/dependency repair task(s) (prefer a SINGLE 'soul-stitcher' task covering package.json, package-lock.json, and source/test files, or 'bonesetter' ONLY if root manifest/lockfile changes alone make 'npm test' pass). Do NOT include separate no-op 'Grimoire syntax/gate', 'Warden final check', or 'Scribe report' placeholder tasks — RunOrchestrator executes Grimoire, Warden final check, and Scribe report automatically and every task in tasks.md must produce a non-empty git diff.",
+              isPython
+                ? `5. Use a single direct Python test command allowed by CommandPolicy for '- accept:' on every task — prefer '${normalizedPythonTestCmd}' (or 'python3 -m unittest' / 'python3 -m pytest'; NEVER 'npm test', NEVER bare 'python', NEVER shell '&&' chains, and NEVER require files outside the git repository).`
+                : "5. Use a single direct command for '- accept:' on every task — prefer 'npm test' (do NOT use shell '&&' chains or require non-existent files like 'spec/tasks.md').",
               "6. Workers execute commands inside sandbox_exec with direct argv only — NEVER plan acceptance criteria that require files outside the git repository.",
             ]
               .filter(Boolean)

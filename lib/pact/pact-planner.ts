@@ -304,6 +304,29 @@ export function buildPlannerPrompt(options: PactPlannerOptions): string {
           .join("\n")
       : "  None";
 
+  const primaryLanguage =
+    typeof (dc as any)?.primaryLanguage === "string" &&
+    (dc as any).primaryLanguage.trim()
+      ? (dc as any).primaryLanguage.trim()
+      : "unknown";
+  const packageManager =
+    typeof (dc as any)?.packageManager === "string" &&
+    (dc as any).packageManager.trim()
+      ? (dc as any).packageManager.trim()
+      : "unknown";
+  const isPython =
+    primaryLanguage.toLowerCase() === "python" ||
+    packageManager.toLowerCase() === "pip" ||
+    packageManager.toLowerCase() === "poetry";
+  const recordedTestCmd =
+    typeof (dc as any)?.test?.command === "string" &&
+    (dc as any).test.command !== "not recorded"
+      ? (dc as any).test.command
+      : "";
+  const acceptExample = isPython
+    ? "python3 -m unittest or python3 -m pytest"
+    : "npm test";
+
   return `# Role: Planner Skeleton
 You are the Planner Skeleton. Your job is to draft the Pact (tasks.md) for Stage 2 (plan -> pact_review).
 The repository suffered death and must be resurrected by Bonesetter and Soul-stitcher.
@@ -311,6 +334,8 @@ The repository suffered death and must be resurrected by Bonesetter and Soul-sti
 ## Workspace Context
 - Repository Path: ${repoPath}
 - Base SHA: ${baseSha}
+- Primary Language: ${primaryLanguage}
+- Package Manager: ${packageManager}${recordedTestCmd ? `\n- Recorded Test Command: ${recordedTestCmd}` : ""}
 
 ## Death Certificate
 - Failure Classes: ${Array.isArray(failureClasses) ? failureClasses.join(", ") : "none"}
@@ -335,7 +360,7 @@ ${signalLines}
      - role: <bonesetter|soul-stitcher>
      - depends: <T0, ... or empty>
      - files: <path1, path2>
-     - accept: <acceptance command e.g. npm test>
+     - accept: <acceptance command e.g. ${acceptExample}>
      - hard: <yes|no>
      - rules: <M1, M2, ...>
 `;

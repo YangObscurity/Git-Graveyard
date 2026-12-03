@@ -29,7 +29,7 @@ export type TaskState =
  */
 export const VALID_TASK_TRANSITIONS: Readonly<Record<TaskState, readonly TaskState[]>> = {
   pending: ["ready", "blocked", "skipped"],
-  ready: ["running", "failed", "abandoned", "skipped"],
+  ready: ["running", "failed", "abandoned", "skipped", "blocked"],
   running: ["in_review", "failed", "abandoned"],
   in_review: ["merged", "rejected"],
   rejected: ["running", "ready", "failed"],
