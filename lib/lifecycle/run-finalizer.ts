@@ -184,8 +184,10 @@ export interface FinalizeRunResult {
 
 /**
  * Resolves all candidate box IDs for a run from inputs and naming conventions.
+ * Cloud list discovery failures are captured in `listError` rather than thrown,
+ * so callers can still destroy explicit box IDs before surfacing the error.
  */
-export async function resolveRunBoxIds(
+async function resolveRunBoxIdsWithListError(
   runId: string,
   backend?: ExecutionBackend | FinalizerExecutionBackend | null,
   options?: {
@@ -196,8 +198,9 @@ export async function resolveRunBoxIds(
     runbox?: Sandbox | string;
     auditbox?: Sandbox | string;
   }
-): Promise<string[]> {
+): Promise<{ ids: string[]; listError?: unknown }> {
   const ids = new Set<string>();
+  let listError: unknown;
 
   // 1. Explicit boxIds
   if (options?.boxIds) {
@@ -274,13 +277,33 @@ export async function resolveRunBoxIds(
       }
     } catch (err) {
       if (backendKind === "docker-cloud-sandbox") {
-        throw err;
+        listError = err;
       }
       // Best-effort list discovery for non-cloud backends
     }
   }
 
-  return Array.from(ids);
+  return { ids: Array.from(ids), listError };
+}
+
+/**
+ * Resolves all candidate box IDs for a run, throwing any captured cloud list error.
+ */
+export async function resolveRunBoxIds(
+  runId: string,
+  backend?: ExecutionBackend | FinalizerExecutionBackend | null,
+  options?: {
+    boxIds?: readonly string[];
+    boxes?:
+      | readonly (string | Sandbox | { id: string })[]
+      | { runbox?: Sandbox | string; auditbox?: Sandbox | string };
+    runbox?: Sandbox | string;
+    auditbox?: Sandbox | string;
+  }
+): Promise<string[]> {
+  const { ids, listError } = await resolveRunBoxIdsWithListError(runId, backend, options);
+  if (listError !== undefined) throw listError;
+  return ids;
 }
 
 /**
@@ -299,7 +322,7 @@ export async function teardownBoxes(
     auditbox?: Sandbox | string;
   }
 ): Promise<string[]> {
-  const targetIds = await resolveRunBoxIds(runId, backend, {
+  const { ids: targetIds, listError } = await resolveRunBoxIdsWithListError(runId, backend, {
     boxIds,
     boxes: options?.boxes,
     runbox: options?.runbox,
@@ -310,6 +333,7 @@ export async function teardownBoxes(
 
   if (!backend) {
     // If no backend instance is configured, record resolved box targets as destroyed
+    if (listError !== undefined) throw listError;
     return targetIds;
   }
 
@@ -345,6 +369,8 @@ export async function teardownBoxes(
       }
     }
   }
+
+  if (listError !== undefined) throw listError;
 
   return destroyed;
 }

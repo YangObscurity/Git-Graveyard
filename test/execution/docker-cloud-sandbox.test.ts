@@ -4472,6 +4472,31 @@ describe("teardownBoxes: real DockerCloudSandboxBackend list failure propagation
     assert.deepEqual(client.destroyed, []);
   });
 
+  it("destroys explicit boxIds before rejecting when the cloud list throws", async () => {
+    class FailingListClient extends FakeCloudClient {
+      override async listSandboxes(): Promise<
+        Array<{ id: string; labels?: Record<string, string> }>
+      > {
+        throw new Error("cloud list unavailable");
+      }
+    }
+    const client = new FailingListClient();
+    const backend = new DockerCloudSandboxBackend({
+      client,
+      probes: allProbesPass(),
+      networkPolicy: buildRunNetworkPolicy("run-list-err-explicit"),
+    });
+
+    await assert.rejects(
+      () =>
+        teardownBoxes(backend, "run-list-err-explicit", ["sandboxes/explicit-1"]),
+      (err: unknown) =>
+        err instanceof Error && /cloud list unavailable/.test(err.message)
+    );
+    // The explicit box must be destroyed even though listing the cloud failed.
+    assert.ok(client.destroyed.includes("sandboxes/explicit-1"));
+  });
+
   it("resolves to [] without destroying synthetic names when listSandboxes is empty", async () => {
     const client = new FakeCloudClient();
     const backend = new DockerCloudSandboxBackend({
