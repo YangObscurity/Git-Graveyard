@@ -62,6 +62,8 @@ export interface LegionRunHeaderProps {
   timelineToggle?: { open: boolean; onToggle: () => void; label?: string };
   /** Optional timeline body rendered below the header when `timelineToggle.open`. */
   timelineSlot?: React.ReactNode;
+  /** Optional ref forwarded to the sticky `<header>` for dynamic height measurement. */
+  headerRef?: React.Ref<HTMLElement>;
 }
 
 const PHASES: readonly string[] = [
@@ -193,6 +195,7 @@ function LegionRunHeaderView({
   canScrollToNeedsYou,
   timelineToggle,
   timelineSlot,
+  headerRef,
 }: LegionRunHeaderProps) {
   const phaseLower = (phase || "queued").toLowerCase();
   const currentPhaseIndex = PHASES.indexOf(phaseLower);
@@ -310,6 +313,7 @@ function LegionRunHeaderView({
 
   return (
     <header
+      ref={headerRef}
       data-ui-element="legion-header"
       data-ui-state={headerUiState}
       className="crypt-panel-engraved rounded-2xl px-4 py-2 sm:px-5 sm:py-2.5 space-y-1.5 text-[var(--fg-bone)] md:sticky md:top-16 z-30"

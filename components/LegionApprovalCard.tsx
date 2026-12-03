@@ -358,7 +358,7 @@ export function LegionApprovalCard({
             type="button"
             onClick={() => onDecision?.(approval.approvalId, "approve_pattern")}
             disabled={buttonsDisabled}
-            aria-label="Approve this pattern for the run"
+            aria-label="Approve pattern for the run"
             title={disabledReason ?? "Approve this pattern for the run"}
             className="crypt-btn-ghost crypt-btn-sm border-[var(--state-risen-border)] text-[var(--state-risen-fg)] whitespace-nowrap shrink-0"
           >

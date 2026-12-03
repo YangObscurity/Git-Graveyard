@@ -322,8 +322,7 @@ export function classifyFailures(
         /connecttimeouterror/i.test(errorText) ||
         /connection timed out/i.test(errorText) ||
         /temporary failure in name resolution/i.test(errorText) ||
-        /name or service not known/i.test(errorText) ||
-        /max retries exceeded/i.test(errorText)
+        /name or service not known/i.test(errorText)
       ) {
         failureClassesSet.add("network_timeout");
         failures.push({

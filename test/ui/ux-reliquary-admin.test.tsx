@@ -2465,7 +2465,7 @@ describe("WCAG 2.5.3 label-content-name-mismatch across UX4 copy and action butt
         );
       }
     }
-    assert.ok(checked >= 6, `expected at least 6 aria-labeled buttons checked, got ${checked}`);
+    assert.ok(checked >= 7, `expected at least 7 aria-labeled buttons checked, got ${checked}`);
   });
 
   it("dynamic Copied and Copy failed states keep aria-label aligned with visible text", async () => {

@@ -152,6 +152,25 @@ export function LegionDashboard({
   const [taskView, setTaskView] = useState<"graph" | "table">("graph");
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const mountLastSeqRef = useRef<number | null>(null);
+  const headerRef = useRef<HTMLElement | null>(null);
+  const [headerHeight, setHeaderHeight] = useState<number>(120);
+
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const update = () => {
+      const rectH =
+        typeof el.getBoundingClientRect === "function"
+          ? el.getBoundingClientRect().height
+          : 0;
+      const h = Math.ceil(rectH || el.offsetHeight || 0);
+      if (h > 0) setHeaderHeight(h);
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   // Live/stage playback synchronization. The header owns the single collapsible
   // timeline; the stage mirrors the same cursor/playing/pacing/speed so both stay
@@ -865,12 +884,15 @@ export function LegionDashboard({
           </div>
 
           {/* Right Column: Sticky Needs you slot + Necromancer Channel */}
-          <div className="lg:col-span-5 space-y-6 min-w-0 lg:sticky lg:top-20 lg:max-h-[calc(100vh-6rem)] lg:overflow-y-auto lg:p-1 lg:-m-1">
+          <div className="lg:col-span-5 space-y-6 min-w-0 lg:sticky lg:top-[calc(4rem+var(--legion-header-h,120px)+0.75rem)] lg:max-h-[calc(100vh-4rem-var(--legion-header-h,120px)-1.5rem)] lg:overflow-y-auto lg:p-1 lg:-m-1">
             <section
               id={needsUserCount > 0 ? "needs-you-slot" : undefined}
               tabIndex={-1}
               data-testid="legion-needs-you"
               aria-label="Needs you"
+              style={{
+                scrollMarginTop: "calc(4rem + var(--legion-header-h, 120px) + 1rem)",
+              }}
               className={`crypt-panel rounded-2xl p-4 sm:p-5 space-y-4 outline-none lg:min-h-[340px] flex flex-col ${
                 needsUserCount > 0
                   ? "border-[var(--arcane-amber-border)] shadow-[var(--shadow-slab),var(--glow-amber)]"
@@ -882,7 +904,7 @@ export function LegionDashboard({
                   <h2 className="t-h3 text-base sm:text-lg font-bold text-[var(--fg-bone)]">
                     Needs you
                   </h2>
-                  {needsUserCount > 0 && (
+                  {phase !== "queued" && needsUserCount > 0 && (
                     <span
                       data-testid="legion-inbox-badge"
                       className="inline-flex items-center px-2 py-0.5 rounded-full border border-[var(--arcane-amber-border)] bg-[var(--arcane-amber-dim)] text-xs font-mono text-[var(--state-wait-fg)] whitespace-nowrap"
@@ -966,10 +988,12 @@ export function LegionDashboard({
       data-ui-variant={isAdmin ? "admin" : "viewer"}
       data-run-id={runId}
       data-run-phase={phase}
+      style={{ "--legion-header-h": `${headerHeight}px` } as React.CSSProperties}
       className="space-y-6 text-[var(--fg-bone)]"
     >
       {/* Run Header */}
       <LegionRunHeader
+        headerRef={headerRef}
         runId={runId}
         phase={phase}
         isReconnecting={reconnecting}

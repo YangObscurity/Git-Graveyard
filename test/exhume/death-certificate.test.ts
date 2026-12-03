@@ -411,4 +411,35 @@ describe("death-certificate: table formatting and persistence", () => {
     assert.equal(excerpt.split("\n").length, 3);
     assert.ok(excerpt.length <= 53); // max 50 plus ellipsis
   });
+
+  test("classifyFailures does not misclassify urllib3 SSLError 'Max retries exceeded' as network_timeout", () => {
+    const sslRes = classifyFailures([
+      {
+        step: "install",
+        command: "pip install -r requirements.txt",
+        status: "failed",
+        exitCode: 1,
+        errorExcerpt:
+          "WARNING: Retrying (Retry(total=0)) after connection broken by 'SSLError(SSLCertVerificationError(1, \"[SSL: CERTIFICATE_VERIFY_FAILED]\"))': /simple/numpy/\nERROR: Could not install packages due to an OSError: HTTPSConnectionPool(host='pypi.org', port=443): Max retries exceeded with url: /simple/numpy/ (Caused by SSLError(SSLCertVerificationError(...)))",
+      },
+    ]);
+    assert.ok(
+      !sslRes.failureClasses.includes("network_timeout"),
+      "SSLError with 'Max retries exceeded' must not be classified as network_timeout"
+    );
+
+    const netRes = classifyFailures([
+      {
+        step: "install",
+        command: "npm ci",
+        status: "failed",
+        exitCode: 1,
+        errorExcerpt: "Error: connect ECONNREFUSED 127.0.0.1:443\nRead timed out\nTemporary failure in name resolution",
+      },
+    ]);
+    assert.ok(
+      netRes.failureClasses.includes("network_timeout"),
+      "genuine ECONNREFUSED / Read timed out / Temporary failure in name resolution still classifies as network_timeout"
+    );
+  });
 });

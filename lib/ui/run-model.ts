@@ -713,9 +713,10 @@ function applyOne(draft: Draft, event: RunEvent) {
       break;
     }
 
-    case "pact.drafted": {
-      // The Planner's draft ends the Planner Skeleton that produced it (see
-      // finishPlannerSkeleton). Other actors (e.g. the Necromancer) do not.
+    case "pact.drafted":
+    case "pact.revised": {
+      // The Planner's draft/revision ends the Planner Skeleton that produced it
+      // (see finishPlannerSkeleton). Other actors (e.g. the Necromancer) do not.
       if ((event.actor ?? "").toLowerCase() === "planner") {
         finishPlannerSkeleton(draft, ts);
       }

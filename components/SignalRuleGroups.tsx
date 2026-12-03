@@ -208,6 +208,14 @@ export function SignalRuleGroups({
           data-testid="rule-groups-empty"
           className="px-1 text-xs text-[var(--fg-ash)]"
         >
+          {empty.map((group) => (
+            <span
+              key={group.ruleId}
+              data-testid={`rule-group-${group.ruleId}`}
+              data-signal-count={0}
+              className="sr-only"
+            />
+          ))}
           {compressRuleIds(empty.map((group) => group.ruleId))}: no signals
           detected
         </p>

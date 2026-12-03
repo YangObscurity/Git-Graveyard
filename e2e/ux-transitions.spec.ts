@@ -319,6 +319,13 @@ test.describe("UX Transitions, Interactive Controls & Reduced Motion", () => {
     await expect(page.getByTestId("replay-stage-pin-indicator")).toHaveCount(0);
 
     // Pin a resident/skeleton in Roster and unpin with Escape
+    const retiredToggle = page.getByTestId("roster-group-toggle-retired");
+    if (
+      (await retiredToggle.count()) > 0 &&
+      (await retiredToggle.getAttribute("aria-expanded")) === "false"
+    ) {
+      await retiredToggle.click();
+    }
     const memberRow = page
       .locator(
         '[data-testid="roster-panel"] [data-testid^="roster-row-"]:not([data-testid="roster-row-necromancer"])'

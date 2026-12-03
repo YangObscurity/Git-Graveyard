@@ -343,7 +343,8 @@ describe("SignalRuleGroups collapse state", () => {
     assert.ok(html.includes('data-testid="rule-groups-empty"'));
     assert.ok(html.includes("M1: no signals detected"));
     assert.ok(!html.includes('data-testid="rule-group-toggle-M1"'));
-    assert.ok(!html.includes('data-testid="rule-group-M1"'));
+    assert.ok(html.includes('data-testid="rule-group-M1"'));
+    assert.ok(html.includes('data-signal-count="0"'));
   });
 });
 
@@ -772,10 +773,28 @@ describe("PactEditor new-task-id focus + done banner", () => {
     );
 
     // D01: Planned tasks appear first inside pact-sheet, above uncovered-failures
-    const taskListIdx = html.indexOf('data-testid="pact-task-list"');
-    const uncoveredIdx = html.indexOf('data-testid="uncovered-failures"');
+    const sheetIdx = html.indexOf('data-testid="pact-sheet"');
+    assert.ok(sheetIdx !== -1, "pact-sheet renders");
+    const sheetStart = html.lastIndexOf("<section", sheetIdx);
+    let sheetDepth = 0;
+    let sheetEnd = -1;
+    const sectionRe = /<\/?section\b/g;
+    sectionRe.lastIndex = sheetStart;
+    let secMatch: RegExpExecArray | null;
+    while ((secMatch = sectionRe.exec(html)) !== null) {
+      if (secMatch[0] === "<section") sheetDepth += 1;
+      else sheetDepth -= 1;
+      if (sheetDepth === 0) {
+        sheetEnd = secMatch.index;
+        break;
+      }
+    }
+    assert.ok(sheetEnd > sheetIdx, "found matching closing </section> for pact-sheet");
+    const sheetHtml = html.slice(sheetStart, sheetEnd);
+    const taskListIdx = sheetHtml.indexOf('data-testid="pact-task-list"');
+    const uncoveredIdx = sheetHtml.indexOf('data-testid="uncovered-failures"');
     assert.ok(taskListIdx !== -1 && uncoveredIdx !== -1);
-    assert.ok(taskListIdx < uncoveredIdx, "pact-task-list must appear before uncovered-failures");
+    assert.ok(taskListIdx < uncoveredIdx, "pact-task-list must appear before uncovered-failures inside pact-sheet");
 
     // D01: Locked requirements are collapsed into the header Mandatory Wards chips (not duplicated inside pact-sheet)
     assert.ok(html.includes('data-testid="pact-locked-requirements-panel"'));

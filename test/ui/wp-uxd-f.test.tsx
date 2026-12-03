@@ -3,11 +3,14 @@ import { describe, it } from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { EventEnvelope } from "@/lib/events/types";
-import {
-  ReplayPlayer,
+import { ReplayPlayer,
   computeNearestContainerScrollTop,
   scrollRowIntoLogContainer,
 } from "@/components/ReplayPlayer";
+import { ReplayStage } from "@/components/replay/ReplayStage";
+import { CryptMap } from "@/components/crypt-map/CryptMap";
+import { buildCryptMap } from "@/lib/ui/crypt-map-model";
+import { REPLAY_STAGE_MULTI_TASK_EVENTS } from "@/lib/debug/ui-fixtures";
 import { HistoryList, type HistoryRunItem } from "@/components/HistoryList";
 import { formatRecentRunDate } from "@/components/RecentRuns";
 import { AdminDashboard } from "@/components/AdminDashboard";
@@ -97,6 +100,37 @@ describe("WP-UXD-F: ReplayPlayer shared grid, sticky transport bar, ended banner
     assert.equal(calls[0].behavior, "smooth");
     // Row top relative to container is 520, bottom is 610 -> 610 - 360 + 32 = 282
     assert.equal(calls[0].top, 282);
+
+    const html = render(<ReplayPlayer runId="run-uxd-f" initialEvents={events} />);
+    assert.ok(html.includes('data-testid="replay-log-fade"'));
+  });
+
+  it("wraps CryptMap header controls and ReplayStage pin indicator safely without clipping", () => {
+    const map = buildCryptMap(
+      REPLAY_STAGE_MULTI_TASK_EVENTS,
+      REPLAY_STAGE_MULTI_TASK_EVENTS.length
+    );
+    const mapHtml = render(
+      <CryptMap
+        map={map}
+        headerPinSlot={
+          <div
+            data-testid="replay-stage-pin-indicator"
+            className="flex flex-wrap items-center gap-2 text-xs font-mono min-w-0 max-w-full"
+          >
+            <span className="min-w-0 max-w-full sm:max-w-[180px] truncate">
+              Pinned: very-long-skeleton-id
+            </span>
+          </div>
+        }
+      />
+    );
+    assert.ok(mapHtml.includes("flex flex-wrap items-center gap-2 min-w-0 max-w-full"));
+
+    const stageHtml = render(
+      <ReplayStage events={REPLAY_STAGE_MULTI_TASK_EVENTS} reducedMotion />
+    );
+    assert.ok(stageHtml.includes("flex flex-wrap items-center gap-2 min-w-0 max-w-full"));
   });
 });
 

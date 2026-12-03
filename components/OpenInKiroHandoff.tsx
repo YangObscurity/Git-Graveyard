@@ -108,28 +108,30 @@ export function OpenInKiroHandoff({
       data-ui-element="open-in-kiro-handoff"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <button
-          type="button"
-          data-testid="open-in-kiro-toggle"
-          aria-expanded={expanded}
-          aria-controls={bodyId}
-          onClick={() => setExpanded((prev) => !prev)}
-          className="flex flex-wrap items-center gap-2.5 text-left cursor-pointer rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] min-w-0 flex-1"
-        >
-          <span aria-hidden="true" className="crypt-chevron inline-block text-ash">
-            ▸
-          </span>
-          <h3 className="text-sm font-semibold text-bone">
-            Open in Kiro Handoff Instructions
-          </h3>
-          <span className="crypt-kiro">
-            <StateGlyph family="kiro" variant="session" />
-            <span>Kiro CLI</span>
-          </span>
-          <span className="text-xs text-dust truncate hidden sm:inline">
-            {plan.owner}/{plan.repo} @ {plan.baseSha.slice(0, 7)}
-          </span>
-        </button>
+        <h3 className="m-0 min-w-0 flex-1">
+          <button
+            type="button"
+            data-testid="open-in-kiro-toggle"
+            aria-expanded={expanded}
+            aria-controls={bodyId}
+            onClick={() => setExpanded((prev) => !prev)}
+            className="flex flex-wrap items-center gap-2.5 text-left cursor-pointer rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] w-full"
+          >
+            <span aria-hidden="true" className="crypt-chevron inline-block text-ash">
+              ▸
+            </span>
+            <span className="text-sm font-semibold text-bone">
+              Open in Kiro Handoff Instructions
+            </span>
+            <span className="crypt-kiro">
+              <StateGlyph family="kiro" variant="session" />
+              <span>Kiro CLI</span>
+            </span>
+            <span className="text-xs text-dust truncate hidden sm:inline">
+              {plan.owner}/{plan.repo} @ {plan.baseSha.slice(0, 7)}
+            </span>
+          </button>
+        </h3>
 
         <button
           type="button"

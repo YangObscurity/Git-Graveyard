@@ -342,7 +342,7 @@ export function Roster({
                 data-open={isRetired ? (retiredOpen ? "true" : "false") : "true"}
                 aria-hidden={isRetired ? !retiredOpen : undefined}
                 inert={isRetired ? !retiredOpen : undefined}
-                className={isRetired ? "crypt-collapse" : undefined}
+                className={isRetired ? "crypt-collapse !mt-0 data-[open=true]:!mt-1.5" : undefined}
               >
                 <div className={isRetired ? "crypt-collapse__inner" : undefined}>
                   <div className="space-y-1.5">

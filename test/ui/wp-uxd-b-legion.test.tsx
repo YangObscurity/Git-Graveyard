@@ -6,7 +6,11 @@ import { createRoot } from "react-dom/client";
 
 import { LegionDashboard } from "@/components/LegionDashboard";
 import { ReplayStage } from "@/components/replay/ReplayStage";
-import { TaskGraph, type TaskNode } from "@/components/TaskGraph";
+import {
+  TaskGraph,
+  computeTaskGraphLayout,
+  type TaskNode,
+} from "@/components/TaskGraph";
 import { LegionApprovalCard } from "@/components/LegionApprovalCard";
 import { LegionAskCard } from "@/components/LegionAskCard";
 import {
@@ -17,7 +21,7 @@ import {
 import { ChannelGraph } from "@/components/channels/ChannelGraph";
 import { buildChannelGraph } from "@/lib/ui/crypt-map-model";
 import { REPLAY_STAGE_MULTI_TASK_EVENTS } from "@/lib/debug/ui-fixtures";
-import type { RunEvent } from "@/lib/ui/run-model";
+import { buildRunView, type RunEvent } from "@/lib/ui/run-model";
 
 function render(el: React.ReactElement): string {
   return renderToStaticMarkup(el);
@@ -165,9 +169,13 @@ describe("WP-UXD-B E08: sticky Needs-you with min-height and roomy Approval/Ask 
     const needsYouIdx = pendingHtml.indexOf('data-testid="legion-needs-you"');
     const tasksIdx = pendingHtml.indexOf('data-testid="legion-task-views"');
     const inboxIdx = pendingHtml.indexOf('data-testid="legion-inbox-badge"');
-    assert.ok(needsYouIdx > -1 && tasksIdx > -1 && inboxIdx > -1);
+    const needsYouCloseIdx = pendingHtml.indexOf("</section>", needsYouIdx);
+    assert.ok(needsYouIdx > -1 && tasksIdx > -1 && inboxIdx > -1 && needsYouCloseIdx > needsYouIdx);
     assert.ok(tasksIdx < needsYouIdx);
-    assert.ok(needsYouIdx < inboxIdx, "inbox badge stays inside Needs-you instead of pushing the 2-col row down");
+    assert.ok(
+      needsYouIdx < inboxIdx && inboxIdx < needsYouCloseIdx,
+      "inbox badge stays inside Needs-you instead of pushing the 2-col row down"
+    );
   });
 
   it("renders ApprovalCard with command, reason, single meta line, nowrap buttons, and Deny-and-lay-to-rest in a menu", () => {
@@ -475,5 +483,54 @@ describe("WP-UXD-B E10: NecromancerChannel scroll fade mask & N-new pill", () =>
       if (prevHtmlEl) Object.defineProperty(globalThis, "HTMLElement", prevHtmlEl);
       (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = prevAct;
     }
+  });
+});
+
+describe("WP-PR86-FIX1: TaskGraph layout fit & pact.revised planner retirement", () => {
+  it("fits 4-col DAG at 1000px and 3-col DAG at 700px inside container content width", () => {
+    const fourColTasks: TaskNode[] = [
+      { taskId: "T1", state: "merged", dependencies: [] },
+      { taskId: "T2", state: "merged", dependencies: ["T1"] },
+      { taskId: "T3", state: "running", dependencies: ["T2"] },
+      { taskId: "T4", state: "pending", dependencies: ["T3"] },
+    ];
+    const threeColTasks: TaskNode[] = fourColTasks.slice(0, 3);
+
+    const fourLayout = computeTaskGraphLayout(fourColTasks, 1000);
+    const threeLayout = computeTaskGraphLayout(threeColTasks, 700);
+    assert.ok(
+      fourLayout.width <= 960,
+      `expected 4-col layout width <= 960 at containerWidth=1000, got ${fourLayout.width}`
+    );
+    assert.ok(
+      threeLayout.width <= 660,
+      `expected 3-col layout width <= 660 at containerWidth=700, got ${threeLayout.width}`
+    );
+  });
+
+  it("finishes the active Planner skeleton when pact.revised is emitted by planner", () => {
+    const events: RunEvent[] = [
+      { seq: 1, ts: 1000, kind: "run.phase", actor: "necromancer", data: { phase: "plan" } },
+      {
+        seq: 2,
+        ts: 2000,
+        kind: "skeleton.raised",
+        actor: "necromancer",
+        skeletonId: "skel-planner-2",
+        data: { role: "planner", taskIds: [] },
+      },
+      {
+        seq: 3,
+        ts: 5000,
+        kind: "pact.revised",
+        actor: "planner",
+        data: { pactVersion: 2, tasks: [{ id: "T1", title: "Retry fix" }] },
+      },
+    ];
+    const view = buildRunView(events);
+    const planner = view.skeletons.find((s) => s.skeletonId === "skel-planner-2");
+    assert.ok(planner, "planner skeleton exists");
+    assert.equal(planner!.state, "done");
+    assert.equal(planner!.endedAt, 5000);
   });
 });

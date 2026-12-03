@@ -246,7 +246,7 @@ export function CommandRow({ row, onViewOutput }: CommandRowProps) {
           <StateGlyph family="fail" />
           <div className="min-w-0">
             <span className="font-semibold block mb-0.5">Execution Finding:</span>
-            <span className={errorOpen ? "" : "line-clamp-3 block"}>
+            <span className={errorOpen ? "" : "line-clamp-3"}>
               {plainErrorMessage}
             </span>
             {errorIsLong && (

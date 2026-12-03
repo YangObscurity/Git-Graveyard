@@ -115,7 +115,7 @@ function ClampedReceipt({ lines }: { lines: string[] }) {
         aria-expanded={expanded}
         className="crypt-btn-ghost crypt-btn-sm text-xs"
       >
-        {expanded ? "Hide full output" : "Show full output"}
+        {expanded ? "Hide captured excerpt" : "Show captured excerpt"}
       </button>
     </div>
   );
@@ -202,6 +202,7 @@ export function DeathCertificateView({
     primaryFailure?.excerpt ||
     finalInstallRow?.errorExcerpt ||
     finalInstallRow?.reason ||
+    primaryFailure?.message ||
     "";
   const primaryErrorLines = primaryErrorText
     ? primaryErrorText.split(/\r?\n/)
@@ -393,22 +394,26 @@ export function DeathCertificateView({
               Certificate Digest (SHA-256)
             </span>
             {certificate.sha256 ? (
-              <button
-                type="button"
-                data-testid="death-certificate-sha256"
-                onClick={handleCopyDigest}
-                title={`Copy ${certificate.sha256} to clipboard`}
-                aria-label={`Copy certificate digest ${certificate.sha256} to clipboard`}
-                className="group inline-flex items-start gap-2 text-left text-xs text-[var(--fg-bone)] font-mono break-all cursor-pointer rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
-              >
-                <span className="break-all">{certificate.sha256}</span>
-                <span
-                  aria-hidden="true"
-                  className="shrink-0 text-[var(--fg-ash)] group-hover:text-[var(--state-risen-fg)]"
+              <>
+                <button
+                  type="button"
+                  data-testid="death-certificate-sha256"
+                  onClick={handleCopyDigest}
+                  title={`Copy ${certificate.sha256} to clipboard`}
+                  className="group inline-flex items-start gap-2 text-left text-xs text-[var(--fg-bone)] font-mono break-all cursor-pointer rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
                 >
-                  {digestCopied ? "Copied" : "Copy"}
+                  <span className="sr-only">Copy certificate digest </span>
+                  <span className="break-all">{certificate.sha256}</span>
+                  <span
+                    className="shrink-0 text-[var(--fg-ash)] group-hover:text-[var(--state-risen-fg)]"
+                  >
+                    {digestCopied ? "Copied" : "Copy"}
+                  </span>
+                </button>
+                <span role="status" aria-live="polite" className="sr-only">
+                  {digestCopied ? "Certificate digest copied to clipboard" : ""}
                 </span>
-              </button>
+              </>
             ) : (
               <span
                 data-testid="death-certificate-sha256"

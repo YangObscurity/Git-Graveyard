@@ -679,13 +679,13 @@ export function ReplayStage({
   const pinIndicatorSlot = pinnedSkeletonId ? (
     <div
       data-testid="replay-stage-pin-indicator"
-      className={`flex items-center gap-2 text-xs font-mono ${
+      className={`flex flex-wrap items-center gap-2 text-xs font-mono min-w-0 max-w-full ${
         reducedMotion ? "" : "crypt-enter"
       }`.trim()}
     >
       <span
         title={`Pinned: ${pinnedSkeletonId}`}
-        className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border border-[var(--arcane-amber-border)] bg-[var(--arcane-amber-dim)] text-[var(--state-wait-fg)] max-w-[180px] truncate"
+        className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border border-[var(--arcane-amber-border)] bg-[var(--arcane-amber-dim)] text-[var(--state-wait-fg)] min-w-0 max-w-full sm:max-w-[180px] truncate"
       >
         Pinned: {pinnedSkeletonId}
       </span>

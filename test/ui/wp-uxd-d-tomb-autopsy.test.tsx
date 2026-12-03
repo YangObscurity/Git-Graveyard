@@ -308,15 +308,30 @@ describe("WP-UXD-D C01: install failure is one statement with folded chips", () 
       />
     );
     const bannerIdx = html.indexOf('data-testid="install-failure-primary"');
-    const chipIdx = html.indexOf('data-testid="failure-class-chip"');
-    const tableIdx = html.indexOf('data-testid="death-certificate-table"');
     assert.ok(bannerIdx >= 0, "the install-failure banner renders");
+    const bannerOpenStart = html.lastIndexOf("<div", bannerIdx);
+    assert.ok(bannerOpenStart >= 0);
+    let depth = 0;
+    let bannerCloseIdx = -1;
+    const divRe = /<\/?div\b/g;
+    divRe.lastIndex = bannerOpenStart;
+    let divMatch: RegExpExecArray | null;
+    while ((divMatch = divRe.exec(html)) !== null) {
+      if (divMatch[0] === "<div") depth += 1;
+      else depth -= 1;
+      if (depth === 0) {
+        bannerCloseIdx = divMatch.index;
+        break;
+      }
+    }
+    assert.ok(bannerCloseIdx > bannerIdx, "found matching closing </div> for install-failure-primary");
+    const chipIdx = html.indexOf('data-testid="failure-class-chip"');
     assert.ok(
-      chipIdx > bannerIdx && chipIdx < tableIdx,
-      "failure-class chips render inside the banner, before the steps table"
+      chipIdx > bannerIdx && chipIdx < bannerCloseIdx,
+      "failure-class chips render strictly inside the install-failure-primary banner"
     );
     assert.ok(!html.includes("Diagnosed Failure Classes"));
-    assert.ok(html.includes("Show full output"));
+    assert.ok(html.includes("Show captured excerpt"));
   });
 
   it("still shows failure classes for non-install failures", () => {

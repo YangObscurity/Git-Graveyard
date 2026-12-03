@@ -248,7 +248,7 @@ export function LegionAskCard({
                   type="button"
                   disabled={controlsDisabled}
                   onClick={() => send(option)}
-                  className="crypt-btn-ghost crypt-btn-sm whitespace-nowrap"
+                  className="crypt-btn-ghost crypt-btn-sm max-w-full whitespace-normal break-words text-left"
                 >
                   {option}
                 </button>

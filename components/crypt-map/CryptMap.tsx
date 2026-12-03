@@ -176,19 +176,23 @@ export function CryptMap({
     wellSize.width > 0 &&
     wellSize.height > 0 &&
     (layout.height > wellSize.height || layout.width > wellSize.width);
-  const fitScale =
-    fitToView && wellSize.width > 0 && wellSize.height > 0
+  const rawScale =
+    layout.width > 0 && layout.height > 0
       ? Math.min(
-          1,
-          Math.max(
-            0.25,
-            Math.min(
-              (wellSize.width - 16) / layout.width,
-              (wellSize.height - 16) / layout.height
-            )
-          )
+          (wellSize.width - 16) / layout.width,
+          (wellSize.height - 16) / layout.height
         )
       : 1;
+  const fitScale =
+    fitToView && wellSize.width > 0 && wellSize.height > 0
+      ? Math.min(1, Math.max(0.05, rawScale))
+      : 1;
+  const fitOverflows =
+    fitToView &&
+    wellSize.width > 0 &&
+    wellSize.height > 0 &&
+    (layout.width * fitScale > wellSize.width - 16 ||
+      layout.height * fitScale > wellSize.height - 16);
 
   useEffect(() => {
     const el = wellRef.current;
@@ -450,7 +454,7 @@ export function CryptMap({
             Task plots, active residents, and live handoffs around the Altar.
           </p>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
           {headerPinSlot}
           {(overflowsWell || fitToView) && (
             <button
@@ -477,7 +481,11 @@ export function CryptMap({
           ref={wellRef}
           onScroll={handleWellScroll}
           className={`w-full flex-1 min-h-0 ${
-            fitToView ? "overflow-hidden flex items-center justify-center p-2" : "overflow-auto"
+            fitToView
+              ? fitOverflows
+                ? "overflow-auto flex items-start justify-start p-2"
+                : "overflow-hidden flex items-center justify-center p-2"
+              : "overflow-auto"
           }`}
         >
           {fitToView && fitScale < 1 ? (
@@ -491,7 +499,7 @@ export function CryptMap({
               {canvasElement}
             </div>
           ) : (
-            <div className="min-h-full min-w-full flex items-center justify-center p-2">
+            <div className="min-h-full min-w-full w-max flex items-center justify-center p-2">
               {canvasElement}
             </div>
           )}

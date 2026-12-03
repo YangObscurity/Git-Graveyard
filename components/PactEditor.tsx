@@ -1738,6 +1738,7 @@ export function PactEditor({
               key={item.key}
               data-testid={`locked-req-${item.key}`}
               title={item.reason}
+              aria-label={`${item.name} (required check, cannot be removed): ${item.reason}`}
               tabIndex={0}
               className="crypt-tag crypt-tag--wait cursor-help focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
             >
@@ -1748,6 +1749,22 @@ export function PactEditor({
           <span className="ml-auto text-ash tabular-nums text-xs">
             {activeTaskCount} / {tasks.length} tasks active
           </span>
+          <details
+            data-testid="pact-locked-reasons-disclosure"
+            className="w-full text-xs text-ash pt-1"
+          >
+            <summary className="cursor-pointer select-none hover:text-bone focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] rounded inline-block">
+              Why these wards are locked
+            </summary>
+            <ul className="mt-1.5 space-y-1 pl-4 list-disc">
+              {nonRemovableCheck.map((item) => (
+                <li key={item.key}>
+                  <span className="text-parchment font-medium">{item.name}:</span>{" "}
+                  <span>{item.reason}</span>
+                </li>
+              ))}
+            </ul>
+          </details>
         </div>
       </div>
 

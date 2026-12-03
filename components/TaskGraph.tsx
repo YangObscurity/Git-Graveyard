@@ -69,7 +69,7 @@ function hasAnyDependencyEdge(tasks: readonly TaskNode[]): boolean {
   return tasks.some((t) => t.dependencies.some((dep) => ids.has(dep) && dep !== t.taskId));
 }
 
-function layout(
+export function computeTaskGraphLayout(
   tasks: TaskNode[],
   containerWidth: number
 ): { positioned: Positioned[]; width: number; height: number; nodeWidth: number } {
@@ -90,23 +90,64 @@ function layout(
   }
 
   const numCols = maxDepth + 1;
-  const innerWidth = Math.max(440, containerWidth - 40);
+  const gaps = Math.max(0, numCols - 1);
+  const contentWidth = Math.max(240, containerWidth - 40);
+  const availableTrack = Math.max(0, contentWidth - PADDING * 2);
+  const minNode = 200;
+  const maxNode = 248;
   const minGap = 44;
   const maxGap = 140;
-  const nodeWidth =
-    numCols <= 4
-      ? Math.min(
-          248,
-          Math.max(200, Math.floor((innerWidth - (numCols - 1) * minGap) / numCols))
-        )
-      : NODE_WIDTH;
-  const colGap =
-    numCols > 1
-      ? Math.min(
-          maxGap,
-          Math.max(minGap, Math.floor((innerWidth - numCols * nodeWidth) / (numCols - 1)))
-        )
-      : COL_GAP;
+
+  let nodeWidth: number;
+  let colGap: number;
+
+  if (numCols <= 4) {
+    if (availableTrack >= numCols * minNode + gaps * minGap) {
+      nodeWidth = Math.min(
+        maxNode,
+        Math.max(minNode, Math.floor((availableTrack - gaps * minGap) / numCols))
+      );
+      colGap =
+        numCols > 1
+          ? Math.min(
+              maxGap,
+              Math.max(minGap, Math.floor((availableTrack - numCols * nodeWidth) / gaps))
+            )
+          : COL_GAP;
+    } else if (availableTrack >= numCols * 140 + gaps * 20) {
+      if (gaps > 0) {
+        const maxGapForFloorNode = Math.floor((availableTrack - numCols * 140) / gaps);
+        colGap = Math.max(
+          20,
+          Math.min(
+            minGap,
+            maxGapForFloorNode,
+            Math.floor((availableTrack * minGap) / (numCols * minNode + gaps * minGap))
+          )
+        );
+        nodeWidth = Math.min(
+          maxNode,
+          Math.max(140, Math.floor((availableTrack - gaps * colGap) / numCols))
+        );
+      } else {
+        colGap = COL_GAP;
+        nodeWidth = Math.min(maxNode, Math.max(140, availableTrack));
+      }
+    } else {
+      nodeWidth = 140;
+      colGap = 20;
+    }
+  } else {
+    nodeWidth = NODE_WIDTH;
+    colGap =
+      numCols > 1
+        ? Math.min(
+            maxGap,
+            Math.max(minGap, Math.floor((availableTrack - numCols * nodeWidth) / gaps))
+          )
+        : COL_GAP;
+  }
+
   const maxBandH = Math.max(1, maxRows) * NODE_HEIGHT + Math.max(0, maxRows - 1) * ROW_GAP;
 
   const positioned: Positioned[] = [];
@@ -127,10 +168,12 @@ function layout(
   return {
     positioned,
     nodeWidth,
-    width: PADDING * 2 + numCols * nodeWidth + Math.max(0, numCols - 1) * colGap,
+    width: PADDING * 2 + numCols * nodeWidth + gaps * colGap,
     height: PADDING * 2 + maxBandH,
   };
 }
+
+const layout = computeTaskGraphLayout;
 
 function verdictToneClass(verdict?: string | null): string {
   const v = (verdict ?? "").toLowerCase();

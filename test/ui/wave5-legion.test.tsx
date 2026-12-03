@@ -83,7 +83,24 @@ function createMinimalDomEnv() {
     nodeName: string;
     localName: string;
     namespaceURI = "http://www.w3.org/1999/xhtml";
-    style: Record<string, string> = {};
+    style: {
+      [key: string]: unknown;
+      setProperty(name: string, val: string): void;
+      removeProperty(name: string): string;
+      getPropertyValue(name: string): string;
+    } = {
+      setProperty(name: string, val: string) {
+        this[name] = String(val);
+      },
+      removeProperty(name: string) {
+        const prev = typeof this[name] === "string" ? this[name] : "";
+        delete this[name];
+        return prev;
+      },
+      getPropertyValue(name: string) {
+        return typeof this[name] === "string" ? this[name] : "";
+      },
+    };
     attributes = new Map<string, string>();
     listeners = new Map<string, Set<Listener>>();
     disabled = false;
