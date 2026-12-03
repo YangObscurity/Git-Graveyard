@@ -7,7 +7,7 @@ import { describe, it } from "node:test";
 import { classifyCommand } from "../../lib/gateway/command-policy";
 import { runGrimoireBaseAnalysis } from "../../lib/exhume/triage";
 import { createDeathCertificate } from "../../lib/exhume/death-certificate";
-import { buildPlannerPrompt, synthesizeDefaultPact } from "../../lib/pact/pact-planner";
+import { buildPlannerPrompt, synthesizeDefaultPact, verifyDeathCertificateCoverage } from "../../lib/pact/pact-planner";
 import {
   RunOrchestrator,
 } from "../../lib/orchestrator/run-orchestrator";
@@ -191,6 +191,27 @@ describe("Python resurrection, Grimoire hydration, CommandPolicy, and Scheduler 
     assert.equal(py3ScriptPact.tasks[0].accept, "python3 tests/run_tests.py");
     assert.equal(py3ScriptPact.tasks[0].role, "soul-stitcher");
     assert.deepEqual(py3ScriptPact.tasks[0].files, ["main.py"]);
+
+    const cmdOnlyDc = {
+      ...py3ScriptDc,
+      failures: [
+        {
+          stage: "build",
+          step: "build",
+          ref: "cmd:build-timeout",
+          message: "Command timed out: npm run compile",
+        },
+      ],
+    };
+    const cmdOnlyPact = synthesizeDefaultPact({
+      runId: "run-cmd-only",
+      deathCertificate: cmdOnlyDc as any,
+      repoPath: "/tmp/repo",
+      baseSha: py3ScriptDc.baseSha,
+    });
+    assert.match(cmdOnlyPact.tasks[0].title, /\bbuild\b/i);
+    const cov = verifyDeathCertificateCoverage(cmdOnlyPact.tasks, cmdOnlyDc as any);
+    assert.equal(cov.ok, true);
 
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "live-py-planner-"));
     const host = new RuntimeHost({

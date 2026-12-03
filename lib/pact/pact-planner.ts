@@ -725,10 +725,17 @@ export function synthesizeDefaultPact(options: PactPlannerOptions): {
     const defaultForFailure =
       stage === "install" || stage === "retry" ? defaultManifestFile : defaultSourceFile;
     const file = rawFile ?? defaultForFailure;
-    const desc =
+    const rawDesc =
       (f.description as string | undefined) ??
       (f.message as string | undefined) ??
       `Fix ${ruleId ?? stage ?? "test"} failure in ${file}`;
+    const desc =
+      stage &&
+      !new RegExp(`\\b${stage.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(
+        rawDesc
+      )
+        ? `Fix ${stage}: ${rawDesc}`
+        : rawDesc;
     const isBonesetter = isBonesetterWritablePath(file);
     const role: PactRole = isBonesetter ? "bonesetter" : "soul-stitcher";
     const depends = taskCounter > 2 ? [`T${taskCounter - 2}`] : [];
