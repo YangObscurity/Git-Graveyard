@@ -65,7 +65,14 @@ const HOST_SYNC_EXCLUDED_DIRS = new Set([
  * Upper bound on a single host -> sandbox mirror step. A stalled remote
  * filesystem must not hang a run indefinitely.
  */
-export const DEFAULT_HOST_SYNC_TIMEOUT_MS = 60_000;
+export const DEFAULT_HOST_SYNC_TIMEOUT_MS = 180_000;
+/**
+ * Default maximum number of concurrent file uploads during a single host ->
+ * sandbox mirror step. Multi-file repositories (e.g. >200 files) make two
+ * remote calls per file (`mkdir` + `write`), so bounding concurrency to 8 cuts
+ * wall-clock sync time sharply without flooding the client transport.
+ */
+export const DEFAULT_HOST_SYNC_CONCURRENCY = 8;
 
 /**
  * Default environment variables merged into every created cloud sandbox spec.
@@ -561,6 +568,11 @@ export interface DockerCloudSandboxBackendOptions {
    * `DEFAULT_HOST_SYNC_TIMEOUT_MS`; tests use a small value.
    */
   syncTimeoutMs?: number;
+  /**
+   * Maximum concurrent file uploads during a host -> sandbox sync step.
+   * Defaults to `DEFAULT_HOST_SYNC_CONCURRENCY`.
+   */
+  syncConcurrency?: number;
 }
 /**
  * Validates that a command payload is a non-empty argv array of non-empty
@@ -803,6 +815,8 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
   private readonly dirtyPaths = new Map<string, Set<string>>();
   /** Timeout applied to a single host -> sandbox mirror step. */
   private readonly syncTimeoutMs: number;
+  /** Bounded worker-pool size for host -> sandbox file uploads. */
+  private readonly syncConcurrency: number;
 
   constructor(options: DockerCloudSandboxBackendOptions) {
     if (!options || !options.client) {
@@ -810,6 +824,12 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
     }
     this.options = options;
     this.syncTimeoutMs = options.syncTimeoutMs ?? DEFAULT_HOST_SYNC_TIMEOUT_MS;
+    this.syncConcurrency =
+      typeof options.syncConcurrency === "number" &&
+      Number.isFinite(options.syncConcurrency) &&
+      options.syncConcurrency >= 1
+        ? Math.floor(options.syncConcurrency)
+        : DEFAULT_HOST_SYNC_CONCURRENCY;
     this.execGuard = this.buildExecGuard();
   }
 
@@ -1107,52 +1127,79 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
             await removeFile.call(this.options.client, id, parent);
           }
         }
-        // Upload one file at a time. Each file's bytes are read ONCE, hashed,
-        // and offered to `syncIn` through a 1-entry worktree whose readFile
-        // returns those exact bytes, so peak extra memory is bounded to a single
-        // file and the recorded SHA-256 always matches what is written. The
-        // bytes become collectable as soon as the upload resolves.
-        for (const entry of currentEntries) {
-          const relPath = entry.path;
-          const size = typeof entry.size === "number" ? entry.size : 0;
-          const mtimeMs = typeof entry.mtimeMs === "number" ? entry.mtimeMs : 0;
-          const bytes = await host.readFile(relPath);
-          const hash = crypto
-            .createHash("sha256")
-            .update(Buffer.from(bytes))
-            .digest("hex");
-          const mode =
-            typeof entry.mode === "number" ? entry.mode & 0o777 : undefined;
-          nextStates.set(relPath, { size, mtimeMs, hash, mode });
-          const recorded = previous.get(relPath);
-          // A path left dirty by a failed earlier step is always re-offered,
-          // even when its hash did not change since that attempt. A POSIX mode
-          // change (e.g. a host `chmod +x`) also forces a re-upload even when
-          // the bytes are byte-for-byte identical.
-          if (
-            !recorded ||
-            recorded.hash !== hash ||
-            recorded.mode !== mode ||
-            dirty.has(relPath)
-          ) {
-            touchedPaths.add(relPath);
-            const single: HostWorktree = {
-              root: host.root,
-              listFiles: async () => [{ ...entry, size, mtimeMs }],
-              readFile: async () => bytes,
-              writeFile: (innerRel: string, data: Uint8Array | string) =>
-                host.writeFile(innerRel, data),
-            };
-            const result = await syncIn(single, this.transportFor(id));
-            if (!result.ok) {
-              const detail = result.rejected
-                .map((r) => `${r.path}: ${r.reason}`)
-                .join("; ");
-              throw new Error(
-                `Host worktree sync rejected ${result.rejected.length} path(s): ${detail}`
-              );
+        // Upload up to `this.syncConcurrency` changed/new/dirty files in
+        // parallel. Each file's bytes are read ONCE, hashed, and offered to
+        // `syncIn` through a 1-entry worktree whose readFile returns those
+        // exact bytes, so peak extra memory is bounded to at most
+        // `this.syncConcurrency` files in flight and the recorded SHA-256
+        // always matches what is written.
+        let nextIdx = 0;
+        let hasError = false;
+        let firstError: unknown;
+        const workerCount = Math.min(this.syncConcurrency, currentEntries.length);
+        const uploadWorker = async (): Promise<void> => {
+          while (!hasError) {
+            const idx = nextIdx;
+            if (idx >= currentEntries.length) return;
+            nextIdx += 1;
+            const entry = currentEntries[idx];
+            const relPath = entry.path;
+            const size = typeof entry.size === "number" ? entry.size : 0;
+            const mtimeMs = typeof entry.mtimeMs === "number" ? entry.mtimeMs : 0;
+            try {
+              const bytes = await host.readFile(relPath);
+              const hash = crypto
+                .createHash("sha256")
+                .update(Buffer.from(bytes))
+                .digest("hex");
+              const mode =
+                typeof entry.mode === "number" ? entry.mode & 0o777 : undefined;
+              const recorded = previous.get(relPath);
+              // A path left dirty by a failed earlier step is always re-offered,
+              // even when its hash did not change since that attempt. A POSIX mode
+              // change (e.g. a host `chmod +x`) also forces a re-upload even when
+              // the bytes are byte-for-byte identical.
+              if (
+                !recorded ||
+                recorded.hash !== hash ||
+                recorded.mode !== mode ||
+                dirty.has(relPath)
+              ) {
+                touchedPaths.add(relPath);
+                const single: HostWorktree = {
+                  root: host.root,
+                  listFiles: async () => [{ ...entry, size, mtimeMs }],
+                  readFile: async () => bytes,
+                  writeFile: (innerRel: string, data: Uint8Array | string) =>
+                    host.writeFile(innerRel, data),
+                };
+                const result = await syncIn(single, this.transportFor(id));
+                if (!result.ok) {
+                  const detail = result.rejected
+                    .map((r) => `${r.path}: ${r.reason}`)
+                    .join("; ");
+                  throw new Error(
+                    `Host worktree sync rejected ${result.rejected.length} path(s): ${detail}`
+                  );
+                }
+              }
+              nextStates.set(relPath, { size, mtimeMs, hash, mode });
+            } catch (err) {
+              if (!hasError) {
+                hasError = true;
+                firstError = err;
+              }
+              return;
             }
           }
+        };
+        if (workerCount > 0) {
+          await Promise.all(
+            Array.from({ length: workerCount }, () => uploadWorker())
+          );
+        }
+        if (hasError) {
+          throw firstError;
         }
         for (const relPath of removedAfterUpload) {
           if (removeFile) {
