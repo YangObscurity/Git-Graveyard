@@ -10,7 +10,7 @@ import { elapsedSeconds as runElapsedSeconds } from "@/lib/ui/run-model";
 import { announceRunPhase } from "@/lib/ui/run-phase-bus";
 import { describeOutcome, routes } from "@/lib/ui/run-routes";
 import { useRunStream } from "@/lib/ui/use-run-stream";
-import { CommandRow } from "./CommandRow";
+import { CommandRow, type CommandRowItem } from "./CommandRow";
 import { DeathCertificateView } from "./DeathCertificateView";
 import { Mascot } from "./ui/Mascot";
 import { StateGlyph } from "./ui/StateGlyph";
@@ -44,6 +44,50 @@ function formatClock(seconds: number): string {
   const mins = Math.floor(seconds / 60);
   const secs = seconds % 60;
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+/**
+ * The recorded commands are already summarised by the Death Certificate's
+ * steps table, so they collapse behind one "Run log (N steps)" row by default
+ * and expand on demand. Exported so the disclosure can be unit tested.
+ */
+export function RunLogDisclosure({ rows }: { rows: readonly CommandRowItem[] }) {
+  const [open, setOpen] = useState(false);
+  const count = rows.length;
+  return (
+    <div data-testid="exhume-recorded-commands" className="crypt-well p-3">
+      <button
+        type="button"
+        data-testid="exhume-run-log-toggle"
+        aria-expanded={open}
+        aria-controls="exhume-recorded-commands-body"
+        onClick={() => setOpen((value) => !value)}
+        className="flex w-full items-center justify-between gap-2 text-xs font-semibold text-[var(--fg-bone)] cursor-pointer rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+      >
+        <span>
+          Run log ({count} {count === 1 ? "step" : "steps"})
+        </span>
+        <span aria-hidden="true" className="crypt-chevron inline-block">
+          ▸
+        </span>
+      </button>
+      <div
+        id="exhume-recorded-commands-body"
+        data-open={open ? "true" : "false"}
+        aria-hidden={!open}
+        inert={!open}
+        className="crypt-collapse"
+      >
+        <div className="crypt-collapse__inner">
+          <div className="space-y-2 pt-3">
+            {rows.map((cmd) => (
+              <CommandRow key={cmd.id} row={cmd} />
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 export function ExhumeView({
@@ -274,48 +318,55 @@ export function ExhumeView({
       data-ui-element="exhume-view"
       data-ui-state={exhumeUiState}
       data-run-id={runId ?? undefined}
-      className={`crypt-panel p-6 font-mono text-xs space-y-6 transition-colors scroll-mt-24 ${panelAccentClass}`.trim()}
+      className={`font-mono text-xs space-y-6 transition-colors scroll-mt-24 ${
+        stage === "certificate_ready"
+          ? ""
+          : `crypt-panel p-6 ${panelAccentClass}`
+      }`.trim()}
     >
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[var(--border-hairline)]">
-        <div className="flex items-start gap-3.5 min-w-0">
-          <Mascot role="exhumer" size={44} state={mascotState} />
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h2 className="text-base font-bold text-[var(--fg-bone)]">
-                Live Exhume &amp; Death Certificate
-              </h2>
-              <StatusPill
-                tone={stagePillProps.tone}
-                pulse={stagePillProps.pulse}
-                label={stagePillProps.label}
-              />
+      {/* Once the certificate exists it becomes the card, so the outer title
+          and description are dropped to avoid a second, near-identical title. */}
+      {stage !== "certificate_ready" && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[var(--border-hairline)]">
+          <div className="flex items-start gap-3.5 min-w-0">
+            <Mascot role="exhumer" size={44} state={mascotState} />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h2 className="text-base font-bold text-[var(--fg-bone)]">
+                  Live Exhume &amp; Death Certificate
+                </h2>
+                <StatusPill
+                  tone={stagePillProps.tone}
+                  pulse={stagePillProps.pulse}
+                  label={stagePillProps.label}
+                />
+              </div>
+              <p className="text-[var(--fg-ash)] text-xs mt-1">
+                Sandbox verification of real install, build, and test behavior.
+              </p>
             </div>
-            <p className="text-[var(--fg-ash)] text-xs mt-1">
-              Sandbox verification of real install, build, and test behavior.
-            </p>
           </div>
-        </div>
 
-        {/* Elapsed clock while running or recorded */}
-        {(stage === "running" ||
-          (stage === "certificate_ready" && elapsedSeconds > 0)) && (
-          <div
-            data-testid="exhume-elapsed-clock"
-            className="crypt-well px-3 py-1.5 flex items-center gap-2 text-[var(--fg-parchment)] shrink-0"
-          >
-            <span className="text-[var(--fg-ash)] text-xs">Elapsed:</span>
-            <span
-              className={`text-sm font-bold tabular-nums ${
-                stage === "running"
-                  ? "text-[var(--state-wait-fg)]"
-                  : "text-[var(--fg-bone)]"
-              }`}
+          {/* Elapsed clock while running */}
+          {stage === "running" && (
+            <div
+              data-testid="exhume-elapsed-clock"
+              className="crypt-well px-3 py-1.5 flex items-center gap-2 text-[var(--fg-parchment)] shrink-0"
             >
-              {formatClock(elapsedSeconds)}
-            </span>
-          </div>
-        )}
-      </div>
+              <span className="text-[var(--fg-ash)] text-xs">Elapsed:</span>
+              <span
+                className={`text-sm font-bold tabular-nums ${
+                  stage === "running"
+                    ? "text-[var(--state-wait-fg)]"
+                    : "text-[var(--fg-bone)]"
+                }`}
+              >
+                {formatClock(elapsedSeconds)}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Stage 1: IDLE - Requirement 35.9 & 35.10 */}
       {stage === "idle" && (
@@ -531,11 +582,29 @@ export function ExhumeView({
             </button>
           </div>
 
-          {/* List of Command Rows inside recessed probe log pane */}
-          <div className="crypt-well p-3 space-y-2 max-h-96 overflow-y-auto">
+          {/* List of Command Rows inside recessed probe log pane. The pane
+              reserves the height of four rows from the first frame so the
+              placeholder never swaps into a taller list and shifts the page. */}
+          <div
+            className="crypt-well p-3 space-y-2 max-h-96 overflow-y-auto min-h-[15rem]"
+            aria-busy={commandRows.length === 0}
+          >
             {commandRows.length === 0 ? (
-              <div className="text-xs text-[var(--fg-ash)] p-4 text-center">
-                Waiting for sandbox to initialize...
+              <div data-testid="exhume-skeleton-rows" className="space-y-2">
+                <div aria-hidden="true" className="space-y-2">
+                  {[0, 1, 2, 3].map((i) => (
+                    <div
+                      key={i}
+                      className="h-12 rounded-[var(--radius-well)] border border-dashed border-[var(--border-hairline)] bg-[var(--bg-crypt)]"
+                    />
+                  ))}
+                </div>
+                <p
+                  role="status"
+                  className="text-xs text-[var(--fg-ash)] p-1 text-center"
+                >
+                  Waiting for sandbox to initialize...
+                </p>
               </div>
             ) : (
               commandRows.map((cmd) => <CommandRow key={cmd.id} row={cmd} />)
@@ -549,16 +618,23 @@ export function ExhumeView({
       {/* Stage 4: CERTIFICATE READY - Requirement 35.13 */}
       {stage === "certificate_ready" && certificate && (
         <div className="crypt-enter space-y-6">
-          {commandRows.length > 0 && (
-            <div
-              data-testid="exhume-recorded-commands"
-              className="crypt-well p-3 space-y-2 max-h-96 overflow-y-auto"
+          {/* The live commands are already recorded in the certificate's steps
+              table, so they stay available behind one disclosure row. */}
+          {commandRows.length > 0 && <RunLogDisclosure rows={commandRows} />}
+
+          {/* Cue that the certificate is below the fold, and that it clears the
+              sticky header when followed. */}
+          <div className="sticky top-24 z-20 self-start">
+            <a
+              href="#death-certificate-view"
+              data-testid="certificate-ready-pill"
+              className="crypt-btn-primary crypt-btn-sm text-xs rounded-xl shadow-lg inline-flex items-center gap-2"
             >
-              {commandRows.map((cmd) => (
-                <CommandRow key={cmd.id} row={cmd} />
-              ))}
-            </div>
-          )}
+              <StateGlyph family="risen" variant="check" className="text-white" />
+              <span>Certificate ready ↓</span>
+            </a>
+          </div>
+
           <DeathCertificateView
             certificate={certificate}
             runId={runId || undefined}

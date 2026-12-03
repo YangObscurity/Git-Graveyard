@@ -24,6 +24,12 @@ export interface CryptMapProps {
   brieflyWorkingId?: string | null;
   recentlyMergedPlotIds?: ReadonlySet<string>;
   altarBumpKey?: number;
+  /** Optional pin badge + clear button rendered inside the Crypt map header. */
+  headerPinSlot?: React.ReactNode;
+  /** Shows the compact pin-focus tooltip cue in the Crypt map header. */
+  showPinHint?: boolean;
+  /** Optional intro preview status badge shown only during the 10s intro. */
+  introNotice?: string | null;
 }
 
 /** Resolves which skeleton id a click inside a CryptPlot slot should pin/unpin. */
@@ -38,7 +44,7 @@ export function resolvePlotClickTargetId(
 }
 
 const DEFAULT_CRYPT_WIDTH = 720;
-const MIN_CRYPT_HEIGHT = 420;
+const MIN_CRYPT_HEIGHT = 380;
 
 export function CryptMap({
   map,
@@ -52,20 +58,34 @@ export function CryptMap({
   brieflyWorkingId = null,
   recentlyMergedPlotIds,
   altarBumpKey = 0,
+  headerPinSlot,
+  showPinHint = false,
+  introNotice = null,
 }: CryptMapProps) {
   const wellRef = useRef<HTMLDivElement | null>(null);
   const sectionRef = useRef<HTMLElement | null>(null);
   const needsYouFocusedRef = useRef(false);
   const [measuredWidth, setMeasuredWidth] = useState<number>(DEFAULT_CRYPT_WIDTH);
+  const [wellSize, setWellSize] = useState<{ width: number; height: number }>({
+    width: 0,
+    height: 0,
+  });
+  const [fitToView, setFitToView] = useState<boolean>(false);
+  const [canScrollDown, setCanScrollDown] = useState<boolean>(false);
 
   useEffect(() => {
     const el = wellRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
     const update = () => {
       const w = Math.floor(el.clientWidth);
+      const h = Math.floor(el.clientHeight);
       if (w > 0) {
         setMeasuredWidth(Math.max(540, w));
       }
+      if (w > 0 || h > 0) {
+        setWellSize({ width: w, height: h });
+      }
+      setCanScrollDown(el.scrollHeight - el.scrollTop - el.clientHeight > 8);
     };
     update();
     const ro = new ResizeObserver(update);
@@ -152,42 +172,57 @@ export function CryptMap({
   const effectiveFocusedId = hoveredSkeletonId ?? pinnedSkeletonId ?? null;
   const necromancerHighlighted = effectiveFocusedId === "necromancer";
 
-  return (
-    <section
-      ref={sectionRef}
-      data-testid="crypt-map"
-      aria-label="Crypt task and resident map"
-      tabIndex={-1}
-      className="crypt-panel p-4 flex flex-col gap-3 h-full focus:outline-none"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h3 className="font-mono text-sm font-bold text-bone">
-            Crypt map
-          </h3>
-          <p className="text-xs text-ash">
-            Task plots, active residents, and live handoffs around the Altar.
-          </p>
-        </div>
-        <span className="font-mono text-xs text-parchment t-num">
-          {(() => {
-            const n = map.plots.filter((p) => p.kind === "task").length;
-            return `${n} ${n === 1 ? "task" : "tasks"}`;
-          })()}
-        </span>
-      </div>
+  const overflowsWell =
+    wellSize.width > 0 &&
+    wellSize.height > 0 &&
+    (layout.height > wellSize.height || layout.width > wellSize.width);
+  const rawScale =
+    layout.width > 0 && layout.height > 0
+      ? Math.min(
+          (wellSize.width - 16) / layout.width,
+          (wellSize.height - 16) / layout.height
+        )
+      : 1;
+  const fitScale =
+    fitToView && wellSize.width > 0 && wellSize.height > 0
+      ? Math.min(1, Math.max(0.05, rawScale))
+      : 1;
+  const fitOverflows =
+    fitToView &&
+    wellSize.width > 0 &&
+    wellSize.height > 0 &&
+    (layout.width * fitScale > wellSize.width - 16 ||
+      layout.height * fitScale > wellSize.height - 16);
 
-      <div
-        ref={wellRef}
-        className="crypt-well relative w-full flex-1 flex items-center overflow-x-auto"
-      >
-        <div
-          data-testid="crypt-map-canvas"
-          data-canvas-width={layout.width}
-          data-canvas-height={layout.height}
-          className="relative shrink-0 mx-auto"
-          style={{ width: `${layout.width}px`, height: `${layout.height}px` }}
-        >
+  useEffect(() => {
+    const el = wellRef.current;
+    if (!el) return;
+    setCanScrollDown(!fitToView && el.scrollHeight - el.scrollTop - el.clientHeight > 8);
+  }, [layout.width, layout.height, wellSize.width, wellSize.height, fitToView]);
+
+  const handleWellScroll = () => {
+    const el = wellRef.current;
+    if (!el) return;
+    setCanScrollDown(!fitToView && el.scrollHeight - el.scrollTop - el.clientHeight > 8);
+  };
+
+  const canvasElement = (
+    <div
+      data-testid="crypt-map-canvas"
+      data-canvas-width={layout.width}
+      data-canvas-height={layout.height}
+      className="relative shrink-0"
+      style={{
+        width: `${layout.width}px`,
+        height: `${layout.height}px`,
+        ...(fitToView && fitScale < 1
+          ? {
+              transform: `scale(${fitScale})`,
+              transformOrigin: "top left",
+            }
+          : {}),
+      }}
+    >
           <CryptEdgeLayer
             width={layout.width}
             height={layout.height}
@@ -380,7 +415,106 @@ export function CryptMap({
               </div>
             );
           })}
+    </div>
+  );
+
+  return (
+    <section
+      ref={sectionRef}
+      data-testid="crypt-map"
+      aria-label="Crypt task and resident map"
+      tabIndex={-1}
+      className="crypt-panel p-4 flex flex-col gap-3 h-[480px] sm:h-[520px] lg:h-full min-h-0 overflow-hidden focus:outline-none"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 min-h-[34px]">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <h3 className="font-mono text-sm font-bold text-bone">
+              Crypt map
+            </h3>
+            {showPinHint && (
+              <span
+                data-testid="replay-stage-pin-hint"
+                tabIndex={0}
+                role="note"
+                title="Click a resident, plot, node, or roster row to pin focus"
+                aria-label="Click a resident, plot, node, or roster row to pin focus"
+                className="inline-flex items-center justify-center w-5 h-5 rounded-full border border-white/15 bg-[var(--bg-recessed)] text-xs font-mono text-ash hover:text-bone hover:border-white/30 cursor-help focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
+              >
+                ?
+              </span>
+            )}
+            {introNotice && (
+              <span className="text-xs font-mono text-[var(--state-wait-fg)]">
+                {introNotice}
+              </span>
+            )}
+          </div>
+          <p className="text-xs text-ash truncate">
+            Task plots, active residents, and live handoffs around the Altar.
+          </p>
         </div>
+        <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
+          {headerPinSlot}
+          {(overflowsWell || fitToView) && (
+            <button
+              type="button"
+              data-testid="crypt-map-fit-toggle"
+              aria-pressed={fitToView}
+              onClick={() => setFitToView((prev) => !prev)}
+              className="crypt-btn-ghost crypt-btn-sm rounded-md py-0.5 leading-tight whitespace-nowrap"
+            >
+              {fitToView ? "100%" : "Fit map"}
+            </button>
+          )}
+          <span className="font-mono text-xs text-parchment t-num whitespace-nowrap">
+            {(() => {
+              const n = map.plots.filter((p) => p.kind === "task").length;
+              return `${n} ${n === 1 ? "task" : "tasks"}`;
+            })()}
+          </span>
+        </div>
+      </div>
+
+      <div className="crypt-well relative w-full flex-1 min-h-0 overflow-hidden flex flex-col">
+        <div
+          ref={wellRef}
+          onScroll={handleWellScroll}
+          className={`w-full flex-1 min-h-0 ${
+            fitToView
+              ? fitOverflows
+                ? "overflow-auto flex items-start justify-start p-2"
+                : "overflow-hidden flex items-center justify-center p-2"
+              : "overflow-auto"
+          }`}
+        >
+          {fitToView && fitScale < 1 ? (
+            <div
+              className="relative shrink-0"
+              style={{
+                width: `${Math.round(layout.width * fitScale)}px`,
+                height: `${Math.round(layout.height * fitScale)}px`,
+              }}
+            >
+              {canvasElement}
+            </div>
+          ) : (
+            <div className="min-h-full min-w-full w-max flex items-center justify-center p-2">
+              {canvasElement}
+            </div>
+          )}
+        </div>
+
+        {canScrollDown && (
+          <div
+            data-testid="crypt-map-scroll-cue"
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-11 bg-gradient-to-t from-[var(--bg-recessed)] via-[var(--bg-recessed)]/85 to-transparent flex items-end justify-center pb-1.5 z-20"
+          >
+            <span className="px-2.5 py-0.5 rounded-full border border-[var(--border-engraved)] bg-[var(--bg-slab)] text-xs font-mono text-parchment">
+              Scroll map for more ↓
+            </span>
+          </div>
+        )}
       </div>
 
       <CryptLegend />

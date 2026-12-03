@@ -1426,10 +1426,14 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
     if (this.destroyedIds.has(id) || this.destroyingIds.has(id)) return undefined;
     let sandbox = this.sandboxesById.get(id);
     if (!sandbox) {
+      const attachSpec: SandboxSpec =
+        labels?.["gg.imageRef"] === "1"
+          ? { idempotencyKey, labels, image: "custom-image-ref" }
+          : { idempotencyKey, labels };
       sandbox = new DockerCloudSandbox(
         id,
         this.options.client,
-        { idempotencyKey, labels },
+        attachSpec,
         this.separateStderr,
         labels,
         this.execGuard,

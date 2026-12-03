@@ -36,17 +36,26 @@ export interface BuiltWithKiroEvidenceProps {
 
 const NONE_FOUND = "None found";
 
-function SectionHeading({ index, title }: { index: string; title: string }): React.ReactElement {
+function SectionHeading({
+  title,
+  pathHint,
+}: {
+  title: string;
+  pathHint?: string;
+}): React.ReactElement {
   return (
-    <h3 className="text-xs font-semibold text-bone uppercase tracking-[0.16em]">
-      {index} · {title}
-    </h3>
+    <h2 className="text-base font-semibold text-bone flex flex-wrap items-baseline gap-2">
+      <span>{title}</span>
+      {pathHint ? (
+        <span className="font-mono text-xs font-normal text-dust">{pathHint}</span>
+      ) : null}
+    </h2>
   );
 }
 
 function EmptyLine({ label }: { label: string }): React.ReactElement {
   return (
-    <p className="text-xs text-dust font-mono" data-testid={`evidence-empty-${label}`}>
+    <p className="text-[13px] text-dust" data-testid={`evidence-empty-${label}`}>
       {NONE_FOUND}
     </p>
   );
@@ -61,15 +70,15 @@ function SpecsSection({ build }: { build: KiroEvidenceDoc }): React.ReactElement
   });
   return (
     <section className="crypt-panel crypt-kiro-rim crypt-reveal rounded-2xl p-6 space-y-3" data-testid="evidence-specs">
-      <SectionHeading index="01" title="Specs (.kiro/specs)" />
+      <SectionHeading title="Specs" pathHint=".kiro/specs" />
       {specs.length === 0 ? (
         <EmptyLine label="specs" />
       ) : (
-        <ul className="list-disc list-inside space-y-1.5 text-xs font-mono text-parchment">
+        <ul className="list-disc list-inside space-y-1.5 text-[13px] text-parchment">
           {specs.map((s) => (
             <li key={s.path} data-testid="evidence-spec-item">
-              <span className="text-[var(--state-risen-fg)]">{s.name}</span>{" "}
-              <span className="text-dust">— {s.path}</span>
+              <span className="text-[var(--state-risen-fg)] font-medium">{s.name}</span>{" "}
+              <span className="text-dust font-mono text-xs">— {s.path}</span>
             </li>
           ))}
         </ul>
@@ -81,22 +90,22 @@ function SpecsSection({ build }: { build: KiroEvidenceDoc }): React.ReactElement
 function SteeringSection({ build }: { build: KiroEvidenceDoc }): React.ReactElement {
   return (
     <section className="crypt-panel crypt-kiro-rim crypt-reveal rounded-2xl p-6 space-y-3" data-testid="evidence-steering">
-      <SectionHeading index="02" title="Steering files (.kiro/steering)" />
+      <SectionHeading title="Steering files" pathHint=".kiro/steering" />
       {build.steering.length === 0 ? (
         <EmptyLine label="steering" />
       ) : (
-        <ul className="space-y-2 text-xs font-mono text-parchment">
+        <ul className="space-y-2 text-[13px] text-parchment">
           {build.steering.map((s: EvidenceSteering) => (
             <li
               key={s.path}
               className="flex flex-wrap items-center gap-2"
               data-testid="evidence-steering-item"
             >
-              <span className="text-[var(--state-risen-fg)]">{s.name}</span>
-              <span className="crypt-well rounded-md px-2 py-0.5 text-xs text-[var(--state-wait-fg)]">
+              <span className="text-[var(--state-risen-fg)] font-medium">{s.name}</span>
+              <span className="crypt-well rounded-md px-2 py-0.5 text-xs font-mono text-[var(--state-wait-fg)]">
                 inclusion: {s.inclusion}
               </span>
-              <span className="text-dust">{s.path}</span>
+              <span className="text-dust font-mono text-xs">{s.path}</span>
             </li>
           ))}
         </ul>
@@ -108,22 +117,22 @@ function SteeringSection({ build }: { build: KiroEvidenceDoc }): React.ReactElem
 function HooksSection({ build }: { build: KiroEvidenceDoc }): React.ReactElement {
   return (
     <section className="crypt-panel crypt-kiro-rim crypt-reveal rounded-2xl p-6 space-y-3" data-testid="evidence-hooks">
-      <SectionHeading index="03" title="Build hooks (.kiro/hooks)" />
+      <SectionHeading title="Build hooks" pathHint=".kiro/hooks" />
       {build.hooks.length === 0 ? (
         <EmptyLine label="hooks" />
       ) : (
-        <ul className="space-y-2.5 text-xs font-mono text-parchment">
+        <ul className="space-y-2.5 text-[13px] text-parchment">
           {build.hooks.map((h: EvidenceHook, i) => (
             <li key={`${h.name}-${i}`} className="space-y-1" data-testid="evidence-hook-item">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[var(--state-risen-fg)]">{h.name}</span>
+                <span className="text-[var(--state-risen-fg)] font-medium">{h.name}</span>
                 <span className="crypt-kiro">
                   <StateGlyph family="kiro" variant="spec" />
                   <span>{h.trigger}</span>
                 </span>
-                {h.matcher && <span className="text-dust">match {h.matcher}</span>}
+                {h.matcher && <span className="text-dust font-mono text-xs">match {h.matcher}</span>}
               </div>
-              {h.command && <div className="text-dust pl-4">→ {h.command}</div>}
+              {h.command && <div className="text-dust font-mono text-xs pl-4">→ {h.command}</div>}
             </li>
           ))}
         </ul>
@@ -135,7 +144,7 @@ function HooksSection({ build }: { build: KiroEvidenceDoc }): React.ReactElement
 function AgentsSection({ build }: { build: KiroEvidenceDoc }): React.ReactElement {
   return (
     <section className="crypt-panel crypt-kiro-rim crypt-reveal rounded-2xl p-6 space-y-4" data-testid="evidence-agents">
-      <SectionHeading index="04" title="Role agent templates (lib/agents/templates)" />
+      <SectionHeading title="Role agent templates" pathHint="lib/agents/templates" />
       {build.agents.length === 0 ? (
         <EmptyLine label="agents" />
       ) : (
@@ -148,17 +157,17 @@ function AgentsSection({ build }: { build: KiroEvidenceDoc }): React.ReactElemen
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-sm font-semibold text-[var(--state-risen-fg)]">{a.name}</span>
-                {a.modelTier && <span className="text-xs text-[var(--state-wait-fg)]">{a.modelTier}</span>}
+                {a.modelTier && <span className="text-xs font-mono text-[var(--state-wait-fg)]">{a.modelTier}</span>}
               </div>
               {a.description && (
-                <p className="text-xs text-ash leading-snug">{a.description}</p>
+                <p className="text-[13px] text-ash leading-snug">{a.description}</p>
               )}
-              <div className="text-xs font-mono space-y-1.5">
+              <div className="text-xs space-y-1.5">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-dust">tools: </span>
                   {a.tools.length > 0 ? (
                     a.tools.map((t) => (
-                      <span key={t} className="tool-chip">
+                      <span key={t} className="tool-chip font-mono">
                         {t}
                       </span>
                     ))
@@ -170,7 +179,7 @@ function AgentsSection({ build }: { build: KiroEvidenceDoc }): React.ReactElemen
                   <span className="text-dust">excluded: </span>
                   {a.excludedTools.length > 0 ? (
                     a.excludedTools.map((t) => (
-                      <span key={t} className="tool-chip tool-chip--off">
+                      <span key={t} className="tool-chip tool-chip--off font-mono">
                         {t}
                       </span>
                     ))
@@ -184,8 +193,9 @@ function AgentsSection({ build }: { build: KiroEvidenceDoc }): React.ReactElemen
                     a.permissions.map((p, idx) => (
                       <StatusPill
                         key={`${p.capability}-${idx}`}
-                        tone={p.effect.toLowerCase() === "allow" ? "emerald" : "crimson"}
+                        tone={p.effect.toLowerCase() === "allow" ? "emerald" : "neutral"}
                         label={`${p.capability}:${p.effect}`}
+                        className="font-mono"
                       />
                     ))
                   ) : (
@@ -204,7 +214,7 @@ function AgentsSection({ build }: { build: KiroEvidenceDoc }): React.ReactElemen
 function RuntimeRunsSection({ runs }: { runs: PublishedRunEvidence[] }): React.ReactElement {
   return (
     <section className="crypt-panel crypt-kiro-rim crypt-reveal rounded-2xl p-6 space-y-4" data-testid="evidence-runtime-runs">
-      <SectionHeading index="05" title="Recent published runs (runtime Skeleton records)" />
+      <SectionHeading title="Recent published runs" pathHint="runtime Skeleton records" />
       {runs.length === 0 ? (
         <EmptyLine label="runtime-runs" />
       ) : (
@@ -326,7 +336,7 @@ function CommitLinksSection({ commits }: { commits: EvidenceCommitLink[] }): Rea
   return (
     <section className="crypt-panel crypt-kiro-rim crypt-reveal rounded-2xl p-6 space-y-3" data-testid="evidence-commit-links">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <SectionHeading index="06" title="Spec and task commit links" />
+        <SectionHeading title="Spec and task commit links" />
         {commits.length > 8 && (
           <button
             type="button"
@@ -346,7 +356,7 @@ function CommitLinksSection({ commits }: { commits: EvidenceCommitLink[] }): Rea
       {commits.length === 0 ? (
         <EmptyLine label="commit-links" />
       ) : (
-        <ul id={listId} className="commit-list text-xs font-mono text-parchment space-y-1.5">
+        <ul id={listId} className="commit-list text-[13px] text-parchment space-y-1.5">
           {visible.map((c, idx) => {
             const shaToCopy = c.sha || c.shortSha;
             const shaKey = c.sha || c.shortSha;
@@ -364,11 +374,11 @@ function CommitLinksSection({ commits }: { commits: EvidenceCommitLink[] }): Rea
                   showAll && idx >= 8 ? "crypt-enter" : ""
                 }`}
               >
-                <span className="crypt-well rounded px-2 py-0.5 text-[var(--state-risen-fg)]">
+                <span className="crypt-well rounded px-2 py-0.5 font-mono text-xs text-[var(--state-risen-fg)]">
                   {c.shortSha}
                 </span>
                 <span className="text-bone flex-1 min-w-0">{c.subject}</span>
-                {c.refs && <span className="text-dust">({c.refs})</span>}
+                {c.refs && <span className="text-dust font-mono text-xs">({c.refs})</span>}
                 <button
                   type="button"
                   data-testid={`copy-commit-sha-${c.shortSha}`}
@@ -396,12 +406,12 @@ function NotKiroSection(): React.ReactElement {
       className="crypt-panel crypt-reveal rounded-2xl p-6 space-y-3 border-l-2 border-l-[var(--arcane-amber)]"
       data-testid="evidence-not-kiro"
     >
-      <SectionHeading index="07" title="What does not use Kiro" />
-      <div className="text-xs font-mono text-parchment space-y-2">
+      <SectionHeading title="What does not use Kiro" />
+      <div className="text-[13px] leading-relaxed text-parchment space-y-2">
         <p>
           The Grimoire autopsy path runs no model. It is a deterministic, rule-based
-          engine (rules M1–M6 over <code className="crypt-well rounded px-1.5 py-0.5">@babel/parser</code>{" "}
-          and <code className="crypt-well rounded px-1.5 py-0.5">web-tree-sitter</code>) that diagnoses
+          engine (rules M1–M6 over <code className="crypt-well rounded px-1.5 py-0.5 font-mono text-xs">@babel/parser</code>{" "}
+          and <code className="crypt-well rounded px-1.5 py-0.5 font-mono text-xs">web-tree-sitter</code>) that diagnoses
           why a repository died and doubles as the pre-merge gate.
         </p>
         <ul className="list-disc list-inside space-y-1 text-ash">
@@ -410,7 +420,7 @@ function NotKiroSection(): React.ReactElement {
           <li>
             Rules and gates that do not call models: the Grimoire syntax gate, the
             deterministic Scheduler dependency evaluation, and the Warden merge gate
-            checks (candidateSha256 match, no test weakening).
+            checks (<code className="font-mono text-xs">candidateSha256</code> match, no test weakening).
           </li>
         </ul>
       </div>
@@ -438,20 +448,10 @@ export function BuiltWithKiroEvidence({
 
   return (
     <div
-      className="space-y-6 font-mono"
+      className="space-y-6"
       data-testid="built-with-kiro-evidence"
       data-ui-element="built-with-kiro-evidence"
     >
-      <section className="space-y-1.5">
-        <h2 className="text-xl md:text-2xl font-bold text-bone tracking-tight">
-          How Kiro built and ran Git-Graveyard
-        </h2>
-        <p className="text-xs text-ash">
-          Every item below is generated from real files and run records
-          {build.generatedFromSha ? ` at commit ${build.generatedFromSha}` : ""}.
-        </p>
-      </section>
-
       <SpecsSection build={build} />
       <SteeringSection build={build} />
       <HooksSection build={build} />

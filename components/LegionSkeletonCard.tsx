@@ -121,6 +121,11 @@ function formatClock(seconds: number): string {
   return `${mins.toString().padStart(2, "0")}:${secs.toString().padStart(2, "0")}`;
 }
 
+/** A Skeleton that has reported nothing for this long is shown as idle. */
+const SILENT_IDLE_SECONDS = 120;
+/** Amber is reserved for a real stall: this long with no recorded event. */
+const SILENT_STALL_SECONDS = 600;
+
 function resolveMascotRole(role: string): MascotRole {
   const normalized = role.trim().toLowerCase().replace(/_/g, "-");
   if ((MASCOT_ROLES as readonly string[]).includes(normalized)) {
@@ -256,6 +261,12 @@ export function LegionSkeletonCard({
   const [composerOpen, setComposerOpen] = useState(false);
   const [composerText, setComposerText] = useState("");
   const [logOpen, setLogOpen] = useState(true);
+  // E02: the card is a compact row by default; the full detail is disclosed on
+  // demand. Only a Skeleton waiting on the Owner opens by default.
+  const initiallyWaitingOnOwner =
+    (skeleton.state || "").toLowerCase() === "awaiting_approval" ||
+    (skeleton.state || "").toLowerCase() === "blocked";
+  const [detailOpen, setDetailOpen] = useState(initiallyWaitingOnOwner);
   const [focusedDisabledReason, setFocusedDisabledReason] = useState<string | null>(null);
   const [announceLogs, setAnnounceLogs] = useState(false);
   const [staleInterruptNotice, setStaleInterruptNotice] = useState<string | null>(null);
@@ -343,10 +354,22 @@ export function LegionSkeletonCard({
 
   const uiState = resolveUiState(state);
 
-  // Silent state check (Requirement 37.17)
+  // E02: auto-open the detail when this Skeleton starts waiting on the Owner.
+  useEffect(() => {
+    if (isAwaitingApproval) setDetailOpen(true);
+  }, [isAwaitingApproval]);
+
+  // E09: silence reads as a neutral "idle"; amber is reserved for a real stall,
+  // and a concluded Skeleton is never "silent" (nothing is left to wait for).
   const silentSeconds = skeleton.silentSeconds ?? 0;
-  const isSilent = skeleton.isSilent || silentSeconds >= 120;
-  const silentDisplay = isSilent ? `Silent for ${formatClock(silentSeconds)}` : null;
+  const isSilent = skeleton.isSilent || silentSeconds >= SILENT_IDLE_SECONDS;
+  const isSettled =
+    isCompleted || isFailed || isRejected || isStopped || isLaidToRest;
+  const showIdleBadge = isSilent && !isSettled && !runDone;
+  const isStalled = showIdleBadge && silentSeconds >= SILENT_STALL_SECONDS;
+  const idleMinutes = Math.max(1, Math.round(silentSeconds / 60));
+  const idleLabel = `idle ${idleMinutes}m`;
+  const stallLabel = `Silent for ${formatClock(silentSeconds)}`;
 
   // State text, icon, and card aura
   let stateIcon = "[IDLE]";
@@ -538,6 +561,7 @@ export function LegionSkeletonCard({
       : "—";
 
   const cardTitleId = `skeleton-card-title-${skeleton.skeletonId}`;
+  const detailCollapseId = `skeleton-detail-collapse-${skeleton.skeletonId}`;
   const logCollapseId = `skeleton-log-collapse-${skeleton.skeletonId}`;
   const interruptCollapseId = `skeleton-interrupt-collapse-${skeleton.skeletonId}`;
   const composerCollapseId = `skeleton-composer-collapse-${skeleton.skeletonId}`;
@@ -550,6 +574,16 @@ export function LegionSkeletonCard({
       : skeletonElapsedSeconds(skeleton);
   const sessionIdText = skeleton.sessionId || "Not reported";
   const modelIdText = skeleton.modelId || "Not reported";
+
+  // Compact row summary (E02): task id, elapsed and the last recorded event live
+  // on the collapsed row so the card is readable without expanding it.
+  const compactTaskId =
+    skeleton.taskIds && skeleton.taskIds.length > 0
+      ? skeleton.taskIds.join(", ")
+      : null;
+  const compactLastEvent = skeleton.lastEvent
+    ? `${skeleton.lastEvent.kind || "event"} #${skeleton.lastEvent.seq ?? 0}`
+    : null;
 
   const showRaising =
     Boolean(isNewlyRaised) &&
@@ -584,26 +618,66 @@ export function LegionSkeletonCard({
       } ${motionClasses}`.trim()}
     >
       {showRaising && <span aria-hidden="true" className="crypt-skel__rim" />}
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-[var(--border-hairline)] pb-3.5 gap-3">
-        <div id={cardTitleId} tabIndex={-1} className="flex items-center gap-3 flex-wrap outline-none">
-          <Mascot role={mascotRole} state={mascotState} size={46} />
+      {/* Compact summary row (E02): collapsed card is one compact row; the full
+          detail is disclosed below (auto-opened while waiting on the Owner). */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div
+          id={cardTitleId}
+          tabIndex={-1}
+          className="flex items-center gap-3 min-w-0 flex-1 outline-none"
+        >
+          <Mascot role={mascotRole} state={mascotState} size={40} />
           <div className="flex flex-col gap-0.5 min-w-0">
-            <h3 className="t-h4 text-base font-bold text-[var(--fg-bone)] capitalize">
-              {role}
-            </h3>
-            <span className="font-mono text-xs text-[var(--fg-ash)]">
-              {skeleton.skeletonId}
-            </span>
+            <div className="flex items-baseline gap-2 flex-wrap min-w-0">
+              <h3 className="t-h4 text-base font-bold text-[var(--fg-bone)] capitalize">
+                {role}
+              </h3>
+              {compactTaskId && (
+                <span
+                  className="font-mono text-xs text-[var(--fg-ash)] truncate"
+                  title={compactTaskId}
+                >
+                  · {compactTaskId}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-x-3 gap-y-0.5 flex-wrap text-xs text-[var(--fg-ash)]">
+              <span className="font-mono tabular-nums" title="Elapsed time">
+                {formatClock(displayedElapsedSeconds)}
+              </span>
+              {compactLastEvent && (
+                <span
+                  className="font-mono truncate text-[var(--fg-parchment)]"
+                  title={compactLastEvent}
+                >
+                  {compactLastEvent}
+                </span>
+              )}
+              <span
+                className="font-mono truncate text-[var(--fg-dust)]"
+                title={skeleton.sessionId ?? skeleton.skeletonId}
+              >
+                {skeleton.skeletonId}
+              </span>
+            </div>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
-          {silentDisplay && (
+        <div className="flex items-center gap-2 flex-wrap shrink-0">
+          {showIdleBadge && !isStalled && (
+            <span
+              data-testid={`skeleton-idle-${skeleton.skeletonId}`}
+              title={`No events for ${formatClock(silentSeconds)}`}
+              className="font-mono text-xs text-[var(--fg-ash)]"
+            >
+              {idleLabel}
+            </span>
+          )}
+          {showIdleBadge && isStalled && (
             <StatusPill
               tone="amber"
               icon={<StateGlyph family="wait" variant="hourglass" />}
-              label={silentDisplay}
+              label={stallLabel}
               uiState="silent"
             />
           )}
@@ -662,8 +736,32 @@ export function LegionSkeletonCard({
               uiState="recovered"
             />
           )}
+          <button
+            type="button"
+            data-testid={`skeleton-card-toggle-${skeleton.skeletonId}`}
+            aria-expanded={detailOpen}
+            aria-controls={detailCollapseId}
+            onClick={() => setDetailOpen((prev) => !prev)}
+            className="crypt-btn-ghost crypt-btn-sm inline-flex items-center gap-1.5"
+          >
+            <span aria-hidden="true" className="crypt-chevron inline-block">
+              ▸
+            </span>
+            <span>{detailOpen ? "Hide details" : "Details"}</span>
+          </button>
         </div>
       </div>
+
+      {/* Full detail (E02): collapsed by default; hidden blocks are dropped. */}
+      <div
+        id={detailCollapseId}
+        data-open={detailOpen ? "true" : "false"}
+        aria-hidden={!detailOpen}
+        inert={!detailOpen}
+        className="crypt-collapse"
+      >
+        <div className="crypt-collapse__inner">
+          <div className="space-y-4 pt-4">
 
       {/* kiro-cli session metadata chip (I-08) */}
       <div
@@ -700,16 +798,16 @@ export function LegionSkeletonCard({
 
       {/* Meta Grid */}
       <div className="crypt-well rounded-xl grid grid-cols-2 md:grid-cols-4 gap-3.5 text-xs p-3.5">
-        <div>
-          <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider block">
-            Task IDs
-          </span>
-          <span className="font-mono text-[var(--fg-bone)] mt-1 block">
-            {skeleton.taskIds && skeleton.taskIds.length > 0
-              ? skeleton.taskIds.join(", ")
-              : "None"}
-          </span>
-        </div>
+        {skeleton.taskIds && skeleton.taskIds.length > 0 && (
+          <div>
+            <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider block">
+              Task IDs
+            </span>
+            <span className="font-mono text-[var(--fg-bone)] mt-1 block">
+              {skeleton.taskIds.join(", ")}
+            </span>
+          </div>
+        )}
 
         <div>
           <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider block">
@@ -772,12 +870,12 @@ export function LegionSkeletonCard({
         </div>
       </div>
 
-      {/* Current Tool Call */}
-      <div className="space-y-1.5">
-        <span className="text-xs uppercase tracking-wider text-[var(--fg-ash)] block">
-          Current Tool Call
-        </span>
-        {skeleton.currentToolCall ? (
+      {/* Current Tool Call (only when there is one — no empty placeholder) */}
+      {skeleton.currentToolCall && (
+        <div className="space-y-1.5">
+          <span className="text-xs uppercase tracking-wider text-[var(--fg-ash)] block">
+            Current Tool Call
+          </span>
           <div className="crypt-well rounded-xl border-[var(--spectral-violet-border)] p-3 text-xs text-[var(--state-wait-fg)] flex items-center justify-between gap-2">
             <span className="font-mono font-semibold truncate">
               Tool: {skeleton.currentToolCall.tool}
@@ -786,12 +884,8 @@ export function LegionSkeletonCard({
               Running for {formatClock(toolRunningSeconds)}
             </span>
           </div>
-        ) : (
-          <div className="crypt-well rounded-xl text-xs text-[var(--fg-dust)] p-3">
-            No active tool call
-          </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {/* Optional Command Rows */}
       {skeleton.commands && skeleton.commands.length > 0 && (
@@ -878,11 +972,9 @@ export function LegionSkeletonCard({
                       </div>
                     );
                   })
-                ) : (
-                  <div className="text-[var(--fg-dust)]">
-                    {runDone ? "No log lines recorded" : "No logs yet"}
-                  </div>
-                )}
+                ) : runDone ? (
+                  <div className="text-[var(--fg-dust)]">No log lines recorded</div>
+                ) : null}
               </div>
             </div>
           </div>
@@ -1209,6 +1301,9 @@ export function LegionSkeletonCard({
           >
             Lay to rest
           </button>
+        </div>
+      </div>
+          </div>
         </div>
       </div>
     </article>

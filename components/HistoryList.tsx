@@ -5,6 +5,7 @@ import Link from "next/link";
 import { describeOutcome, routes } from "@/lib/ui/run-routes";
 import { StateGlyph } from "@/components/ui/StateGlyph";
 import { StatusPill, type StatusPillProps } from "@/components/ui/StatusPill";
+import { formatRecentRunDate } from "@/components/RecentRuns";
 
 export interface HistoryRunItem {
   runId: string;
@@ -557,9 +558,7 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
           {filteredRuns.map((run) => {
             const repoDisplay =
               run.repository || run.repo || run.url || "unknown repository";
-            const dateDisplay =
-              run.date ||
-              (run.createdAt ? new Date(run.createdAt).toISOString() : "unknown date");
+            const dateInfo = formatRecentRunDate(run);
             const isRemoved = Boolean(run.isRemoved || run.outcome === "Removed by the owner");
             const outcomeDisplay = formatOutcome(run.outcome, isRemoved);
             const outcomeTone = getOutcomeTone(run.outcome, isRemoved);
@@ -609,12 +608,6 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
                   </div>
                   <div className="space-y-2.5 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span
-                        data-testid="recorded-run-label"
-                        className="px-2.5 py-0.5 rounded-md text-xs uppercase tracking-wider font-semibold bg-[var(--bg-recessed)] text-parchment border border-[var(--border-engraved)]"
-                      >
-                        Recorded run
-                      </span>
                       {isRemoved ? (
                         <span
                           data-testid="removed-run-label"
@@ -646,9 +639,6 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
                           @{shortSha}
                         </span>
                       ) : null}
-                      <span className="text-xs text-dust">
-                        id:{run.runId}
-                      </span>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-ash">
@@ -664,20 +654,6 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
                         <span data-testid="history-run-model" className="text-dust">
                           Model:{" "}
                           <span className="text-parchment">{modelLabel}</span>
-                        </span>
-                      ) : null}
-                      {engineLabel ? (
-                        <span
-                          data-testid="history-run-engine"
-                          className="text-dust"
-                          title={engineLabel}
-                        >
-                          Engine:{" "}
-                          <span className="text-parchment">
-                            {engineLabel.length > 12
-                              ? engineLabel.slice(0, 12)
-                              : engineLabel}
-                          </span>
                         </span>
                       ) : null}
                       {meta.roles.length > 0 ? (
@@ -699,6 +675,31 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
                         </span>
                       ) : null}
                     </div>
+
+                    <details
+                      data-testid={`history-run-details-${run.runId}`}
+                      className="text-xs text-dust"
+                    >
+                      <summary className="cursor-pointer select-none w-fit text-xs text-ash hover:text-bone focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] rounded">
+                        Details
+                      </summary>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-dust">
+                        <span data-testid="history-run-id">id:{run.runId}</span>
+                        {engineLabel ? (
+                          <span
+                            data-testid="history-run-engine"
+                            title={engineLabel}
+                          >
+                            Engine:{" "}
+                            <span className="text-parchment">
+                              {engineLabel.length > 12
+                                ? engineLabel.slice(0, 12)
+                                : engineLabel}
+                            </span>
+                          </span>
+                        ) : null}
+                      </div>
+                    </details>
                   </div>
                 </div>
 
@@ -712,9 +713,19 @@ export function HistoryList({ initialRuns, limit, initialError }: HistoryListPro
                         {durationDisplay}
                       </span>
                     ) : null}
-                    <span data-testid="history-run-date" className="text-xs text-dust tabular-nums">
-                      {dateDisplay}
-                    </span>
+                    {dateInfo.iso ? (
+                      <time
+                        dateTime={dateInfo.iso}
+                        data-testid="history-run-date"
+                        className="text-xs text-dust tabular-nums"
+                      >
+                        {dateInfo.label}
+                      </time>
+                    ) : (
+                      <span data-testid="history-run-date" className="text-xs text-dust tabular-nums">
+                        {dateInfo.label}
+                      </span>
+                    )}
                   </div>
 
                   {!isRemoved ? (

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { StateGlyph } from "./ui/StateGlyph";
 import { StatusPill, type StatusPillProps } from "./ui/StatusPill";
 
@@ -40,6 +40,15 @@ export function CommandRow({ row, onViewOutput }: CommandRowProps) {
   // SSR-safe and stable across renders, so hydration stays consistent.
   const reactId = React.useId();
   const outputBoxId = `command-row-output-box-${reactId}`;
+  // The inline error summary is clamped to its first lines; the full text stays
+  // available behind "View output".
+  const [errorOpen, setErrorOpen] = useState(false);
+  // On narrow viewports a short-looking summary can still overflow its clamp
+  // (e.g. a single 150-char CJK line with no newlines). Measure the clamped span
+  // so we can surface the expand toggle even when the text isn't "long" by
+  // character count.
+  const summaryRef = useRef<HTMLSpanElement | null>(null);
+  const [summaryOverflows, setSummaryOverflows] = useState(false);
 
   const statusLower = String(row.status || "").toLowerCase();
   const isRunning = statusLower === "running";
@@ -141,6 +150,27 @@ export function CommandRow({ row, onViewOutput }: CommandRowProps) {
       : isFailed && row.exitCode !== undefined && row.exitCode !== 0
       ? `Command exited with non-zero status code ${row.exitCode}.`
       : null);
+  const errorIsLong = Boolean(
+    plainErrorMessage && (/\r?\n/.test(plainErrorMessage) || plainErrorMessage.length > 160)
+  );
+
+  // Measure the clamped summary span. When the user has already expanded it we
+  // skip measuring (the toggle stays visible); otherwise we detect overflow that
+  // character-count heuristics miss and reveal the "Show full output" toggle.
+  useEffect(() => {
+    if (errorOpen || !plainErrorMessage) return;
+    const el = summaryRef.current;
+    if (!el) return;
+    const checkOverflow = () =>
+      setSummaryOverflows(el.scrollHeight > el.clientHeight + 1);
+    checkOverflow();
+    if (typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver(checkOverflow);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    return;
+  }, [plainErrorMessage, errorOpen]);
 
   return (
     <div
@@ -240,7 +270,19 @@ export function CommandRow({ row, onViewOutput }: CommandRowProps) {
           <StateGlyph family="fail" />
           <div className="min-w-0">
             <span className="font-semibold block mb-0.5">Execution Finding:</span>
-            <span>{plainErrorMessage}</span>
+            <span ref={summaryRef} className={errorOpen ? "" : "line-clamp-3"}>
+              {plainErrorMessage}
+            </span>
+            {(errorOpen || errorIsLong || summaryOverflows) && (
+              <button
+                type="button"
+                onClick={() => setErrorOpen((value) => !value)}
+                aria-expanded={errorOpen}
+                className="crypt-btn-ghost crypt-btn-sm text-xs mt-1.5"
+              >
+                {errorOpen ? "Hide full output" : "Show full output"}
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -263,7 +305,7 @@ export function CommandRow({ row, onViewOutput }: CommandRowProps) {
             </div>
             <pre
               data-testid="command-row-output-text"
-              className="p-3 rounded-[var(--radius-well)] bg-[var(--bg-abyss)] border border-[var(--border-hairline)] text-xs text-[var(--fg-parchment)] overflow-x-auto overflow-y-auto whitespace-pre-wrap max-h-60"
+              className="p-3 pb-4 rounded-[var(--radius-well)] bg-[var(--bg-abyss)] border border-[var(--border-hairline)] text-xs text-[var(--fg-parchment)] overflow-x-auto overflow-y-auto whitespace-pre-wrap max-h-[6.5rem] [mask-image:linear-gradient(to_bottom,black_86%,transparent)] [-webkit-mask-image:linear-gradient(to_bottom,black_86%,transparent)]"
             >
               {row.output || row.errorExcerpt || "No output recorded for this command."}
             </pre>

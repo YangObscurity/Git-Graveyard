@@ -5373,3 +5373,31 @@ describe("DockerCloudSandboxBackend: final_check and Warden auditbox routing", (
   });
 });
 
+describe("DockerCloudSandboxBackend.get() attach preserves custom-image python argv", () => {
+  it("does not rewrite bare python to python3 after get(id) when gg.imageRef === '1'", async () => {
+    const client = new FakeCloudClient();
+    const backend = makeBackend(client, allProbesPass());
+
+    const customCreated = await client.createSandbox({
+      idempotencyKey: "custom-img-key",
+      image: "ghcr.io/example/custom:3.11",
+      labels: { "gg.imageRef": "1", "git-graveyard.idempotency-key": "custom-img-key" },
+    });
+    const customBox = await backend.get(customCreated.id);
+    assert.ok(customBox, "backend.get() attaches custom-image sandbox");
+    await customBox!.exec({ argv: ["python", "-V"] });
+    const customCall = client.execCalls.find((c) => c.id === customCreated.id);
+    assert.deepEqual(customCall?.argv, ["python", "-V"]);
+
+    const kitCreated = await client.createSandbox({
+      idempotencyKey: "kit-img-key",
+      labels: { "git-graveyard.idempotency-key": "kit-img-key" },
+    });
+    const kitBox = await backend.get(kitCreated.id);
+    assert.ok(kitBox, "backend.get() attaches default kit sandbox");
+    await kitBox!.exec({ argv: ["python", "-V"] });
+    const kitCall = client.execCalls.find((c) => c.id === kitCreated.id);
+    assert.deepEqual(kitCall?.argv, ["python3", "-V"]);
+  });
+});
+

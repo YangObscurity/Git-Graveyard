@@ -81,10 +81,14 @@ describe("Task 24.8 ReliquaryView: no task merged suppresses the diff", () => {
     />
   );
 
-  it("states there is no diff and offers only the certificate and report", () => {
-    assert.ok(html.includes('data-testid="reliquary-no-tasks-merged"'));
-    assert.ok(html.includes("There is no diff"));
-    assert.ok(html.includes('data-testid="reliquary-no-diff"'));
+  it("states there is no diff once in the outcome banner, hides the diff section, and offers only the certificate and report", () => {
+    assert.equal(html.split('data-testid="reliquary-no-tasks-merged"').length - 1, 1);
+    assert.ok(html.includes("No task merged during this run."));
+    assert.ok(
+      html.includes("There is no diff; only the Death Certificate and the run report are offered.")
+    );
+    assert.ok(!html.includes('data-testid="section-diff"'));
+    assert.ok(!html.includes('data-testid="reliquary-no-diff"'));
     assert.ok(html.includes('data-testid="artifact-card-certificate"'));
     assert.ok(html.includes('data-testid="artifact-card-report"'));
     assert.ok(!html.includes('data-testid="artifact-card-patch"'));

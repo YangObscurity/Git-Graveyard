@@ -62,6 +62,8 @@ export interface LegionRunHeaderProps {
   timelineToggle?: { open: boolean; onToggle: () => void; label?: string };
   /** Optional timeline body rendered below the header when `timelineToggle.open`. */
   timelineSlot?: React.ReactNode;
+  /** Optional ref forwarded to the sticky `<header>` for dynamic height measurement. */
+  headerRef?: React.Ref<HTMLElement>;
 }
 
 const PHASES: readonly string[] = [
@@ -193,6 +195,7 @@ function LegionRunHeaderView({
   canScrollToNeedsYou,
   timelineToggle,
   timelineSlot,
+  headerRef,
 }: LegionRunHeaderProps) {
   const phaseLower = (phase || "queued").toLowerCase();
   const currentPhaseIndex = PHASES.indexOf(phaseLower);
@@ -250,12 +253,6 @@ function LegionRunHeaderView({
   // Explain the quiet usage line once, below the meters, when any value is missing.
   const creditsNotReported = creditsUsed === null || creditsUsed === undefined;
 
-  // Credits display: "credits or not reported" (Requirement 37.10)
-  const creditsText =
-    creditsUsed !== null && creditsUsed !== undefined
-      ? `${creditsUsed}${creditsCap ? ` / ${creditsCap}` : ""} credits`
-      : "not reported";
-
   // Budget meter percentages come strictly from recorded `budget.update.percent` events (M24).
   const toolCallsPercent = resolveDimensionPercent(budgetPercents, [
     "toolCallsPerRun",
@@ -311,39 +308,47 @@ function LegionRunHeaderView({
     creditsNotReported;
 
   const hasTaskProgress = typeof tasksTotal === "number" && tasksTotal > 0;
-  const totalSegments = hasTaskProgress ? Math.min(tasksTotal!, 12) : PHASES.length;
-  const completedSegments = hasTaskProgress
-    ? Math.round(((tasksMerged ?? 0) / tasksTotal!) * totalSegments)
-    : Math.max(0, currentPhaseIndex + 1);
+  const displayStageNum =
+    currentPhaseIndex === -1 ? 1 : currentPhaseIndex + 1;
 
   return (
     <header
+      ref={headerRef}
       data-ui-element="legion-header"
       data-ui-state={headerUiState}
-      className="crypt-panel-engraved rounded-2xl p-5 sm:p-6 space-y-4 text-[var(--fg-bone)]"
+      className="crypt-panel-engraved rounded-2xl px-4 py-2 sm:px-5 sm:py-2.5 space-y-1.5 text-[var(--fg-bone)] md:sticky md:top-16 z-30"
     >
-      {/* Top Banner: Run ID, Repo Target, Phase Pill, SSE Live Indicator & Leave Notice */}
-      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between border-b border-[var(--border-hairline)] pb-4 gap-3">
-        <div className="flex flex-wrap items-center gap-2.5">
+      {/* Row 1: Run ID, Repo Target, Status Chips, 8-Stage Segmented Strip & Timeline Toggle */}
+      <div className="min-h-[32px] flex flex-wrap lg:flex-nowrap items-center justify-between border-b border-[var(--border-hairline)] pb-1.5 gap-2">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
           {followRun ? (
-            <>
-              <span className="text-xs uppercase tracking-wider bg-[var(--bg-recessed)] text-[var(--fg-ash)] px-2.5 py-1 rounded-md border border-[var(--border-engraved)]">
+            <div className="flex items-center gap-2 min-w-0 leading-none">
+              <span className="text-xs uppercase tracking-wider bg-[var(--bg-recessed)] text-[var(--fg-ash)] px-2 py-0.5 rounded-md border border-[var(--border-engraved)] shrink-0">
                 Run
               </span>
-              <span className="font-mono text-sm font-bold text-[var(--fg-bone)] tracking-tight">
+              <span
+                className="font-mono text-sm font-bold text-[var(--fg-bone)] tracking-tight truncate max-w-[190px]"
+                title={runId}
+              >
                 {runId}
               </span>
-            </>
+            </div>
           ) : (
-            <h1 className="t-h2 text-xl sm:text-2xl font-bold text-[var(--fg-bone)] tracking-tight flex items-center gap-2.5 flex-wrap">
-              <span><GlossedTerm term="Legion" /></span>
-              <span className="font-mono text-sm font-semibold text-[var(--fg-parchment)] bg-[var(--bg-recessed)] border border-[var(--border-engraved)] px-2.5 py-0.5 rounded-md">
-                run {runId}
+            <h1 className="text-sm sm:text-base font-bold text-[var(--fg-bone)] tracking-tight flex items-center gap-2 min-w-0 leading-none">
+              <span className="shrink-0"><GlossedTerm term="Legion" /></span>
+              <span
+                className="font-mono text-xs font-semibold text-[var(--fg-parchment)] bg-[var(--bg-recessed)] border border-[var(--border-engraved)] px-2 py-0.5 rounded-md truncate max-w-[190px]"
+                title={runId}
+              >
+                {runId}
               </span>
             </h1>
           )}
           {repoTarget && (
-            <span className="font-mono text-xs text-[var(--fg-parchment)] bg-[var(--bg-recessed)] border border-[var(--border-hairline)] px-2.5 py-1 rounded-md truncate max-w-[240px]">
+            <span
+              className="font-mono text-xs text-[var(--fg-parchment)] bg-[var(--bg-recessed)] border border-[var(--border-hairline)] px-2 py-0.5 rounded-md truncate max-w-[180px]"
+              title={repoTarget}
+            >
               {repoTarget}
             </span>
           )}
@@ -415,85 +420,73 @@ function LegionRunHeaderView({
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-4 justify-between lg:justify-end">
-          {/* Segmented Progress Bar */}
-          <div className="flex items-center gap-2 text-xs">
-            <span className="font-mono text-[var(--fg-ash)] uppercase tracking-wider">
-              {hasTaskProgress
-                ? `Tasks ${tasksMerged ?? 0}/${tasksTotal}`
-                : `Stage ${Math.max(1, currentPhaseIndex + 1)}/${PHASES.length}`}
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0 justify-between lg:justify-end">
+          {hasTaskProgress && (
+            <span className="font-mono text-xs text-[var(--fg-ash)] tabular-nums whitespace-nowrap">
+              Tasks {tasksMerged ?? 0}/{tasksTotal}
             </span>
-            {timelineToggle ? (
-              <button
-                type="button"
-                data-testid="legion-header-timeline-toggle"
-                aria-expanded={timelineToggle.open}
-                onClick={timelineToggle.onToggle}
-                className="crypt-btn-ghost crypt-btn-sm rounded-lg text-xs"
-              >
-                {timelineToggle.label ?? "Timeline"}
-              </button>
-            ) : null}
-            <div className="flex items-center gap-1" aria-hidden="true">
-              {Array.from({ length: totalSegments }).map((_, idx) => {
-                const filled = idx < completedSegments;
+          )}
+
+          {/* 8-Stage Sub-State Segmented Strip */}
+          <nav
+            aria-label="Run Phase Progression"
+            className="flex items-center gap-1.5"
+          >
+            <span className="font-mono text-xs text-[var(--fg-ash)] tabular-nums whitespace-nowrap">
+              Stage {displayStageNum}/{PHASES.length}
+            </span>
+            <ol
+              data-testid="legion-stage-segments"
+              className="flex items-center gap-1 list-none m-0 p-0"
+            >
+              {PHASES.map((p, idx) => {
+                const isActive = p.toLowerCase() === phaseLower;
+                const isPast =
+                  currentPhaseIndex !== -1 && idx < currentPhaseIndex;
+
+                let segClass =
+                  "bg-[var(--bg-recessed)] border-[var(--border-hairline)] w-3";
+                if (isActive) {
+                  segClass =
+                    phaseLower === "done"
+                      ? "bg-[var(--state-risen)] border-[var(--state-risen-border)] w-5"
+                      : "bg-[var(--kiro-purple)] border-[var(--spectral-violet-border)] w-5";
+                } else if (isPast) {
+                  segClass =
+                    "bg-[var(--fg-parchment)]/60 border-[var(--border-engraved)] w-3";
+                }
+
                 return (
-                  <span
-                    key={idx}
-                    className={`h-2 w-2.5 rounded-sm border ${
-                      filled
-                        ? phaseLower === "done"
-                          ? "bg-[var(--state-risen)] border-[var(--state-risen-border)]"
-                          : "bg-[var(--kiro-purple)] border-[var(--spectral-violet-border)]"
-                        : "bg-[var(--bg-recessed)] border-[var(--border-hairline)]"
-                    }`}
-                  />
+                  <li
+                    key={p}
+                    aria-current={isActive ? "step" : undefined}
+                    title={`Phase: ${p.replace("_", " ")}`}
+                    className={`h-2 rounded-full border transition-colors ${segClass}`}
+                  >
+                    <span className="sr-only">{p.replace("_", " ")}</span>
+                  </li>
                 );
               })}
-            </div>
-          </div>
+            </ol>
+          </nav>
 
-          <div className="text-xs text-[var(--fg-ash)]">
-            {phaseLower === "done"
-              ? "This run has ended. Its record stays readable here."
-              : "You can leave this page. The run keeps going."}
-          </div>
+          {timelineToggle ? (
+            <button
+              type="button"
+              data-testid="legion-header-timeline-toggle"
+              aria-expanded={timelineToggle.open}
+              onClick={timelineToggle.onToggle}
+              className="crypt-btn-ghost crypt-btn-sm rounded-lg text-xs"
+            >
+              {timelineToggle.label ?? "Timeline"}
+            </button>
+          ) : null}
         </div>
       </div>
 
-      {/* Stage Ribbon */}
-      <nav aria-label="Run Phase Progression">
-        <ol className="grid grid-cols-4 md:grid-cols-8 gap-1.5 text-center text-xs">
-          {PHASES.map((p, idx) => {
-            const isActive = p.toLowerCase() === phaseLower;
-            const isPast = currentPhaseIndex !== -1 && idx < currentPhaseIndex;
-
-            let stageClass =
-              "border-[var(--border-hairline)] bg-[var(--bg-recessed)] text-[var(--fg-dust)]";
-            if (isActive) {
-              stageClass =
-                "border-[var(--kiro-purple)] bg-[var(--kiro-purple-soft)] text-[var(--fg-bone)] font-bold";
-            } else if (isPast) {
-              stageClass =
-                "border-[var(--border-engraved)] bg-[var(--bg-slab)] text-[var(--fg-parchment)]";
-            }
-
-            return (
-              <li
-                key={p}
-                className={`py-1.5 px-1.5 rounded-lg border uppercase text-xs truncate transition-colors ${stageClass}`}
-                title={`Phase: ${p}`}
-              >
-                {p.replace("_", " ")}
-              </li>
-            );
-          })}
-        </ol>
-      </nav>
-
-      {/* "Now" sentence and "You" slot */}
-      <div className="grid grid-cols-1 lg:grid-cols-[1.15fr_0.85fr] gap-3">
-        <div className="crypt-well rounded-xl p-3.5 flex items-center gap-2.5 min-w-0 min-h-[54px]">
+      {/* Row 2: [Now] + [You] + Inline Clock & Budget Chips */}
+      <div className="flex flex-col lg:flex-row lg:items-center gap-2 text-xs">
+        <div className="crypt-well rounded-lg px-2.5 py-1.5 flex items-center gap-2 min-w-0 min-h-[34px] lg:h-[34px] lg:flex-1">
           <StateGlyph
             family={phaseLower === "done" ? "idle" : "risen"}
             variant={phaseLower === "done" ? "dash" : "play"}
@@ -502,7 +495,7 @@ function LegionRunHeaderView({
             [Now]
           </span>
           <span
-            className="font-mono text-sm text-[var(--fg-bone)] truncate"
+            className="font-mono text-xs text-[var(--fg-bone)] truncate"
             title={nowSentence}
           >
             {nowSentence}
@@ -512,7 +505,7 @@ function LegionRunHeaderView({
         <div
           data-needs={pendingActionsCount > 0 ? "true" : "false"}
           data-igniting={isIgniting ? "true" : "false"}
-          className={`rounded-xl p-3.5 flex items-center gap-2.5 min-w-0 min-h-[54px] border transition-[border-color,box-shadow,background-color] duration-200 ${
+          className={`rounded-lg px-2.5 py-1.5 flex items-center gap-2 min-w-0 min-h-[34px] lg:h-[34px] lg:flex-1 border transition-[border-color,box-shadow,background-color] duration-200 ${
             pendingActionsCount > 0
               ? "border-[var(--arcane-amber-border)] bg-[var(--arcane-amber-dim)] shadow-[var(--glow-amber)]"
               : "border-[var(--border-engraved)] bg-[var(--bg-recessed)]/70"
@@ -540,7 +533,7 @@ function LegionRunHeaderView({
                 data-testid="legion-header-needs-you-btn"
                 onClick={() => scrollToNeedsYouSlot()}
                 title="Jump to Needs you"
-                className="flex items-center gap-2 min-w-0 text-left cursor-pointer rounded-lg hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+                className="flex items-center gap-1.5 min-w-0 text-left cursor-pointer rounded-lg hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
               >
                 <span
                   key={`pending-badge-${igniteCounter}`}
@@ -550,7 +543,7 @@ function LegionRunHeaderView({
                 >
                   [!] {pendingActionsCount} action{pendingActionsCount === 1 ? "" : "s"}
                 </span>
-                <span className="text-sm font-medium text-[var(--fg-bone)] truncate">
+                <span className="text-xs font-medium text-[var(--fg-bone)] truncate">
                   {pendingActionDescription || "Action required"}
                 </span>
               </button>
@@ -560,52 +553,46 @@ function LegionRunHeaderView({
               <span
                 role="status"
                 data-testid="legion-header-needs-you-status"
-                className="flex items-center gap-2 min-w-0"
+                className="flex items-center gap-1.5 min-w-0"
               >
                 <span className="crypt-tag crypt-tag--wait font-bold shrink-0">
                   [!] {pendingActionsCount} action{pendingActionsCount === 1 ? "" : "s"}
                 </span>
-                <span className="text-sm font-medium text-[var(--fg-bone)] truncate">
+                <span className="text-xs font-medium text-[var(--fg-bone)] truncate">
                   {pendingActionDescription || "Action required"}
                 </span>
               </span>
             )
           ) : (
-            <span className="text-sm text-[var(--fg-ash)]">
+            <span className="text-xs text-[var(--fg-ash)] truncate">
               No actions needed right now
             </span>
           )}
         </div>
-      </div>
 
-      {/* Clocks & Budget Burn Meters — a meter renders only when the run
-          recorded a value for it; otherwise it is omitted (never an empty box)
-          and the one quiet usage line below explains what was not tracked. */}
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-3 text-xs">
-        <div className="crypt-well rounded-xl p-3 flex flex-col justify-between gap-1.5 h-[92px]">
-          <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider block">
-            Run Clock
-          </span>
-          <div className="space-y-1.5">
-            <span className="font-mono text-[var(--fg-bone)] text-sm font-bold tabular-nums block">
+        {/* Inline Clocks & Budget Chips — rendered only when the run recorded
+            a value; otherwise omitted and explained by the quiet note below. */}
+        <div
+          data-testid="legion-header-meters"
+          className="flex flex-wrap lg:flex-nowrap items-center gap-1.5 shrink-0 text-xs"
+        >
+          <div className="crypt-well rounded-lg px-2.5 py-1 min-h-[34px] lg:h-[34px] flex items-center gap-1.5 whitespace-nowrap">
+            <span className="text-[var(--fg-ash)] text-xs">Run Clock</span>
+            <span className="font-mono text-[var(--fg-bone)] text-xs font-bold tabular-nums">
               {formatClock(elapsedSeconds)}
             </span>
           </div>
-        </div>
 
-        {overallBudgetPercent !== null ? (
-          <div
-            className="crypt-well rounded-xl p-3 flex flex-col justify-between gap-1.5 h-[92px]"
-            data-testid="legion-budget-meter"
-          >
-            <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider block">
-              Budget Meter
-            </span>
-            <div className="space-y-1.5">
-              <span className="font-mono text-[var(--fg-bone)] text-sm font-bold tabular-nums block">
+          {overallBudgetPercent !== null ? (
+            <div
+              className="crypt-well rounded-lg px-2.5 py-1 min-h-[34px] lg:h-[34px] flex items-center gap-1.5 whitespace-nowrap"
+              data-testid="legion-budget-meter"
+            >
+              <span className="text-[var(--fg-ash)] text-xs">Budget</span>
+              <span className="font-mono text-[var(--fg-bone)] text-xs font-bold tabular-nums">
                 {Math.round(overallBudgetPercent)}%
               </span>
-              <div className="crypt-meter__bar relative w-full">
+              <div className="crypt-meter__bar relative w-10">
                 <div
                   className={getBurnBarFillClass(overallBudgetPercent / 100)}
                   style={{ transform: `scaleX(${budgetScaleX(overallBudgetPercent)})` }}
@@ -617,26 +604,22 @@ function LegionRunHeaderView({
                 />
               </div>
             </div>
-          </div>
-        ) : null}
+          ) : null}
 
-        {showToolCallsMeter ? (
-          <div className="crypt-well rounded-xl p-3 flex flex-col justify-between gap-1.5 h-[92px]">
-            <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider block">
-              Tool Calls Meter
-            </span>
-            <div className="space-y-1.5">
+          {showToolCallsMeter ? (
+            <div className="crypt-well rounded-lg px-2.5 py-1 min-h-[34px] lg:h-[34px] flex items-center gap-1.5 whitespace-nowrap">
+              <span className="text-[var(--fg-ash)] text-xs">Tool Calls</span>
               {toolCallsCap ? (
-                <span className="font-mono text-[var(--fg-bone)] text-sm font-bold tabular-nums block">
+                <span className="font-mono text-[var(--fg-bone)] text-xs font-bold tabular-nums">
                   {toolCallsUsed} / {toolCallsCap}
                 </span>
               ) : hasToolCallsUsage ? (
-                <span className="font-mono text-[var(--fg-bone)] text-sm font-bold tabular-nums block">
+                <span className="font-mono text-[var(--fg-bone)] text-xs font-bold tabular-nums">
                   {toolCallsUsed}
                 </span>
               ) : null}
               {toolCallsPercent !== null ? (
-                <div className="crypt-meter__bar relative w-full">
+                <div className="crypt-meter__bar relative w-10">
                   <div
                     className={getBurnBarFillClass(toolCallsPercent / 100)}
                     style={{ transform: `scaleX(${budgetScaleX(toolCallsPercent)})` }}
@@ -649,26 +632,22 @@ function LegionRunHeaderView({
                 </div>
               ) : null}
             </div>
-          </div>
-        ) : null}
+          ) : null}
 
-        {showWallClockMeter ? (
-          <div className="crypt-well rounded-xl p-3 flex flex-col justify-between gap-1.5 h-[92px]">
-            <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider block">
-              Wall Clock Meter
-            </span>
-            <div className="space-y-1.5">
+          {showWallClockMeter ? (
+            <div className="crypt-well rounded-lg px-2.5 py-1 min-h-[34px] lg:h-[34px] flex items-center gap-1.5 whitespace-nowrap">
+              <span className="text-[var(--fg-ash)] text-xs">Wall Clock</span>
               {wallClockCapMinutes ? (
-                <span className="font-mono text-[var(--fg-bone)] text-sm font-bold tabular-nums block">
+                <span className="font-mono text-[var(--fg-bone)] text-xs font-bold tabular-nums">
                   {wallClockMinutes}m / {wallClockCapMinutes}m
                 </span>
               ) : hasWallClockUsage ? (
-                <span className="font-mono text-[var(--fg-bone)] text-sm font-bold tabular-nums block">
+                <span className="font-mono text-[var(--fg-bone)] text-xs font-bold tabular-nums">
                   {wallClockMinutes}m
                 </span>
               ) : null}
               {wallClockPercent !== null ? (
-                <div className="crypt-meter__bar relative w-full">
+                <div className="crypt-meter__bar relative w-10">
                   <div
                     className={getBurnBarFillClass(wallClockPercent / 100)}
                     style={{ transform: `scaleX(${budgetScaleX(wallClockPercent)})` }}
@@ -681,22 +660,19 @@ function LegionRunHeaderView({
                 </div>
               ) : null}
             </div>
-          </div>
-        ) : null}
+          ) : null}
 
-        {showCreditsMeter ? (
-          <div className="crypt-well rounded-xl p-3 flex flex-col justify-between gap-1.5 h-[92px]">
-            <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider block">
-              Credits Meter
-            </span>
-            <div className="space-y-1.5">
+          {showCreditsMeter ? (
+            <div className="crypt-well rounded-lg px-2.5 py-1 min-h-[34px] lg:h-[34px] flex items-center gap-1.5 whitespace-nowrap">
+              <span className="text-[var(--fg-ash)] text-xs">Credits</span>
               {hasCreditsUsage ? (
-                <span className="font-mono text-[var(--fg-bone)] text-sm font-bold tabular-nums block">
-                  {creditsText}
+                <span className="font-mono text-[var(--fg-bone)] text-xs font-bold tabular-nums">
+                  {creditsUsed}
+                  {creditsCap ? ` / ${creditsCap}` : ""}
                 </span>
               ) : null}
               {creditsPercent !== null ? (
-                <div className="crypt-meter__bar relative w-full">
+                <div className="crypt-meter__bar relative w-10">
                   <div
                     className={getBurnBarFillClass(creditsPercent / 100)}
                     style={{ transform: `scaleX(${budgetScaleX(creditsPercent)})` }}
@@ -709,21 +685,26 @@ function LegionRunHeaderView({
                 </div>
               ) : null}
             </div>
-          </div>
-        ) : null}
+          ) : null}
+        </div>
       </div>
 
-      {hasUnreportedValue && (
-        <p
-          className="text-xs text-[var(--fg-ash)]"
-          data-testid="legion-not-reported-note"
-        >
-          {hasAnyTrackedMeter
-            ? "Some budget caps or percentages were not reported for this run."
-            : "Usage and cost were not tracked for this run."}
-          {creditsNotReported ? " Credits are not reported by the CLI." : ""}
-        </p>
-      )}
+      {/* Quiet 1-line status + usage footer (always present to keep height fixed) */}
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs text-[var(--fg-ash)] min-h-[16px] leading-4">
+        <span>
+          {phaseLower === "done"
+            ? "This run has ended. Its record stays readable here."
+            : "You can leave this page. The run keeps going."}
+        </span>
+        {hasUnreportedValue ? (
+          <span data-testid="legion-not-reported-note">
+            {hasAnyTrackedMeter
+              ? "Some budget caps or percentages were not reported for this run."
+              : "Usage and cost were not tracked for this run."}
+            {creditsNotReported ? " Credits are not reported by the CLI." : ""}
+          </span>
+        ) : null}
+      </div>
 
       {timelineToggle?.open && timelineSlot ? (
         <div

@@ -323,7 +323,13 @@ export function classifyFailures(
         /connection timed out/i.test(errorText) ||
         /temporary failure in name resolution/i.test(errorText) ||
         /name or service not known/i.test(errorText) ||
-        /max retries exceeded/i.test(errorText)
+        /connection refused/i.test(errorText) ||
+        /connection reset(?: by peer)?/i.test(errorText) ||
+        /\bENETUNREACH\b/.test(errorText) ||
+        /\bEHOSTUNREACH\b/.test(errorText) ||
+        /network is unreachable/i.test(errorText) ||
+        /no route to host/i.test(errorText) ||
+        /\bNameResolutionError\b/i.test(errorText)
       ) {
         failureClassesSet.add("network_timeout");
         failures.push({

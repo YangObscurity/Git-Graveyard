@@ -40,9 +40,10 @@ test.describe("Gate, History, Replay, and Reliquary (T40 Recorded Run)", () => {
 
     const t40Row = page.getByTestId("history-run-live-gulp-plumber-t40");
     await expect(t40Row).toBeVisible();
-    await expect(t40Row.getByTestId("recorded-run-label")).toHaveText("Recorded run");
+    await expect(t40Row.getByTestId("recorded-run-label")).toHaveCount(0);
     await expect(t40Row.getByTestId("history-run-repo")).toHaveText("floatdrop/gulp-plumber");
     await expect(t40Row.getByTestId("history-run-outcome")).toContainText("Resurrected");
+    await expect(t40Row.getByTestId("history-run-details-live-gulp-plumber-t40")).toBeVisible();
 
     // 3. Replay (/replay/live-gulp-plumber-t40)
     await page.getByTestId("history-replay-link-live-gulp-plumber-t40").click();

@@ -319,6 +319,13 @@ test.describe("UX Transitions, Interactive Controls & Reduced Motion", () => {
     await expect(page.getByTestId("replay-stage-pin-indicator")).toHaveCount(0);
 
     // Pin a resident/skeleton in Roster and unpin with Escape
+    const retiredToggle = page.getByTestId("roster-group-toggle-retired");
+    if (
+      (await retiredToggle.count()) > 0 &&
+      (await retiredToggle.getAttribute("aria-expanded")) === "false"
+    ) {
+      await retiredToggle.click();
+    }
     const memberRow = page
       .locator(
         '[data-testid="roster-panel"] [data-testid^="roster-row-"]:not([data-testid="roster-row-necromancer"])'
@@ -369,16 +376,20 @@ test.describe("UX Transitions, Interactive Controls & Reduced Motion", () => {
     await expect(modal).toHaveCount(0);
     await expect(viewOutputBtn).toBeFocused();
 
-    // 2. OpenInKiroHandoff copy buttons update state cleanly
+    // 2. OpenInKiroHandoff starts collapsed, expands via toggle, and copies all commands cleanly
+    const handoffToggle = page.getByTestId("open-in-kiro-toggle");
+    const handoffBody = page.getByTestId("open-in-kiro-body");
+    await expect(handoffToggle).toHaveAttribute("aria-expanded", "false");
+    await expect(handoffBody).toHaveAttribute("data-open", "false");
+
+    await handoffToggle.click();
+    await expect(handoffToggle).toHaveAttribute("aria-expanded", "true");
+    await expect(handoffBody).toHaveAttribute("data-open", "true");
+
     const copyAllBtn = page.getByTestId("open-in-kiro-copy");
     await copyAllBtn.click();
     await expect(copyAllBtn).toHaveAttribute("data-copy-status", "copied");
     await expect(copyAllBtn).toHaveText("Copied");
-
-    const copyStep0Btn = page.getByTestId("open-in-kiro-copy-step-0");
-    await copyStep0Btn.click();
-    await expect(copyStep0Btn).toHaveAttribute("data-copy-status", "copied");
-    await expect(copyStep0Btn).toHaveText("Copied");
 
     // 3. Pact collapse & #new-task-id focus via /api/debug/sim (isolated unpublished run)
     const inviteCode = `e2e-ux-${Date.now()}`;

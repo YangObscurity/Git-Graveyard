@@ -51,7 +51,7 @@ describe("Task 15.6 / Requirement 33: History Page (real recorded runs only)", (
   });
 
   describe("Task 15.6: Each run labelled 'Recorded run'", () => {
-    it("labels each published run with 'Recorded run'", () => {
+    it("renders published run cards without redundant per-card 'Recorded run' pill and labels page header", () => {
       const mockRuns: HistoryRunItem[] = [
         {
           runId: "run-pub-1",
@@ -67,12 +67,17 @@ describe("Task 15.6 / Requirement 33: History Page (real recorded runs only)", (
         },
       ];
 
-      const html = renderToStaticMarkup(
+      const listHtml = renderToStaticMarkup(
         React.createElement(HistoryList, { initialRuns: mockRuns })
       );
 
-      const matches = html.match(/Recorded run/g);
-      assert.equal(matches?.length, 2, "Every published run must be labelled 'Recorded run'");
+      assert.ok(listHtml.includes('data-testid="history-run-run-pub-1"'));
+      assert.ok(listHtml.includes('data-testid="history-run-run-pub-2"'));
+      assert.ok(!listHtml.includes('data-testid="recorded-run-label"'));
+
+      const pageHtml = renderToStaticMarkup(React.createElement(HistoryPage));
+      assert.ok(pageHtml.includes("Recorded Run History"));
+      assert.ok(pageHtml.includes("Real recorded runs"));
     });
   });
 

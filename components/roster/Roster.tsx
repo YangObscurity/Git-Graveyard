@@ -237,6 +237,19 @@ export function Roster({
     roster.groups.standingBy.length +
     roster.groups.retired.length;
 
+  // F01: empty groups are hidden and summarized in one muted line; retired rows
+  // collapse behind a single disclosure row so a finished run does not print
+  // every retired Skeleton at full height.
+  const [retiredOpen, setRetiredOpen] = React.useState(false);
+  const retiredCollapseId = "roster-retired-collapse";
+  const emptyGroups = ROSTER_GROUP_CONFIG.filter(
+    (group) => roster.groups[group.key].length === 0
+  );
+  const nonEmptyGroups = ROSTER_GROUP_CONFIG.map((group) => ({
+    group,
+    rows: roster.groups[group.key],
+  })).filter(({ rows }) => rows.length > 0);
+
   return (
     <aside
       data-testid="roster-panel"
@@ -276,10 +289,17 @@ export function Roster({
         />
       </div>
 
+      {/* Empty groups are hidden and summarized in one muted line (F01). */}
+      {emptyGroups.length > 0 && (
+        <p data-testid="roster-empty-groups" className="text-xs text-dust m-0">
+          None in {emptyGroups.map((group) => group.label).join(", ")}.
+        </p>
+      )}
+
       {/* Groups */}
       <div className="space-y-3">
-        {ROSTER_GROUP_CONFIG.map((group) => {
-          const rows = roster.groups[group.key];
+        {nonEmptyGroups.map(({ group, rows }) => {
+          const isRetired = group.key === "retired";
           return (
             <div
               key={group.key}
@@ -288,9 +308,25 @@ export function Roster({
               className="space-y-1.5"
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="font-mono text-xs font-bold uppercase tracking-wider text-ash">
-                  {group.label}
-                </span>
+                {isRetired ? (
+                  <button
+                    type="button"
+                    data-testid="roster-group-toggle-retired"
+                    aria-expanded={retiredOpen}
+                    aria-controls={retiredCollapseId}
+                    onClick={() => setRetiredOpen((prev) => !prev)}
+                    className="crypt-btn-ghost crypt-btn-sm inline-flex items-center gap-1.5"
+                  >
+                    <span aria-hidden="true" className="crypt-chevron inline-block">
+                      ▸
+                    </span>
+                    <span>{rows.length} retired</span>
+                  </button>
+                ) : (
+                  <span className="font-mono text-xs font-bold uppercase tracking-wider text-ash">
+                    {group.label}
+                  </span>
+                )}
                 <span
                   data-testid={`roster-group-count-${group.key}`}
                   className="font-mono text-xs text-parchment t-num"
@@ -299,44 +335,50 @@ export function Roster({
                 </span>
               </div>
 
-              {rows.length === 0 ? (
-                <div className="text-xs text-dust px-2 py-1 rounded border border-white/5 bg-[var(--bg-recessed)]/40">
-                  None
+              {/* Retired rows stay in the DOM but collapse behind the single
+                  "N retired" disclosure row (F01). */}
+              <div
+                id={isRetired ? retiredCollapseId : undefined}
+                data-open={isRetired ? (retiredOpen ? "true" : "false") : "true"}
+                aria-hidden={isRetired ? !retiredOpen : undefined}
+                inert={isRetired ? !retiredOpen : undefined}
+                className={isRetired ? "crypt-collapse !mt-0 data-[open=true]:!mt-1.5" : undefined}
+              >
+                <div className={isRetired ? "crypt-collapse__inner" : undefined}>
+                  <div className="space-y-1.5">
+                    {rows.map((row) => {
+                      const rowHighlighted =
+                        effectiveFocusedId !== null &&
+                        (effectiveFocusedId === row.id ||
+                          effectiveFocusedId === row.skeletonId);
+                      const rowPinned =
+                        pinnedSkeletonId !== null &&
+                        (pinnedSkeletonId === row.id ||
+                          pinnedSkeletonId === row.skeletonId);
+                      return (
+                        <RosterItemRow
+                          key={row.id}
+                          id={row.id}
+                          role={row.role}
+                          taskId={row.taskId}
+                          mascotState={row.mascotState}
+                          modelId={row.modelId}
+                          lastEventSeq={row.lastEventSeq}
+                          lastSummary={row.lastSummary}
+                          retired={row.retired}
+                          pinnedFocus={rowPinned}
+                          dimmed={effectiveFocusedId !== null && !rowHighlighted}
+                          reducedMotion={reducedMotion}
+                          groupKey={group.key}
+                          highlighted={rowHighlighted}
+                          onHover={onHoverSkeleton}
+                          onPin={onPinSkeleton}
+                        />
+                      );
+                    })}
+                  </div>
                 </div>
-              ) : (
-                <div className="space-y-1.5">
-                  {rows.map((row) => {
-                    const rowHighlighted =
-                      effectiveFocusedId !== null &&
-                      (effectiveFocusedId === row.id ||
-                        effectiveFocusedId === row.skeletonId);
-                    const rowPinned =
-                      pinnedSkeletonId !== null &&
-                      (pinnedSkeletonId === row.id ||
-                        pinnedSkeletonId === row.skeletonId);
-                    return (
-                      <RosterItemRow
-                        key={row.id}
-                        id={row.id}
-                        role={row.role}
-                        taskId={row.taskId}
-                        mascotState={row.mascotState}
-                        modelId={row.modelId}
-                        lastEventSeq={row.lastEventSeq}
-                        lastSummary={row.lastSummary}
-                        retired={row.retired}
-                        pinnedFocus={rowPinned}
-                        dimmed={effectiveFocusedId !== null && !rowHighlighted}
-                        reducedMotion={reducedMotion}
-                        groupKey={group.key}
-                        highlighted={rowHighlighted}
-                        onHover={onHoverSkeleton}
-                        onPin={onPinSkeleton}
-                      />
-                    );
-                  })}
-                </div>
-              )}
+              </div>
             </div>
           );
         })}

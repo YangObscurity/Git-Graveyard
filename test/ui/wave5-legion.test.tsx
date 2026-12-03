@@ -83,7 +83,24 @@ function createMinimalDomEnv() {
     nodeName: string;
     localName: string;
     namespaceURI = "http://www.w3.org/1999/xhtml";
-    style: Record<string, string> = {};
+    style: {
+      [key: string]: unknown;
+      setProperty(name: string, val: string): void;
+      removeProperty(name: string): string;
+      getPropertyValue(name: string): string;
+    } = {
+      setProperty(name: string, val: string) {
+        this[name] = String(val);
+      },
+      removeProperty(name: string) {
+        const prev = typeof this[name] === "string" ? this[name] : "";
+        delete this[name];
+        return prev;
+      },
+      getPropertyValue(name: string) {
+        return typeof this[name] === "string" ? this[name] : "";
+      },
+    };
     attributes = new Map<string, string>();
     listeners = new Map<string, Set<Listener>>();
     disabled = false;
@@ -709,18 +726,45 @@ describe("Task 24.2 interrupt warning and lay-to-rest modal", () => {
 });
 
 describe("Task 24.2 silent timer", () => {
-  it("renders Silent for mm:ss past the silence threshold", () => {
+  it("shows a neutral idle badge below the stall threshold, not an amber warning", () => {
     const html = render(
       <LegionSkeletonCard skeleton={baseSkeleton({ silentSeconds: 125, isSilent: true })} />
     );
-    assert.ok(html.includes("Silent for 02:05"));
+    assert.ok(html.includes("idle 2m"));
+    assert.ok(!html.includes("Silent for 02:05"));
+    assert.ok(!html.includes('data-ui-state="silent"'));
   });
 
-  it("does not show the silent pill before the threshold", () => {
+  it("shows the amber Silence warning only after the real stall threshold", () => {
+    const html = render(
+      <LegionSkeletonCard skeleton={baseSkeleton({ silentSeconds: 660, isSilent: true })} />
+    );
+    assert.ok(html.includes("Silent for 11:00"));
+    assert.ok(html.includes('data-ui-state="silent"'));
+    assert.ok(html.includes('data-ui-variant="amber"'));
+  });
+
+  it("does not show the silent or idle badge before the threshold", () => {
     const html = render(
       <LegionSkeletonCard skeleton={baseSkeleton({ silentSeconds: 30, isSilent: false })} />
     );
     assert.ok(!html.includes("Silent for"));
+    assert.ok(!html.includes("idle "));
+  });
+
+  it("never shows the silence warning on a finished skeleton", () => {
+    const html = render(
+      <LegionSkeletonCard
+        skeleton={baseSkeleton({
+          state: "completed",
+          silentSeconds: 10_000,
+          isSilent: true,
+        })}
+        runDone
+      />
+    );
+    assert.ok(!html.includes("Silent for"));
+    assert.ok(!html.includes("idle "));
   });
 });
 

@@ -453,8 +453,8 @@ describe("Task 15.3: Pact Screen & Components", () => {
       });
 
       const html = renderToStaticMarkup(element);
-      // The page sits under the 3.5rem sticky nav, like every other route.
-      assert.ok(html.includes("min-h-[calc(100vh-3.5rem)]"));
+      // The page sits under the 4rem sticky nav, like every other route.
+      assert.ok(html.includes("min-h-[calc(100vh-4rem)]"));
       assert.ok(html.includes("bg-neutral-950"));
     });
   });

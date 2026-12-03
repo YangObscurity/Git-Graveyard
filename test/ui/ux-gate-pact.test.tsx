@@ -31,6 +31,7 @@ import { SignalRuleGroups } from "@/components/SignalRuleGroups";
 import { SignalChip } from "@/components/SignalChip";
 import { CommandRow, type CommandRowItem } from "@/components/CommandRow";
 import { PactDiff } from "@/components/PactDiff";
+import { PactBudgetSettings } from "@/components/PactBudgetSettings";
 import { PactEditor } from "@/components/PactEditor";
 import type { SignalChip as SignalChipType } from "@/lib/grimoire/autopsy";
 import type { PactTask } from "@/lib/pact/pact-parser";
@@ -335,12 +336,15 @@ describe("SignalRuleGroups collapse state", () => {
     assert.ok(html.includes("crypt-chevron"));
   });
 
-  it("keeps empty rule rows without a collapse toggle", () => {
+  it("keeps empty rule groups without a collapse toggle, summarised once", () => {
     const html = render(
       <SignalRuleGroups chipsByRule={{ M1: [] }} ruleIds={["M1"]} />
     );
-    assert.ok(html.includes('data-testid="rule-group-M1"'));
+    assert.ok(html.includes('data-testid="rule-groups-empty"'));
+    assert.ok(html.includes("M1: no signals detected"));
     assert.ok(!html.includes('data-testid="rule-group-toggle-M1"'));
+    assert.ok(html.includes('data-testid="rule-group-M1"'));
+    assert.ok(html.includes('data-signal-count="0"'));
   });
 });
 
@@ -728,6 +732,102 @@ describe("PactEditor new-task-id focus + done banner", () => {
       doneBanner[0].includes("crypt-enter"),
       "pact-run-done-notice must carry crypt-enter"
     );
+  });
+
+  it("places Planned Tasks before uncovered failures, collapses mandatory wards into chips, uses crypt-panel surface, and quiets Delete/Stop", () => {
+    const html = render(
+      <PactEditor
+        runId="run-ux-d01-d03"
+        initialData={{
+          pactVersion: 1,
+          phase: "pact_review",
+          status: "ready",
+          tasks: makeTasks(),
+          markdown: "# Tasks",
+          spec: { requirements: "", design: "", path: "spec/tasks.md" },
+          deathCertificate: {
+            schemaVersion: "v1",
+            baseSha: "1234567890abcdef1234567890abcdef12345678",
+            primaryLanguage: "node",
+            packageManager: "npm",
+            createdAt: "2026-01-01T00:00:00.000Z",
+            healthy: false,
+            rows: [],
+            runtimes: [],
+            install: { step: "install", command: "npm install", status: "passed", exitCode: 0 },
+            build: { step: "build", command: "npm run build", status: "passed", exitCode: 0 },
+            test: { step: "test", command: "npm test", status: "failed", exitCode: 1 },
+            failureClasses: ["uncovered_issue"],
+            failures: [
+              {
+                class: "uncovered_issue",
+                step: "build",
+                message: "Uncovered failure",
+                ruleId: "M5",
+              },
+            ],
+            sha256: "deadbeef",
+          },
+        }}
+      />
+    );
+
+    // D01: Planned tasks appear first inside pact-sheet, above uncovered-failures
+    const sheetIdx = html.indexOf('data-testid="pact-sheet"');
+    assert.ok(sheetIdx !== -1, "pact-sheet renders");
+    const sheetStart = html.lastIndexOf("<section", sheetIdx);
+    let sheetDepth = 0;
+    let sheetEnd = -1;
+    const sectionRe = /<\/?section\b/g;
+    sectionRe.lastIndex = sheetStart;
+    let secMatch: RegExpExecArray | null;
+    while ((secMatch = sectionRe.exec(html)) !== null) {
+      if (secMatch[0] === "<section") sheetDepth += 1;
+      else sheetDepth -= 1;
+      if (sheetDepth === 0) {
+        sheetEnd = secMatch.index;
+        break;
+      }
+    }
+    assert.ok(sheetEnd > sheetIdx, "found matching closing </section> for pact-sheet");
+    const sheetHtml = html.slice(sheetStart, sheetEnd);
+    const taskListIdx = sheetHtml.indexOf('data-testid="pact-task-list"');
+    const uncoveredIdx = sheetHtml.indexOf('data-testid="uncovered-failures"');
+    assert.ok(taskListIdx !== -1 && uncoveredIdx !== -1);
+    assert.ok(taskListIdx < uncoveredIdx, "pact-task-list must appear before uncovered-failures inside pact-sheet");
+
+    // D01: Locked requirements are collapsed into the header Mandatory Wards chips (not duplicated inside pact-sheet)
+    assert.ok(html.includes('data-testid="pact-locked-requirements-panel"'));
+    assert.ok(html.includes('data-testid="locked-req-warden_final_check"'));
+    assert.ok(html.includes('data-testid="locked-req-scribe_report"'));
+    assert.ok(html.includes('data-testid="locked-req-grimoire_gate"'));
+    assert.ok(!html.includes("Non-Removable Verification Requirements"));
+
+    // D01: Destructive buttons use ghost/outline styles, never solid crypt-btn-danger
+    assert.ok(!html.includes("crypt-btn-danger"));
+
+    // D03: pact-sheet uses neutral crypt-panel surface (not olive crypt-sheet or purple kiro-panel tablist)
+    const sheetMatch = html.match(/<section[^>]*data-testid="pact-sheet"[^>]*>/);
+    assert.ok(sheetMatch);
+    assert.ok(sheetMatch[0].includes("crypt-panel"));
+    assert.ok(!sheetMatch[0].includes("crypt-sheet"));
+    assert.ok(html.includes("Kiro spec file"));
+    assert.ok(!html.includes("kiro-panel p-1.5"));
+  });
+
+  it("PactBudgetSettings renders a single column of rows, merged footnote, and violet cap bar at 100%", () => {
+    const html = render(
+      <PactBudgetSettings
+        ceiling={{ maxMinutes: 60, maxParallel: 2, maxToolCalls: 100 }}
+        budget={{ maxMinutes: 60, maxParallel: 2, maxToolCalls: 100 }}
+        creditsReported={false}
+      />
+    );
+    assert.ok(!html.includes("md:grid-cols-2"));
+    assert.ok(html.includes('data-testid="budget-credits-note"'));
+    assert.ok(html.includes('data-testid="budget-terms-note"'));
+    assert.ok(html.includes("bg-[var(--kiro-purple)]"));
+    assert.ok(!html.includes("bg-rose-400"));
   });
 });
 

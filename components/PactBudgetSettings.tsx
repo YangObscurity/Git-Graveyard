@@ -34,11 +34,8 @@ function getGaugeRatio(value: number, ceiling: number): number {
 }
 
 function getGaugeBarClass(value: number, ceiling: number): string {
-  if (value > ceiling) return "bg-rose-400";
-  const ratio = ceiling > 0 ? value / ceiling : 0;
-  if (ratio > 0.9) return "bg-rose-400";
-  if (ratio >= 0.75) return "bg-amber-400";
-  return "bg-[var(--state-risen)]";
+  if (value > ceiling) return "bg-amber-400";
+  return "bg-[var(--kiro-purple)]";
 }
 
 export function PactBudgetSettings({
@@ -212,19 +209,78 @@ export function PactBudgetSettings({
 
   const uiState = disabled ? "readonly" : "editable";
 
+  const rows = [
+    {
+      id: "budget-minutes",
+      testId: "budget-input-minutes",
+      errorTestId: "budget-error-minutes",
+      label: "Max Run Duration (minutes)",
+      ceilingHint: `Ceiling: ${effectiveCeiling.maxMinutes} min`,
+      unit: "min",
+      max: effectiveCeiling.maxMinutes,
+      value: maxMinutes,
+      onChange: handleMinutesChange,
+      error: minuteError,
+      ceilingValue: effectiveCeiling.maxMinutes,
+    },
+    {
+      id: "budget-parallel",
+      testId: "budget-input-parallel",
+      errorTestId: "budget-error-parallel",
+      label: "Max Parallel Skeletons",
+      ceilingHint: `Ceiling: ${effectiveCeiling.maxParallel}`,
+      unit: "skeletons",
+      max: effectiveCeiling.maxParallel,
+      value: maxParallel,
+      onChange: handleParallelChange,
+      error: parallelError,
+      ceilingValue: effectiveCeiling.maxParallel,
+    },
+    {
+      id: "budget-tool-calls",
+      testId: "budget-input-tool-calls",
+      errorTestId: "budget-error-tool-calls",
+      label: "Max Tool Calls Cap",
+      ceilingHint: `Ceiling: ${effectiveCeiling.maxToolCalls}`,
+      unit: "calls",
+      max: effectiveCeiling.maxToolCalls,
+      value: maxToolCalls,
+      onChange: handleToolCallsChange,
+      error: toolCallsError,
+      ceilingValue: effectiveCeiling.maxToolCalls,
+    },
+    ...(showCreditInput
+      ? [
+          {
+            id: "budget-credits",
+            testId: "budget-input-credits",
+            errorTestId: "budget-error-credits",
+            label: "Max Credits",
+            ceilingHint: `Ceiling: ${effectiveCeiling.maxCredits}`,
+            unit: "credits",
+            max: effectiveCeiling.maxCredits ?? undefined,
+            value: maxCredits ?? "",
+            onChange: handleCreditsChange,
+            error: creditsError,
+            ceilingValue: effectiveCeiling.maxCredits ?? 0,
+          },
+        ]
+      : []),
+  ];
+
   return (
     <div
       data-testid="budget-settings"
       data-ui-element="pact-budget"
       data-ui-state={uiState}
-      className="crypt-panel p-5 font-mono text-xs space-y-5"
+      className="crypt-panel p-4 font-mono text-xs space-y-3.5"
     >
-      <div className="border-b border-white/[0.08] pb-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-        <div>
+      <div className="border-b border-white/[0.08] pb-2.5 flex items-center justify-between gap-2">
+        <div className="min-w-0">
           <h3 className="text-sm font-semibold text-bone tracking-wide uppercase">
             Budget Ward Ceilings
           </h3>
-          <p className="text-ash text-xs mt-1">
+          <p className="text-ash text-xs mt-0.5">
             Budget caps from the invite code set the ceiling. You may lower them before approving.
           </p>
         </div>
@@ -235,193 +291,70 @@ export function PactBudgetSettings({
         />
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {/* Max Minutes Field */}
-        <div className="crypt-well p-3.5 space-y-2 focus-within:border-[var(--kiro-purple)] transition-colors">
-          <div className="flex justify-between items-center text-parchment">
-            <label htmlFor="budget-minutes" className="font-medium">
-              Max Run Duration (minutes)
-            </label>
-            <span className="text-ash text-xs tabular-nums">
-              Ceiling: {effectiveCeiling.maxMinutes} min
-            </span>
-          </div>
-          <div className="flex items-center gap-2 bg-crypt border border-white/10 rounded px-3 py-1.5 focus-within:border-[var(--kiro-purple)]">
-            <input
-              id="budget-minutes"
-              data-testid="budget-input-minutes"
-              type="number"
-              min={1}
-              max={effectiveCeiling.maxMinutes}
-              value={maxMinutes}
-              onChange={handleMinutesChange}
-              disabled={disabled}
-              className="w-full bg-transparent text-bone tabular-nums focus:outline-none disabled:opacity-50"
-            />
-            <span className="text-xs text-dust uppercase shrink-0">min</span>
-          </div>
-          <div className="h-1 w-full rounded-full bg-white/[0.06] overflow-hidden">
-            <div
-              className={`h-full transition-all ${getGaugeBarClass(maxMinutes, effectiveCeiling.maxMinutes)}`}
-              style={{ width: `${getGaugeRatio(maxMinutes, effectiveCeiling.maxMinutes)}%` }}
-            />
-          </div>
-          {minuteError && (
-            <p
-              data-testid="budget-error-minutes"
-              className="crypt-enter text-[var(--state-wait-fg)] text-xs"
-            >
-              {minuteError}
-            </p>
-          )}
-        </div>
-
-        {/* Max Parallel Field */}
-        <div className="crypt-well p-3.5 space-y-2 focus-within:border-[var(--kiro-purple)] transition-colors">
-          <div className="flex justify-between items-center text-parchment">
-            <label htmlFor="budget-parallel" className="font-medium">
-              Max Parallel Skeletons
-            </label>
-            <span className="text-ash text-xs tabular-nums">
-              Ceiling: {effectiveCeiling.maxParallel}
-            </span>
-          </div>
-          <div className="flex items-center gap-2 bg-crypt border border-white/10 rounded px-3 py-1.5 focus-within:border-[var(--kiro-purple)]">
-            <input
-              id="budget-parallel"
-              data-testid="budget-input-parallel"
-              type="number"
-              min={1}
-              max={effectiveCeiling.maxParallel}
-              value={maxParallel}
-              onChange={handleParallelChange}
-              disabled={disabled}
-              className="w-full bg-transparent text-bone tabular-nums focus:outline-none disabled:opacity-50"
-            />
-            <span className="text-xs text-dust uppercase shrink-0">skeletons</span>
-          </div>
-          <div className="h-1 w-full rounded-full bg-white/[0.06] overflow-hidden">
-            <div
-              className={`h-full transition-all ${getGaugeBarClass(maxParallel, effectiveCeiling.maxParallel)}`}
-              style={{ width: `${getGaugeRatio(maxParallel, effectiveCeiling.maxParallel)}%` }}
-            />
-          </div>
-          {parallelError && (
-            <p
-              data-testid="budget-error-parallel"
-              className="crypt-enter text-[var(--state-wait-fg)] text-xs"
-            >
-              {parallelError}
-            </p>
-          )}
-        </div>
-
-        {/* Max Tool Calls Field */}
-        <div className="crypt-well p-3.5 space-y-2 focus-within:border-[var(--kiro-purple)] transition-colors">
-          <div className="flex justify-between items-center text-parchment">
-            <label htmlFor="budget-tool-calls" className="font-medium">
-              Max Tool Calls Cap
-            </label>
-            <span className="text-ash text-xs tabular-nums">
-              Ceiling: {effectiveCeiling.maxToolCalls}
-            </span>
-          </div>
-          <div className="flex items-center gap-2 bg-crypt border border-white/10 rounded px-3 py-1.5 focus-within:border-[var(--kiro-purple)]">
-            <input
-              id="budget-tool-calls"
-              data-testid="budget-input-tool-calls"
-              type="number"
-              min={1}
-              max={effectiveCeiling.maxToolCalls}
-              value={maxToolCalls}
-              onChange={handleToolCallsChange}
-              disabled={disabled}
-              className="w-full bg-transparent text-bone tabular-nums focus:outline-none disabled:opacity-50"
-            />
-            <span className="text-xs text-dust uppercase shrink-0">calls</span>
-          </div>
-          <div className="h-1 w-full rounded-full bg-white/[0.06] overflow-hidden">
-            <div
-              className={`h-full transition-all ${getGaugeBarClass(maxToolCalls, effectiveCeiling.maxToolCalls)}`}
-              style={{ width: `${getGaugeRatio(maxToolCalls, effectiveCeiling.maxToolCalls)}%` }}
-            />
-          </div>
-          {toolCallsError && (
-            <p
-              data-testid="budget-error-tool-calls"
-              className="crypt-enter text-[var(--state-wait-fg)] text-xs"
-            >
-              {toolCallsError}
-            </p>
-          )}
-        </div>
-
-        {/* Credits Field or Unreported Note */}
-        <div className="crypt-well p-3.5 space-y-2">
-          {showCreditInput ? (
-            <>
-              <div className="flex justify-between items-center text-parchment">
-                <label htmlFor="budget-credits" className="font-medium">
-                  Max Credits
+      <div className="space-y-2.5">
+        {rows.map((row) => (
+          <div
+            key={row.id}
+            className="crypt-well px-3 py-2.5 space-y-2 focus-within:border-[var(--kiro-purple)] transition-colors"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <label htmlFor={row.id} className="font-medium text-parchment block">
+                  {row.label}
                 </label>
-                <span className="text-ash text-xs tabular-nums">
-                  Ceiling: {effectiveCeiling.maxCredits}
+                <span className="text-dust text-xs tabular-nums block mt-0.5">
+                  {row.ceilingHint}
                 </span>
               </div>
-              <div className="flex items-center gap-2 bg-crypt border border-white/10 rounded px-3 py-1.5 focus-within:border-[var(--kiro-purple)]">
+              <div className="flex items-center gap-1.5 bg-crypt border border-white/10 rounded px-2.5 py-1 w-32 shrink-0 focus-within:border-[var(--kiro-purple)]">
                 <input
-                  id="budget-credits"
-                  data-testid="budget-input-credits"
+                  id={row.id}
+                  data-testid={row.testId}
                   type="number"
                   min={1}
-                  max={effectiveCeiling.maxCredits ?? undefined}
-                  value={maxCredits ?? ""}
-                  onChange={handleCreditsChange}
+                  max={row.max}
+                  value={row.value}
+                  onChange={row.onChange}
                   disabled={disabled}
-                  className="w-full bg-transparent text-bone tabular-nums focus:outline-none disabled:opacity-50"
+                  className="w-full min-w-0 bg-transparent text-bone text-right tabular-nums focus:outline-none disabled:opacity-50"
                 />
-                <span className="text-xs text-dust uppercase shrink-0">credits</span>
+                <span className="text-xs text-dust uppercase shrink-0">{row.unit}</span>
               </div>
-              {effectiveCeiling.maxCredits ? (
-                <div className="h-1 w-full rounded-full bg-white/[0.06] overflow-hidden">
-                  <div
-                    className={`h-full transition-all ${getGaugeBarClass(maxCredits ?? 0, effectiveCeiling.maxCredits)}`}
-                    style={{
-                      width: `${getGaugeRatio(maxCredits ?? 0, effectiveCeiling.maxCredits)}%`,
-                    }}
-                  />
-                </div>
-              ) : null}
-              {creditsError && (
-                <p
-                  data-testid="budget-error-credits"
-                  className="crypt-enter text-[var(--state-wait-fg)] text-xs"
-                >
-                  {creditsError}
-                </p>
-              )}
-            </>
-          ) : (
-            <div className="crypt-enter text-ash text-xs flex items-start h-full leading-relaxed gap-2">
-              <StateGlyph family="idle" variant="dash" className="mt-0.5" />
-              <span data-testid="budget-credits-note">
-                <span className="text-parchment font-semibold">Not reported.</span>{" "}
-                {BUDGET_CREDITS_UNREPORTED_NOTE}
-              </span>
             </div>
-          )}
-        </div>
+            {row.ceilingValue > 0 && (
+              <div className="h-1 w-full rounded-full bg-white/[0.06] overflow-hidden">
+                <div
+                  className={`h-full transition-all ${getGaugeBarClass(Number(row.value) || 0, row.ceilingValue)}`}
+                  style={{ width: `${getGaugeRatio(Number(row.value) || 0, row.ceilingValue)}%` }}
+                />
+              </div>
+            )}
+            {row.error && (
+              <p
+                data-testid={row.errorTestId}
+                className="crypt-enter text-[var(--state-wait-fg)] text-xs"
+              >
+                {row.error}
+              </p>
+            )}
+          </div>
+        ))}
       </div>
 
-      {/* Mandatory Budget Terms Sentence (Requirement 36.13) */}
-      <div
-        data-testid="budget-terms-note"
-        className="crypt-enter crypt-well p-3.5 text-ash text-xs leading-relaxed"
-      >
-        <span className="text-parchment font-semibold uppercase text-xs tracking-wider block mb-1">
-          Terms Note
-        </span>
-        {BUDGET_CHECK_TERMS_NOTE}
+      {/* Merged Credits Unreported & Mandatory Budget Terms Footnote (Requirements 36.12, 36.13) */}
+      <div className="border-t border-white/[0.06] pt-2.5 space-y-1.5 text-ash text-xs leading-relaxed">
+        {!showCreditInput && (
+          <p data-testid="budget-credits-note" className="flex items-start gap-1.5">
+            <StateGlyph family="idle" variant="dash" className="mt-0.5" />
+            <span>
+              <span className="text-parchment font-medium">Not reported:</span>{" "}
+              {BUDGET_CREDITS_UNREPORTED_NOTE}.
+            </span>
+          </p>
+        )}
+        <p data-testid="budget-terms-note" className="text-dust">
+          {BUDGET_CHECK_TERMS_NOTE}
+        </p>
       </div>
     </div>
   );

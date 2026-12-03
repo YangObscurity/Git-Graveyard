@@ -60,7 +60,8 @@ describe("Task 15.5 / Requirement 38: Reliquary results page (slice)", () => {
         })
       );
       assert.ok(html.includes("Resurrected"));
-      assert.ok(html.includes("Run: run-test-01"));
+      assert.ok(html.includes("Reliquary"));
+      assert.ok(html.includes("/replay/run-test-01"));
     });
   });
 
@@ -118,15 +119,39 @@ describe("Task 15.5 / Requirement 38: Reliquary results page (slice)", () => {
       assert.ok(html.includes("Tests added by skeletons"), "must have Tests added by skeletons row");
     });
 
-    it("renders status, exit code, duration, and 'View output' in every cell", () => {
-      const html = renderToStaticMarkup(React.createElement(ReliquaryBeforeAfterTable, {}));
+    it("renders status, exit code, duration, and 'View output' in populated cells and '—' for not-run cells", () => {
+      const html = renderToStaticMarkup(
+        React.createElement(ReliquaryBeforeAfterTable, {
+          rows: [
+            {
+              label: "Install",
+              key: "install",
+              before: {
+                status: "failed",
+                exitCode: 1,
+                duration: 1200,
+                output: "npm ERR! failed",
+              },
+              after: {
+                status: "not run",
+                exitCode: null,
+                duration: null,
+                output: null,
+              },
+            },
+          ],
+        })
+      );
 
-      // Exit code and time markers
+      assert.ok(html.includes("failed"));
       assert.ok(html.includes("exit:"));
       assert.ok(html.includes("time:"));
-
-      // Clickable View output button in cells
       assert.ok(html.includes("View output"));
+      assert.ok(html.includes("—"));
+      const notRunCell = html.match(/title="not run">[\s\S]*?<\/span><\/td>/);
+      assert.ok(notRunCell, "not-run cell renders compact '—' placeholder");
+      assert.ok(!notRunCell[0].includes("exit:"));
+      assert.ok(!notRunCell[0].includes("time:"));
     });
 
     it("formats duration and exit codes cleanly", () => {
@@ -325,7 +350,7 @@ index 1111111..2222222 100644
       assert.ok(html.includes("report"));
       assert.ok(!html.includes("all.patch"));
       assert.ok(!html.includes("spec bundle"));
-      assert.ok(html.includes("No task merged during this run"));
+      assert.ok(!html.includes("No task merged during this run"));
     });
 
     it("shows missing artifact message when file could not be built", () => {

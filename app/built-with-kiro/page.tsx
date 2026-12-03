@@ -1,4 +1,5 @@
 import React from "react";
+import { PageShell } from "@/components/ui/PageShell";
 import { RitualStageTransition } from "@/components/ui/RitualStageTransition";
 import { BuiltWithKiroView } from "@/components/BuiltWithKiroView";
 import {
@@ -38,10 +39,10 @@ export default async function BuiltWithKiroPage() {
 
   return (
     <RitualStageTransition>
-    <main className="crypt-page min-h-[calc(100vh-4rem)] bg-transparent text-bone p-4 sm:p-6 md:p-8">
-      <div className="max-w-6xl mx-auto space-y-8">
+    <main className="crypt-page min-h-[calc(100vh-4rem)] bg-transparent text-bone py-6 md:py-8">
+      <PageShell className="space-y-8">
         <BuiltWithKiroView bundle={bundle} />
-      </div>
+      </PageShell>
     </main>
     </RitualStageTransition>
   );

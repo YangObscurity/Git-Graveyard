@@ -1,4 +1,5 @@
 import React from "react";
+import { PageShell } from "@/components/ui/PageShell";
 import { RitualStageTransition } from "@/components/ui/RitualStageTransition";
 import { HistoryList } from "@/components/HistoryList";
 import { Mascot } from "@/components/ui/Mascot";
@@ -6,8 +7,8 @@ import { Mascot } from "@/components/ui/Mascot";
 export default function HistoryPage() {
   return (
     <RitualStageTransition>
-    <main className="crypt-page min-h-[calc(100vh-4rem)] bg-transparent text-bone p-4 sm:p-6 md:p-8">
-      <div className="max-w-6xl mx-auto space-y-8">
+    <main className="crypt-page min-h-[calc(100vh-4rem)] bg-transparent text-bone py-6 md:py-8">
+      <PageShell className="space-y-8">
         <header className="crypt-panel-engraved rounded-2xl p-6 md:p-7">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex items-start gap-4">
@@ -36,7 +37,7 @@ export default function HistoryPage() {
             Skeleton sessions run on Kiro CLI. Git-Graveyard is an independent project.
           </p>
         </footer>
-      </div>
+      </PageShell>
     </main>
     </RitualStageTransition>
   );

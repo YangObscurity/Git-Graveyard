@@ -227,3 +227,59 @@ describe("run-model reducer", () => {
     assert.equal(view.phase, "unknown");
   });
 });
+
+describe("planner skeletons finish when the Planner drafts a Pact", () => {
+  it("marks the still-running planner as done when pact.drafted (planner) arrives", () => {
+    seq = 0;
+    const events: RunEvent[] = [
+      ev("run.phase", { phase: "plan" }, { actor: "necromancer" }),
+      ev("skeleton.raised", { role: "planner" }, { skeletonId: "sk-plan-1" }),
+      ev("skeleton.tool_call", { tool: "read" }, { skeletonId: "sk-plan-1" }),
+      ev(
+        "pact.drafted",
+        { pactVersion: 1, tasks: [{ id: "T1", role: "bonesetter" }] },
+        { actor: "planner" }
+      ),
+    ];
+    const view = buildRunView(events);
+
+    const planner = view.skeletons.find((s) => s.skeletonId === "sk-plan-1")!;
+    assert.equal(planner.state, "done");
+    assert.equal(planner.currentToolCall, null);
+    // endedAt is the draft timestamp (event ts), not the raise timestamp.
+    const draft = events[3];
+    assert.equal(planner.endedAt, draft.ts);
+    assert.equal(planner.elapsedSeconds, Math.floor(((draft.ts ?? 0) - (events[1].ts ?? 0)) / 1000));
+  });
+
+  it("ends each planner on its own draft across a re-plan", () => {
+    seq = 0;
+    const events: RunEvent[] = [
+      ev("run.phase", { phase: "plan" }, { actor: "necromancer" }),
+      ev("skeleton.raised", { role: "planner" }, { skeletonId: "sk-plan-1" }),
+      ev("pact.drafted", { pactVersion: 1, tasks: [{ id: "T1" }] }, { actor: "planner" }),
+      // The first draft triggered a re-plan: a fresh planner is raised and drafts again.
+      ev("skeleton.raised", { role: "planner" }, { skeletonId: "sk-plan-2" }),
+      ev("skeleton.tool_call", { tool: "grep" }, { skeletonId: "sk-plan-2" }),
+      ev("pact.drafted", { pactVersion: 2, tasks: [{ id: "T1" }, { id: "T2" }] }, { actor: "planner" }),
+    ];
+    const view = buildRunView(events);
+
+    const first = view.skeletons.find((s) => s.skeletonId === "sk-plan-1")!;
+    const second = view.skeletons.find((s) => s.skeletonId === "sk-plan-2")!;
+    assert.equal(first.state, "done");
+    assert.equal(first.endedAt, events[2].ts);
+    assert.equal(second.state, "done");
+    assert.equal(second.currentToolCall, null);
+    assert.equal(second.endedAt, events[5].ts);
+  });
+
+  it("does not finish a planner on a pact.drafted from another actor", () => {
+    seq = 0;
+    const view = buildRunView([
+      ev("skeleton.raised", { role: "planner" }, { skeletonId: "sk-plan-1" }),
+      ev("pact.drafted", { pactVersion: 1 }, { actor: "necromancer" }),
+    ]);
+    assert.equal(view.skeletons[0].state, "running");
+  });
+});

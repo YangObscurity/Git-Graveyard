@@ -547,44 +547,45 @@ describe("ReplayPlayer: interactive event seeking, seq order, and Req 46.17 scro
   });
 });
 
-describe("ReplayPlayer: single unified side-by-side replay deck (WP-UI-POLISH-B)", () => {
+describe("ReplayPlayer: sticky bottom transport bar and bounded Event log (WP-UXD-F)", () => {
   const sampleEvents: EventEnvelope[] = [
     { runId: "r1", seq: 1, ts: 1000, kind: "run.phase", actor: "necromancer", data: { phase: "legion", refs: [] } },
     { runId: "r1", seq: 3, ts: 2000, kind: "skeleton.raised", actor: "necromancer", data: { role: "bonesetter", refs: [] } },
     { runId: "r1", seq: 4, ts: 3000, kind: "run.done", actor: "necromancer", data: { outcome: "resurrected", refs: [] } },
   ];
 
-  it("renders the Timeline Scrubber side-by-side with a bounded, scrollable Event log", () => {
+  it("renders the sticky bottom transport bar and bounded, scrollable Event log on the shared max-w-7xl grid", () => {
     const html = render(<ReplayPlayer runId="r1" initialEvents={sampleEvents} />);
 
+    const barIdx = html.indexOf('data-testid="replay-transport-bar"');
     const scrubIdx = html.indexOf("Timeline Scrubber");
     const logIdx = html.indexOf("Event log");
+    assert.ok(barIdx > -1, "the sticky transport bar renders");
     assert.ok(scrubIdx > -1, "the Timeline Scrubber renders");
     assert.ok(logIdx > -1, "the Event log renders");
-    assert.ok(scrubIdx < logIdx, "the Timeline Scrubber renders beside the Event log");
+    assert.ok(barIdx < scrubIdx, "the scrubber sits inside the sticky transport bar");
 
-    assert.ok(html.includes("max-w-[1600px] mx-auto px-4 sm:px-6"));
-    assert.ok(html.includes("grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch"));
-    assert.ok(html.includes("lg:col-span-5 flex flex-col"));
-    assert.ok(html.includes("lg:col-span-7 relative min-h-[300px] lg:min-h-0"));
+    assert.ok(html.includes("mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8"));
+    assert.ok(!html.includes("max-w-[1600px]"));
+    assert.ok(!html.includes("max-w-6xl"));
+    assert.ok(html.includes("sticky bottom-0"));
 
     assert.ok(html.includes('data-testid="replay-event-count"'));
-    assert.ok(
-      html.includes("lg:absolute lg:inset-0 flex flex-col crypt-panel-engraved rounded-2xl")
-    );
-    assert.ok(html.includes("flex-1 min-h-0 overflow-y-auto space-y-2.5 pt-2.5 pr-1"));
+    assert.ok(html.includes('data-testid="replay-event-log"'));
+    assert.ok(html.includes('data-testid="replay-log-fade"'));
+    assert.ok(html.includes("overflow-y-auto space-y-2.5 pt-2.5 pb-8 pr-1"));
     assert.ok(
       html.includes(
-        "flex items-center justify-between gap-2 pb-2.5 border-b border-[var(--border-hairline)] shrink-0"
+        "flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[var(--border-hairline)] shrink-0"
       )
     );
 
-    // Pacing stays reachable in the unified deck.
+    // Pacing stays reachable in the transport bar.
     assert.ok(html.includes('data-testid="replay-pacing-even"'));
     assert.ok(html.includes('data-testid="replay-pacing-real"'));
   });
 
-  it("hides the duplicate Timeline inside ReplayStage so only the lower deck remains", () => {
+  it("hides the duplicate Timeline inside ReplayStage so only the sticky transport bar remains", () => {
     const html = render(<ReplayPlayer runId="r1" initialEvents={sampleEvents} />);
     assert.ok(!html.includes('data-testid="replay-timeline"'));
     assert.equal((html.match(/aria-label="Replay timeline scrubber"/g) ?? []).length, 1);
@@ -598,12 +599,12 @@ describe("ReplayPlayer: single unified side-by-side replay deck (WP-UI-POLISH-B)
     assert.ok(endedIdx < logIdx, "replay-ended-state appears above Event log");
   });
 
-  it("wires hideTimeline/hideEventPanel and keeps the single bounded lower deck (source contract)", () => {
+  it("wires hideTimeline/hideEventPanel and keeps the bounded event log with bottom clearance (source contract)", () => {
     const src = readSource("components/ReplayPlayer.tsx");
     assert.ok(src.includes("hideTimeline"));
     assert.ok(src.includes("hideEventPanel"));
-    assert.ok(src.includes("flex-1 min-h-0 overflow-y-auto space-y-2.5 pt-2.5 pr-1"));
-    assert.ok(src.includes("lg:absolute lg:inset-0 flex flex-col"));
+    assert.ok(src.includes("overflow-y-auto space-y-2.5 pt-2.5 pb-8 pr-1"));
+    assert.ok(src.includes("sticky bottom-0"));
   });
 });
 
@@ -1066,8 +1067,9 @@ describe("PR #74 review fixes", () => {
     );
 
     const playerSrc = readSource("components/ReplayPlayer.tsx");
-    assert.ok(playerSrc.includes("logInteracting"));
+    assert.ok(playerSrc.includes("scrollRowIntoLogContainer"));
     assert.ok(playerSrc.includes("eventLogRef"));
+    assert.ok(!playerSrc.includes(".scrollIntoView("));
   });
 
   it("labels collapsed log announcements as paused and wires Escape + focus fallback (source contract)", () => {
@@ -2488,6 +2490,96 @@ describe("Mounted React 19 DOM behavior (createRoot + React.act)", () => {
           doc.activeElement === title,
           "focus falls back to the card title rather than document.body"
         );
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+
+  it("LegionSkeletonCard is a collapsed compact row by default and expands on click", async () => {
+    await withMountedEnv(async ({ doc, makeEvent, container, createRoot }) => {
+      const root = createRoot(container as unknown as HTMLElement);
+      const skel = {
+        skeletonId: "sk-compact",
+        role: "bonesetter",
+        state: "running",
+        taskIds: ["T1"],
+        attempt: 1,
+        currentToolCall: { tool: "sandbox_exec", toolCallId: "tc-1", startedAt: 1000 },
+        toolCallsCount: 1,
+        logs: [],
+        elapsedSeconds: 5,
+        credits: null,
+        worktree: "wt-1",
+        lastEvent: { seq: 3, kind: "skeleton.tool_call", ts: 1000 },
+      };
+      try {
+        await React.act(async () => {
+          root.render(<LegionSkeletonCard skeleton={skel} />);
+        });
+        const toggle = container.findByTestId("skeleton-card-toggle-sk-compact")!;
+        assert.ok(toggle, "the disclosure toggle exists");
+        assert.equal(toggle.getAttribute("aria-expanded"), "false");
+        // The detail (composition/live panels) stays in the DOM but collapsed, so
+        // every data-testid used by the recorder and E2E suite is still present.
+        const detail = doc.getElementById("skeleton-detail-collapse-sk-compact")!;
+        assert.ok(detail, "the detail region exists in the DOM");
+        assert.equal(detail.getAttribute("data-open"), "false");
+        assert.equal(detail.getAttribute("aria-hidden"), "true");
+        // The collapsed row already names the role, task id and elapsed time.
+        assert.ok(container.textContent.includes("bonesetter"));
+        assert.ok(container.textContent.includes("T1"));
+        assert.ok(container.textContent.includes("00:05"));
+
+        await React.act(async () => {
+          toggle.dispatchEvent(makeEvent("click", toggle));
+        });
+        assert.equal(toggle.getAttribute("aria-expanded"), "true");
+        assert.equal(detail.getAttribute("data-open"), "true");
+        assert.ok(toggle.textContent.includes("Hide details"));
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+
+  it("LegionSkeletonCard auto-expands only while waiting on the Owner", async () => {
+    await withMountedEnv(async ({ doc, container, createRoot }) => {
+      const root = createRoot(container as unknown as HTMLElement);
+      const skel = {
+        skeletonId: "sk-compact",
+        role: "bonesetter",
+        state: "running",
+        taskIds: ["T1"],
+        attempt: 1,
+        currentToolCall: null,
+        toolCallsCount: 0,
+        logs: [],
+        elapsedSeconds: 5,
+        credits: null,
+        worktree: "wt-1",
+        lastEvent: null,
+      };
+      try {
+        await React.act(async () => {
+          root.render(<LegionSkeletonCard skeleton={skel} />);
+        });
+        const collapsedToggle = container.findByTestId("skeleton-card-toggle-sk-compact")!;
+        assert.equal(collapsedToggle.getAttribute("aria-expanded"), "false");
+
+        await React.act(async () => {
+          root.render(
+            <LegionSkeletonCard skeleton={{ ...skel, state: "awaiting_approval" }} />
+          );
+        });
+        const toggle = container.findByTestId("skeleton-card-toggle-sk-compact")!;
+        assert.equal(toggle.getAttribute("aria-expanded"), "true");
+        const detail = doc.getElementById("skeleton-detail-collapse-sk-compact")!;
+        assert.equal(detail.getAttribute("data-open"), "true");
       } finally {
         await React.act(async () => {
           root.unmount();

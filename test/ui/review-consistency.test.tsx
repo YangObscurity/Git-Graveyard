@@ -37,7 +37,7 @@ describe("UI review consistency fixes", () => {
     assert.equal(facts.engineVersion, "deadbeef12345678");
   });
 
-  it("LegionRunHeader renders partial usage/caps and percentage-only Credits Meter cleanly", () => {
+  it("LegionRunHeader renders partial usage/caps and percentage-only Credits chip cleanly", () => {
     const html = render(
       <LegionRunHeader
         runId="r-meters"
@@ -50,11 +50,11 @@ describe("UI review consistency fixes", () => {
         budgetPercents={{ creditsPerRun: 50 }}
       />
     );
-    assert.ok(html.includes("Tool Calls Meter"));
+    assert.ok(html.includes("Tool Calls"));
     assert.ok(html.includes(">7<"));
-    assert.ok(html.includes("Wall Clock Meter"));
+    assert.ok(html.includes("Wall Clock"));
     assert.ok(html.includes(">4m<"));
-    assert.ok(html.includes("Credits Meter"));
+    assert.ok(html.includes("Credits"));
     assert.ok(html.includes("width:50%"));
     assert.ok(!html.includes("not reported<"));
     assert.ok(

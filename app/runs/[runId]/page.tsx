@@ -1,4 +1,5 @@
 import React from "react";
+import { PageShell } from "@/components/ui/PageShell";
 import { RitualStageTransition } from "@/components/ui/RitualStageTransition";
 import { RunEntry } from "@/components/RunEntry";
 
@@ -11,10 +12,12 @@ export default async function RunEntryPage({ params }: RunEntryPageProps) {
 
   return (
     <RitualStageTransition>
-    <main className="crypt-page min-h-[calc(100vh-4rem)] bg-transparent text-[var(--fg-bone)] p-4 sm:p-6 md:p-10 flex items-center justify-center">
-      <div className="w-full max-w-2xl mx-auto">
-        <RunEntry runId={runId} />
-      </div>
+    <main className="crypt-page min-h-[calc(100vh-4rem)] bg-transparent text-[var(--fg-bone)] py-6 md:py-10">
+      <PageShell>
+        <div className="w-full max-w-2xl">
+          <RunEntry runId={runId} />
+        </div>
+      </PageShell>
     </main>
     </RitualStageTransition>
   );

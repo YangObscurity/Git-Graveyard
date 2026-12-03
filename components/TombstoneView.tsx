@@ -40,6 +40,20 @@ export interface TombstoneErrorInfo {
 }
 
 /**
+ * The Grimoire disclaimer is part of every generated cause sentence. The card
+ * states it once as a muted sentence, so drop the trailing copy from the cause
+ * text to avoid saying the same fact twice.
+ */
+export function stripDisclaimerTrailer(cause: string): string {
+  if (!cause) return cause;
+  return cause
+    .split(DISCLAIMER)
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
  * Maps an autopsy error code to a plain-English title and explanation.
  * Pure and exported so the state mapping can be unit-tested without a DOM.
  */
@@ -294,6 +308,12 @@ export function TombstoneView({
 
   const totalSignals = autopsy.chips?.length ?? 0;
 
+  // Only rules that actually carry signals render a plaque. Rules with no
+  // signals are summarised once below, so the empty state is not stated twice.
+  const rulesWithSignals = VALID_RULE_IDS.filter(
+    (ruleId) => (chipsByRule[ruleId]?.length ?? 0) > 0
+  );
+
   const hasSha =
     typeof autopsy.sha === "string" && autopsy.sha.trim().length > 0;
   const hasBranch =
@@ -484,23 +504,14 @@ export function TombstoneView({
         data-testid="autopsy-card"
         className="crypt-panel-engraved p-6 space-y-6"
       >
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[var(--border-hairline)]">
-          <div>
-            <span className="text-xs font-semibold text-[var(--fg-ash)] block">
-              Section A: Instant Diagnosis
-            </span>
-            <h2 className="text-lg font-bold text-[var(--fg-bone)] mt-0.5">
-              Autopsy Report
-            </h2>
-          </div>
-
-          <span className="text-xs text-[var(--fg-ash)]">
-            Grimoire Rules Checked: M1–M6
-          </span>
+        <div className="pb-4 border-b border-[var(--border-hairline)]">
+          <h2 className="text-lg font-bold text-[var(--fg-bone)]">
+            Autopsy Report
+          </h2>
         </div>
 
         {/* Diagnosis and Reasons (Requirement 35.2 & 35.8) */}
-        <div className="crypt-well p-4 space-y-3">
+        <div className="space-y-3">
           <div className="text-xs font-semibold text-[var(--fg-ash)]">
             Diagnosis:
           </div>
@@ -508,12 +519,13 @@ export function TombstoneView({
             data-testid="autopsy-cause-text"
             className="text-sm text-[var(--fg-bone)] leading-relaxed"
           >
-            {autopsy.cause ||
-              (isAlive
-                ? "Repository is still breathing; no death criteria triggered."
-                : `Repository diagnosed as dead. Reasons: ${reasonsList.join(
-                    ", "
-                  )}.`)}
+            {autopsy.cause
+              ? stripDisclaimerTrailer(autopsy.cause)
+              : isAlive
+              ? "Repository is still breathing; no death criteria triggered."
+              : `Repository diagnosed as dead. Reasons: ${reasonsList.join(
+                  ", "
+                )}.`}
           </p>
 
           {/* Dead reasons or Still breathing checks (Requirement 35.2) */}
@@ -579,46 +591,44 @@ export function TombstoneView({
         </div>
 
         {/* Repository Lifespan, Activity, Stars, Forks, Languages (Requirement 35.8, 40.13) */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-          <div className="crypt-well p-3.5 space-y-1">
-            <span className="text-[var(--fg-ash)] text-xs block font-semibold">
-              Lifespan
-            </span>
-            <span
+        <dl className="grid grid-cols-2 lg:grid-cols-4 gap-x-6 gap-y-5 m-0 pt-5 border-t border-[var(--border-hairline)]">
+          <div className="space-y-1">
+            <dt className="text-xs font-sans text-[var(--fg-ash)]">Lifespan</dt>
+            <dd
               data-testid="autopsy-lifespan"
-              className="font-semibold text-[var(--fg-bone)] block"
+              className="text-xl font-semibold text-[var(--fg-bone)] m-0"
             >
               {hasLifespan ? (
                 `${autopsy.lifespanYears} years`
               ) : (
                 <NotAvailable reason="creation or last-commit date not reported" />
               )}
-            </span>
+            </dd>
           </div>
 
-          <div className="crypt-well p-3.5 space-y-1">
-            <span className="text-[var(--fg-ash)] text-xs block font-semibold">
+          <div className="space-y-1">
+            <dt className="text-xs font-sans text-[var(--fg-ash)]">
               Years Dead
-            </span>
-            <span
+            </dt>
+            <dd
               data-testid="autopsy-years-dead"
-              className="font-semibold text-[var(--fg-bone)] block"
+              className="text-xl font-semibold text-[var(--fg-bone)] m-0"
             >
               {hasYearsDead ? (
                 `${autopsy.yearsDead} years dead`
               ) : (
                 <NotAvailable reason="last-commit date not reported" />
               )}
-            </span>
+            </dd>
           </div>
 
-          <div className="crypt-well p-3.5 space-y-1">
-            <span className="text-[var(--fg-ash)] text-xs block font-semibold">
+          <div className="space-y-1">
+            <dt className="text-xs font-sans text-[var(--fg-ash)]">
               Stars / Forks
-            </span>
-            <span
+            </dt>
+            <dd
               data-testid="autopsy-stars-forks"
-              className="font-semibold text-[var(--fg-bone)] block tabular-nums"
+              className="text-xl font-semibold text-[var(--fg-bone)] m-0 tabular-nums"
             >
               {hasStars && hasForks ? (
                 `${autopsy.stars} stars / ${autopsy.forks} forks`
@@ -630,49 +640,43 @@ export function TombstoneView({
                   {hasForks ? `${autopsy.forks} forks` : "Not available"}
                 </>
               )}
-            </span>
+            </dd>
           </div>
 
-          <div className="crypt-well p-3.5 space-y-1">
-            <span className="text-[var(--fg-ash)] text-xs block font-semibold">
-              Languages
-            </span>
-            <span
+          <div className="space-y-1">
+            <dt className="text-xs font-sans text-[var(--fg-ash)]">Languages</dt>
+            <dd
               data-testid="autopsy-languages"
-              className="font-semibold text-[var(--fg-bone)] block break-words"
+              className="text-xl font-semibold text-[var(--fg-bone)] m-0 break-words"
             >
               {hasLanguages ? (
                 autopsy.languages.join(", ")
               ) : (
                 <NotAvailable reason="no languages reported" />
               )}
-            </span>
+            </dd>
           </div>
+        </dl>
 
-          {/* asOf timestamp citation (Requirement 40.13) */}
-          <div className="col-span-1 sm:col-span-2 lg:col-span-4 text-xs text-[var(--fg-dust)] pt-1">
-            Metrics snapshot timestamp (asOf):{" "}
-            <span
-              data-testid="autopsy-as-of"
-              className="text-[var(--fg-ash)]"
-            >
-              {hasAsOf ? (
-                autopsy.asOf
-              ) : (
-                <NotAvailable reason="snapshot timestamp not reported" />
-              )}
-            </span>
-          </div>
+        {/* asOf timestamp citation (Requirement 40.13) */}
+        <div className="text-xs text-[var(--fg-dust)]">
+          Metrics snapshot timestamp (asOf):{" "}
+          <span data-testid="autopsy-as-of" className="text-[var(--fg-ash)]">
+            {hasAsOf ? (
+              autopsy.asOf
+            ) : (
+              <NotAvailable reason="snapshot timestamp not reported" />
+            )}
+          </span>
         </div>
 
         {/* Requirement 5.7: Grimoire Disclaimer */}
-        <div
+        <p
           data-testid="grimoire-disclaimer"
-          className="crypt-notice crypt-notice--wait text-[var(--state-wait-fg)] text-xs"
+          className="text-xs text-[var(--fg-ash)] leading-relaxed"
         >
-          <StateGlyph family="wait" variant="eye" />
-          <span>{DISCLAIMER}</span>
-        </div>
+          {DISCLAIMER}
+        </p>
 
         {/* M1-M6 Rule Plaques + Grouped Signal Chips (Requirement 5.3) */}
         <div className="space-y-4 pt-2">
@@ -689,34 +693,23 @@ export function TombstoneView({
             data-testid="rule-plaques"
             className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 list-none m-0 p-0"
           >
-            {VALID_RULE_IDS.map((ruleId) => {
+            {rulesWithSignals.map((ruleId) => {
               const count = chipsByRule[ruleId]?.length ?? 0;
               return (
                 <li
                   key={ruleId}
                   data-testid={`rule-plaque-${ruleId}`}
-                  className={`grid gap-1.5 p-3 rounded-[var(--radius-well)] border text-center ${
-                    count > 0
-                      ? "bg-[var(--crimson-seal-dim)] border-[var(--crimson-seal-border)]"
-                      : "bg-[var(--bg-crypt)] border-[var(--border-hairline)]"
-                  }`}
+                  className="grid gap-1.5 p-3 rounded-[var(--radius-well)] border bg-[var(--crimson-seal-dim)] border-[var(--crimson-seal-border)] text-center"
                 >
                   <span className="text-base font-bold font-mono text-[var(--fg-bone)]">
                     {ruleId}
                   </span>
-                  {count > 0 ? (
-                    <span className="inline-flex items-center justify-center gap-1 text-xs font-semibold text-[var(--state-fail-fg)] tabular-nums">
-                      <StateGlyph family="fail" />
-                      <span>
-                        {count} {count === 1 ? "signal" : "signals"}
-                      </span>
+                  <span className="inline-flex items-center justify-center gap-1 text-xs font-semibold text-[var(--state-fail-fg)] tabular-nums">
+                    <StateGlyph family="fail" />
+                    <span>
+                      {count} {count === 1 ? "signal" : "signals"}
                     </span>
-                  ) : (
-                    <span className="inline-flex items-center justify-center gap-1 text-xs text-[var(--fg-ash)]">
-                      <StateGlyph family="idle" variant="dash" />
-                      <span>None recorded</span>
-                    </span>
-                  )}
+                  </span>
                 </li>
               );
             })}

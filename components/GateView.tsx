@@ -466,10 +466,7 @@ export function GateView() {
           {/* Repository Inscription Altar (URL Form Section) */}
           <section className="crypt-panel-engraved p-5 md:p-6 space-y-5">
             <div className="space-y-1 pb-3 border-b border-[var(--border-hairline)]">
-              <p className="gate-altar text-base">
-                Repository Inscription Altar
-              </p>
-              <h2 className="text-lg font-semibold text-[var(--fg-bone)]">
+              <h2 className="text-2xl font-bold text-[var(--fg-bone)]">
                 Resurrect or Diagnose a Repository
               </h2>
               <p className="text-xs text-[var(--fg-ash)]">
@@ -546,10 +543,16 @@ export function GateView() {
                               : "border-[var(--border-hairline)] hover:border-[var(--kiro-purple)]"
                           }`}
                         >
-                          <span className="block font-mono text-xs font-semibold text-bone break-all">
+                          <span
+                            title={s.label}
+                            className="block font-mono text-xs font-semibold text-bone truncate"
+                          >
                             {s.label}
                           </span>
-                          <span className="block text-xs text-[var(--fg-ash)] mt-0.5">
+                          <span
+                            title={s.reason}
+                            className="block text-xs text-[var(--fg-ash)] mt-0.5 line-clamp-1"
+                          >
                             {s.reason}
                           </span>
                         </button>
@@ -559,8 +562,8 @@ export function GateView() {
                 </ul>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
-                <div className="crypt-field">
+              <div className="flex flex-col sm:flex-row sm:items-end gap-3">
+                <div className="crypt-field flex-1 min-w-0">
                   <label
                     htmlFor="invite-code-input"
                     className="block text-xs font-semibold text-[var(--fg-parchment)]"
@@ -578,7 +581,7 @@ export function GateView() {
                       aria-invalid={isInviteError || undefined}
                       aria-describedby={formError ? "gate-form-error" : undefined}
                       placeholder="Enter invite code"
-                      className="crypt-input flex-1"
+                      className="crypt-input flex-1 min-w-0"
                     />
                     <button
                       type="button"
@@ -593,7 +596,30 @@ export function GateView() {
                     </button>
                   </div>
                 </div>
-                <div className="crypt-field">
+
+                <button
+                  type="submit"
+                  disabled={isLiveRunDisabled}
+                  data-testid="submit-start-run"
+                  className="crypt-btn-primary h-12 px-6 text-xs shrink-0 whitespace-nowrap"
+                >
+                  <SealBadge
+                    variant={isPaused || (isUnavailable && !healthLoading) ? "shield" : "check"}
+                    size={16}
+                    sealState={sealState}
+                  />
+                  {submitting && (
+                    <span
+                      aria-hidden="true"
+                      className="inline-block w-3.5 h-3.5 rounded-full border-2 border-current border-t-transparent animate-spin motion-reduce:animate-none"
+                    />
+                  )}
+                  <span>{submitting ? "Submitting..." : "Start Live Run"}</span>
+                </button>
+              </div>
+
+              <div className="flex flex-col sm:flex-row sm:items-end gap-3">
+                <div className="crypt-field flex-1 min-w-0">
                   <label
                     htmlFor="commit-sha-input"
                     className="block text-xs font-semibold text-[var(--fg-parchment)]"
@@ -610,6 +636,17 @@ export function GateView() {
                     className="crypt-input"
                   />
                 </div>
+
+                <button
+                  type="button"
+                  onClick={handleAutopsy}
+                  ref={diagnoseBtnRef}
+                  data-testid="submit-diagnose-autopsy"
+                  className="crypt-btn-ghost h-11 px-4 text-xs shrink-0 whitespace-nowrap"
+                >
+                  <StateGlyph family="idle" variant="eye" />
+                  <span>Diagnose (Autopsy)</span>
+                </button>
               </div>
 
               {/* Error and Success Notices */}
@@ -659,40 +696,6 @@ export function GateView() {
                   </div>
                 </div>
               )}
-
-              {/* Form Actions (preserve keyboard tab order) */}
-              <div className="flex flex-wrap items-center gap-3 pt-1">
-                <button
-                  type="submit"
-                  disabled={isLiveRunDisabled}
-                  data-testid="submit-start-run"
-                  className="crypt-btn-primary text-xs"
-                >
-                  <SealBadge
-                    variant={isPaused || (isUnavailable && !healthLoading) ? "shield" : "check"}
-                    size={16}
-                    sealState={sealState}
-                  />
-                  {submitting && (
-                    <span
-                      aria-hidden="true"
-                      className="inline-block w-3.5 h-3.5 rounded-full border-2 border-current border-t-transparent animate-spin motion-reduce:animate-none"
-                    />
-                  )}
-                  <span>{submitting ? "Submitting..." : "Start Live Run"}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleAutopsy}
-                  ref={diagnoseBtnRef}
-                  data-testid="submit-diagnose-autopsy"
-                  className="crypt-btn-ghost text-xs"
-                >
-                  <StateGlyph family="idle" variant="eye" />
-                  <span>Diagnose (Autopsy)</span>
-                </button>
-              </div>
             </form>
           </section>
         </div>
@@ -720,8 +723,9 @@ export function GateView() {
           <section className="grid grid-cols-1 gap-4 text-xs text-[var(--fg-parchment)]">
             <div className="crypt-panel p-5 space-y-2.5 overflow-hidden">
               <div className="flex items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold text-[var(--fg-bone)]">
-                  1. Instant Autopsy
+                <h2 className="text-sm font-semibold text-[var(--fg-bone)] inline-flex items-center gap-2">
+                  <StateGlyph family="idle" variant="eye" />
+                  <span>Instant Autopsy</span>
                 </h2>
                 <StatusPill
                   tone="neutral"
@@ -737,8 +741,9 @@ export function GateView() {
             </div>
             <div className="kiro-panel p-5 space-y-3 overflow-hidden">
               <div className="flex items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold text-[var(--fg-bone)]">
-                  2. Live Resurrection
+                <h2 className="text-sm font-semibold text-[var(--fg-bone)] inline-flex items-center gap-2">
+                  <StateGlyph family="kiro" variant="session" />
+                  <span>Live Resurrection</span>
                 </h2>
                 <StatusPill
                   tone="violet"
