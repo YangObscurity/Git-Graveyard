@@ -3871,7 +3871,9 @@ export class RunOrchestrator extends EventEmitter {
       integrationSha = "";
     }
 
-    const isContainerBackend = backend?.kind === "instabox-docker";
+    const isContainerBackend =
+      backend?.kind === "instabox-docker" ||
+      backend?.kind === "docker-cloud-sandbox";
     if (isContainerBackend && integrationSha) {
       const finalCheckDir = path.join(runDir, "warden", "final-check");
       const tmpWt = path.join(runDir, "_final_check_wt");

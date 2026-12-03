@@ -2,7 +2,7 @@
 // workspace sync security, and cloud sandbox lifecycle / host config.
 // All tests run deterministically offline via an injected DockerCloudClient.
 
-import test, { describe, it } from "node:test";
+import test, { describe, it, afterEach } from "node:test";
 import * as assert from "node:assert/strict";
 import {
   DockerCloudSandboxBackend,
@@ -62,6 +62,17 @@ import {
 } from "../../lib/execution/docker-sandboxes-sdk-client";
 import { RunOrchestrator } from "../../lib/orchestrator/run-orchestrator";
 import { TaskDispatcher } from "../../lib/scheduler/dispatcher";
+import { Scheduler } from "../../lib/scheduler/scheduler";
+import { RuntimeHost, resetRuntimeHost } from "../../lib/runtime/runtime-host";
+import { RunStore } from "../../lib/runs/run-store";
+import { EventStore } from "../../lib/events/event-store";
+import { LogStore } from "../../lib/events/log-store";
+import { GitService } from "../../lib/git/git-service";
+import { candidateSha256FromDiff } from "../../lib/merge/candidate-hash";
+import { parsePact } from "../../lib/pact/pact-parser";
+import {
+  releaseRunNetworkPolicy,
+} from "../../lib/backend/network-policy";
 import { teardownBoxes } from "../../lib/lifecycle/run-finalizer";
 import { TimeoutError } from "@docker/sandboxes";
 import * as crypto from "node:crypto";
@@ -4860,6 +4871,285 @@ describe("WSM: POSIX file mode preservation (host -> sandbox)", () => {
       } catch {}
       fs.rmSync(hostDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("DockerCloudSandboxBackend: final_check and Warden auditbox routing", () => {
+  const createdTempDirs: string[] = [];
+  const createdRunIds: string[] = [];
+  const createdHosts: RuntimeHost[] = [];
+
+  afterEach(async () => {
+    for (const h of createdHosts.splice(0)) {
+      try {
+        await h.stop({ closeStores: true });
+      } catch {}
+    }
+    for (const runId of createdRunIds.splice(0)) {
+      try {
+        releaseRunNetworkPolicy(runId);
+      } catch {}
+    }
+    try {
+      await resetRuntimeHost();
+    } catch {}
+    for (const dir of createdTempDirs.splice(0)) {
+      try {
+        fs.rmSync(dir, { recursive: true, force: true });
+      } catch {}
+    }
+  });
+
+  const NODE_PKG_JSON = JSON.stringify({
+    name: "cloud-repo",
+    version: "1.0.0",
+    scripts: { test: "node test.js" },
+  });
+
+  function makeSuiteTempDir(prefix: string): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    createdTempDirs.push(dir);
+    return dir;
+  }
+
+  function initRepoWithGraveyardBranch(
+    baseDir: string,
+    runId: string,
+    files: Record<string, string>
+  ): {
+    gitDir: string;
+    runsDir: string;
+    runDir: string;
+    worktreeDir: string;
+    baseSha: string;
+  } {
+    const runsDir = path.join(baseDir, "runs");
+    const runDir = path.join(runsDir, runId);
+    const gitDir = path.join(runDir, "git");
+    const worktreeDir = path.join(runDir, "worktree");
+    fs.mkdirSync(gitDir, { recursive: true });
+    fs.mkdirSync(worktreeDir, { recursive: true });
+
+    for (const [relPath, content] of Object.entries(files)) {
+      for (const root of [gitDir, worktreeDir]) {
+        const fullPath = path.join(root, relPath);
+        fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+        fs.writeFileSync(fullPath, content, "utf-8");
+      }
+    }
+
+    const runGit = (args: string[]): string =>
+      execFileSync("git", args, {
+        cwd: gitDir,
+        encoding: "utf-8",
+        env: {
+          PATH: process.env.PATH,
+          LANG: "C.UTF-8",
+          HOME: baseDir,
+          GIT_CONFIG_NOSYSTEM: "1",
+          GIT_TERMINAL_PROMPT: "0",
+        } as unknown as NodeJS.ProcessEnv,
+      }).trim();
+
+    runGit(["init", "--initial-branch=main", "."]);
+    runGit(["config", "user.name", "Test Runner"]);
+    runGit(["config", "user.email", "runner@example.test"]);
+    runGit(["add", "--all"]);
+    runGit(["commit", "--allow-empty", "-m", "initial commit"]);
+    const baseSha = runGit(["rev-parse", "HEAD"]);
+    runGit(["branch", `graveyard/${runId}`, baseSha]);
+
+    return { gitDir, runsDir, runDir, worktreeDir, baseSha };
+  }
+
+  function makeCloudCandidate() {
+    const diff = [
+      "diff --git a/package.json b/package.json",
+      "--- a/package.json",
+      "+++ b/package.json",
+      "@@ -1 +1 @@",
+      '-{"name":"cloud-repo"}',
+      '+{"name":"cloud-repo","version":"1.0.0"}',
+      "",
+    ].join("\n");
+    return {
+      candidateSha: "a".repeat(40),
+      candidateSha256: candidateSha256FromDiff(diff),
+      diff,
+      tree: "b".repeat(40),
+    };
+  }
+
+  it("defaultFinalCheckRunner runs npm install --ignore-scripts and npm test inside an auditbox for a docker-cloud-sandbox backend", async () => {
+    const tmp = makeSuiteTempDir("dcs-fc-");
+    const runId = "run-dcs-final-check";
+    const { gitDir, runsDir, baseSha } = initRepoWithGraveyardBranch(tmp, runId, {
+      "package.json": NODE_PKG_JSON,
+    });
+
+    const client = new FakeCloudClient();
+    const backend = makeBackend(client, allProbesPass());
+
+    const runStore = new RunStore({ path: ":memory:" });
+    const eventStore = new EventStore({ path: ":memory:" });
+    const logStore = new LogStore({ dir: path.join(tmp, "logs") });
+    const host = new RuntimeHost({
+      runStore,
+      eventStore,
+      logStore,
+      backend,
+      skipReconcile: true,
+    });
+    createdHosts.push(host);
+    createdRunIds.push(runId);
+
+    runStore.createRun({
+      runId,
+      url: "https://github.com/example/cloud-repo",
+      sha: baseSha,
+      phase: "final_check",
+    });
+
+    const gitService = new GitService({ runsDir });
+    const orchestrator = new RunOrchestrator({ host, runsDir, gitService });
+
+    const prevImage = process.env.DOCKER_SANDBOX_IMAGE;
+    delete process.env.DOCKER_SANDBOX_IMAGE;
+    let res: any;
+    try {
+      res = await (orchestrator as any).defaultFinalCheckRunner({
+        runId,
+        runDir: path.join(runsDir, runId),
+        gitDir,
+        baseSha,
+        backend,
+        gitService: new GitService({ runsDir }),
+      });
+    } finally {
+      if (prevImage === undefined) delete process.env.DOCKER_SANDBOX_IMAGE;
+      else process.env.DOCKER_SANDBOX_IMAGE = prevImage;
+    }
+
+    // Exactly one independent auditbox was spun up over the cloud backend...
+    assert.equal(client.created.length, 1);
+    // ...and torn down afterwards.
+    assert.equal(client.destroyed.length, 1);
+
+    const installCall = client.execCalls.find(
+      (c) => c.argv.join(" ") === "npm install --ignore-scripts"
+    );
+    const testCall = client.execCalls.find((c) => c.argv.join(" ") === "npm test");
+    assert.ok(installCall, "npm install --ignore-scripts must run in the auditbox");
+    assert.ok(testCall, "npm test must run in the auditbox");
+    assert.equal(installCall!.options?.cwd, "/workspace");
+    assert.equal(testCall!.options?.cwd, "/workspace");
+
+    // The sandboxed final_check now reports a real pass instead of the prior
+    // skip (installPassed/testsPassed null) for docker-cloud-sandbox runs.
+    assert.equal(res.ok, true);
+    assert.equal(res.passed, true);
+    assert.equal(res.installPassed, true);
+    assert.equal(res.testsPassed, true);
+  });
+
+
+  it("defaultWardenReview verifies a docker-cloud-sandbox candidate in an independent auditbox and approves it", async () => {
+    const tmp = makeSuiteTempDir("dcs-warden-");
+    const runId = "run-dcs-warden";
+    const { gitDir, runsDir, runDir, worktreeDir, baseSha } =
+      initRepoWithGraveyardBranch(tmp, runId, {
+        "package.json": NODE_PKG_JSON,
+      });
+
+    const client = new FakeCloudClient();
+    const backend = makeBackend(client, allProbesPass());
+
+    const runStore = new RunStore({ path: ":memory:" });
+    const eventStore = new EventStore({ path: ":memory:" });
+    const logStore = new LogStore({ dir: path.join(tmp, "logs") });
+    const host = new RuntimeHost({
+      runStore,
+      eventStore,
+      logStore,
+      backend,
+      skipReconcile: true,
+    });
+    createdHosts.push(host);
+    createdRunIds.push(runId);
+
+    runStore.createRun({
+      runId,
+      url: "https://github.com/example/cloud-repo",
+      sha: baseSha,
+      phase: "legion",
+    });
+
+    const pactText = `
+- [ ] T1. Fix package
+  - role: bonesetter
+  - depends:
+  - files: package.json
+  - accept: npm test
+  - hard: no
+  - rules: M1
+`;
+    const parsed = parsePact(pactText);
+    assert.equal(parsed.ok, true);
+    const task = parsed.ok ? parsed.tasks[0] : undefined;
+    assert.ok(task);
+
+    const scheduler = new Scheduler({
+      pact: pactText,
+      runId,
+      approvedTaskIds: ["T1"],
+      pactApproved: true,
+      runParallelCap: 1,
+    });
+    const gitService = new GitService({ runsDir });
+    const dispatcher = new TaskDispatcher({
+      runId,
+      scheduler,
+      gitService,
+      host,
+      runDir,
+      gitDir,
+      baseSha,
+    });
+
+    const candidate = makeCloudCandidate();
+
+    const prevImage = process.env.DOCKER_SANDBOX_IMAGE;
+    delete process.env.DOCKER_SANDBOX_IMAGE;
+    let verdict: any;
+    try {
+      verdict = await (dispatcher as any).defaultWardenReview(
+        task,
+        candidate,
+        "npm test",
+        worktreeDir
+      );
+    } finally {
+      if (prevImage === undefined) delete process.env.DOCKER_SANDBOX_IMAGE;
+      else process.env.DOCKER_SANDBOX_IMAGE = prevImage;
+    }
+
+    // The clean-room auditbox was created and destroyed without any local
+    // Docker CLI / network policy setup (which is instabox-docker-only).
+    assert.equal(client.created.length, 1);
+    assert.equal(client.destroyed.length, 1);
+
+    const installCall = client.execCalls.find(
+      (c) => c.argv.join(" ") === "npm install --ignore-scripts"
+    );
+    const testCall = client.execCalls.find((c) => c.argv.join(" ") === "npm test");
+    assert.ok(installCall, "npm install --ignore-scripts must run in the auditbox");
+    assert.ok(testCall, "npm test must run in the auditbox");
+    assert.equal(installCall!.options?.cwd, "/workspace");
+    assert.equal(testCall!.options?.cwd, "/workspace");
+
+    assert.equal(verdict.verdict, "approve");
+    assert.equal(verdict.approved, true);
+    assert.equal(verdict.candidateSha256, candidate.candidateSha256);
   });
 });
 

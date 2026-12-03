@@ -2380,7 +2380,8 @@ export class TaskDispatcher {
     const cleanTaskId = task.id.replace(/[^A-Za-z0-9_.-]/g, "_");
     const skeletonId = `warden-${cleanTaskId}-${Date.now()}`;
     const isRealDocker =
-      this.host?.backend?.kind === "instabox-docker" &&
+      (this.host?.backend?.kind === "instabox-docker" ||
+        this.host?.backend?.kind === "docker-cloud-sandbox") &&
       fs.existsSync(this.gitDir) &&
       fs.existsSync(worktreeDir);
 
@@ -2396,7 +2397,9 @@ export class TaskDispatcher {
         this.copyTreeExcluding(worktreeDir, wardenAuditDir);
         neutralizeUntrustedContent(wardenAuditDir);
 
-        this.ensureLiveRunNetworkPolicy();
+        if (this.host?.backend?.kind === "instabox-docker") {
+          this.ensureLiveRunNetworkPolicy();
+        }
 
         auditbox = await this.host.backend.create({
           idempotencyKey: `auditbox-${this.runId}-${cleanTaskId}-a${task.attempts}-${Date.now()}`,
