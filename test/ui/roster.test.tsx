@@ -4,7 +4,13 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { Roster } from "@/components/roster/Roster";
-import { buildCryptMap } from "@/lib/ui/crypt-map-model";
+import {
+  buildCryptMap,
+  type CryptRoster,
+  type NecromancerRow,
+  type RosterRow,
+} from "@/lib/ui/crypt-map-model";
+import type { MascotState } from "@/components/ui/Mascot";
 import { REPLAY_STAGE_MULTI_TASK_EVENTS } from "@/lib/debug/ui-fixtures";
 
 function render(el: React.ReactElement): string {
@@ -119,5 +125,115 @@ describe("Roster component", () => {
       rowCount,
       "every row reserves the same status height"
     );
+  });
+});
+
+function rosterRow(
+  id: string,
+  mascotState: MascotState,
+  extra: Partial<RosterRow> = {}
+): RosterRow {
+  return {
+    id,
+    skeletonId: id,
+    sessionId: null,
+    role: "bonesetter",
+    taskId: null,
+    mascotState,
+    modelId: null,
+    retired: mascotState === "done",
+    lastEventSeq: null,
+    lastSummary: null,
+    ...extra,
+  };
+}
+
+const PINNED_NECROMANCER: NecromancerRow = {
+  id: "necromancer",
+  role: "necromancer",
+  taskId: null,
+  mascotState: "done",
+  modelId: null,
+  lastEventSeq: 9,
+  lastSummary: "Run finished",
+};
+
+function makeRoster(overrides: Partial<CryptRoster["groups"]>): CryptRoster {
+  return {
+    pinned: PINNED_NECROMANCER,
+    groups: {
+      active: [],
+      needsYou: [],
+      stalled: [],
+      standingBy: [],
+      retired: [],
+      ...overrides,
+    },
+  };
+}
+
+describe("Roster F01: empty groups hidden and retired rows collapsed", () => {
+  it("hides empty groups and summarizes them in one muted line", () => {
+    const html = render(
+      <Roster
+        roster={makeRoster({ active: [rosterRow("sk-active", "working")] })}
+      />
+    );
+
+    assert.ok(html.includes('data-testid="roster-group-active"'));
+    // Empty groups are not printed as headers followed by a "None" row.
+    for (const key of ["needsYou", "stalled", "standingBy", "retired"] as const) {
+      assert.ok(
+        !html.includes(`data-testid="roster-group-${key}"`),
+        `empty group ${key} must not render`
+      );
+    }
+    assert.ok(html.includes('data-testid="roster-empty-groups"'));
+    assert.ok(!html.includes(">None<"), "the per-group None row is gone");
+
+    const muted = html.match(
+      /data-testid="roster-empty-groups"[^>]*>([^<]*)</
+    );
+    assert.ok(muted, "the muted summary line renders");
+    assert.match(muted![1], /Needs you/);
+    assert.match(muted![1], /Retired/);
+  });
+
+  it("collapses retired rows behind one 'N retired' disclosure row", () => {
+    const html = render(
+      <Roster
+        roster={makeRoster({
+          retired: [
+            rosterRow("sk-r1", "done"),
+            rosterRow("sk-r2", "done"),
+            rosterRow("sk-r3", "done"),
+          ],
+        })}
+      />
+    );
+
+    assert.ok(html.includes('data-testid="roster-group-toggle-retired"'));
+    assert.ok(html.includes("3 retired"));
+    assert.ok(
+      html.includes(
+        'data-testid="roster-group-count-retired" class="font-mono text-xs text-parchment t-num">3</span>'
+      )
+    );
+    // The disclosure row starts collapsed.
+    const toggle = html.match(/data-testid="roster-group-toggle-retired"[^>]*aria-expanded="([^"]+)"/);
+    assert.ok(toggle, "the retired toggle exposes aria-expanded");
+    assert.equal(toggle![1], "false");
+
+    const collapseId = html.indexOf('id="roster-retired-collapse"');
+    assert.ok(collapseId >= 0, "the retired collapse region exists");
+    assert.ok(
+      html.slice(collapseId, collapseId + 120).includes('data-open="false"'),
+      "the retired collapse starts closed"
+    );
+
+    // Retired rows stay in the DOM (hidden) so existing test ids survive.
+    for (const id of ["sk-r1", "sk-r2", "sk-r3"]) {
+      assert.ok(html.includes(`data-testid="roster-row-${id}"`));
+    }
   });
 });

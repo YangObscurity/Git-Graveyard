@@ -406,6 +406,36 @@ function settleActiveSkeletons(
   }
 }
 
+/**
+ * A `pact.drafted` event written by the Planner ends the Planner Skeleton that
+ * produced it. Recorded live runs emit only `skeleton.raised` for the planner
+ * (seq 17, 62, 108) and never a later event, so without this its card shows
+ * "[RUN] running" for the whole run. The most recent still-active planner raised
+ * before the draft is marked done at the draft's timestamp.
+ */
+function finishPlannerSkeleton(draft: Draft, ts: number | undefined) {
+  for (let i = draft.skeletons.length - 1; i >= 0; i--) {
+    const skeleton = draft.skeletons[i];
+    if (skeleton.role.toLowerCase() !== "planner") continue;
+    if (!ACTIVE_SKELETON_STATES.has(skeleton.state.toLowerCase())) continue;
+    // Only a planner raised before this event (a re-plan draft must not close a
+    // later planner that has not started yet).
+    if (
+      typeof ts === "number" &&
+      typeof skeleton.startedAt === "number" &&
+      skeleton.startedAt > ts
+    ) {
+      continue;
+    }
+    skeleton.state = "done";
+    skeleton.currentToolCall = null;
+    if (skeleton.endedAt == null) {
+      skeleton.endedAt = ts ?? skeleton.lastEvent?.ts ?? null;
+    }
+    return;
+  }
+}
+
 function setOutcome(draft: Draft, data: Record<string, unknown>) {
   const outcome = str(data.outcome);
   if (!outcome) return;
@@ -680,6 +710,15 @@ function applyOne(draft: Draft, event: RunEvent) {
             : "Pact approved",
         actor: event.actor ?? "Owner",
       });
+      break;
+    }
+
+    case "pact.drafted": {
+      // The Planner's draft ends the Planner Skeleton that produced it (see
+      // finishPlannerSkeleton). Other actors (e.g. the Necromancer) do not.
+      if ((event.actor ?? "").toLowerCase() === "planner") {
+        finishPlannerSkeleton(draft, ts);
+      }
       break;
     }
 
