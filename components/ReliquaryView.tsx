@@ -980,12 +980,7 @@ export function ReliquaryView({
   // `hasBuild: false` from the final check means the repository has no build
   // script, so there was nothing to build.
   const hasBuild: boolean | undefined =
-    eventHasBuild ??
-    (buildRecorded
-      ? true
-      : buildStatus?.includes("no build script")
-      ? false
-      : undefined);
+    eventHasBuild ?? (buildRecorded ? true : undefined);
 
   const outcomeBannerText = formatOutcomeBannerText(
     outcome,
@@ -1011,7 +1006,7 @@ export function ReliquaryView({
   // Repositories with no build script (`hasBuild === false`) have nothing to
   // build, so passing repository tests alone earns the verified seal.
   const buildSatisfiedForSeal =
-    hasBuild === false ? buildPassed !== false : buildPassed === true;
+    hasBuild === false || buildPassed === true;
   const hasVerifiedSeal = buildSatisfiedForSeal && testsPassed === true;
   const hasUnreportedVerification =
     (hasBuild !== false && buildPassed === undefined) ||

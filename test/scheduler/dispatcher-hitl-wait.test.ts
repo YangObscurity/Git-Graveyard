@@ -8,14 +8,13 @@ import * as path from "node:path";
 import { ApprovalManager } from "../../lib/gateway/approval-manager";
 import { CollaborationStore } from "../../lib/gateway/collaboration-tools";
 import { GitService } from "../../lib/git/git-service";
-import { TaskDispatcher } from "../../lib/scheduler/dispatcher";
+import { TaskDispatcher, type WardenReviewContext } from "../../lib/scheduler/dispatcher";
 import { Scheduler } from "../../lib/scheduler/scheduler";
 import { EventStore, resetDefaultEventStore } from "../../lib/events/event-store";
 import { resetDefaultLogStore } from "../../lib/events/log-store";
 import { resetDefaultRunStore } from "../../lib/runs/run-store";
 import { resetRuntimeHost } from "../../lib/runtime/runtime-host";
 import { buildVerdictRecord } from "../../lib/warden/warden-review";
-import type { WardenReviewContext } from "../../lib/scheduler/dispatcher";
 
 function createTestRepo(runId: string) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dispatcher-hitl-"));
@@ -50,6 +49,20 @@ function createTestRepo(runId: string) {
   return { tmpDir, gitDir, baseSha };
 }
 
+function makeWardenApprove() {
+  return async (ctx: WardenReviewContext) =>
+    buildVerdictRecord(ctx.candidateSha, {
+      diff: ctx.diff,
+      candidateSha256: ctx.candidateSha256,
+      tree: ctx.candidateTree,
+      install: { ok: true, ref: "cmd:install" },
+      build: { ok: true, ref: "cmd:build" },
+      accept: { ok: true, ref: "cmd:accept", exitCode: 0 },
+      tests: { ok: true, ref: "cmd:tests" },
+      noTestWeakening: true,
+    });
+}
+
 describe("TaskDispatcher pending approval and ask wait/resume", () => {
   const tmpDirs: string[] = [];
   const openStores: EventStore[] = [];
@@ -80,7 +93,7 @@ describe("TaskDispatcher pending approval and ask wait/resume", () => {
     tmpDirs.length = 0;
   });
 
-  it("waits for pending Owner approval before tearing down sandbox and resumes the same session", async () => {
+  it("waits for pending Owner approval without tearing down supervisor and keeps queued ask unconsumed until answered", async () => {
     const runId = "run-hitl-approval-01";
     const { tmpDir, gitDir, baseSha } = createTestRepo(runId);
     tmpDirs.push(tmpDir);
@@ -109,10 +122,11 @@ describe("TaskDispatcher pending approval and ask wait/resume", () => {
     });
     const gitService = new GitService({ runsDir: tmpDir });
 
+    let factoryCalls = 0;
     let promptCalls = 0;
-    let finishCalledBeforeResume = false;
     let finished = false;
-    let resumedWith = "";
+    let finishCalledBeforeResume = false;
+    const promptTexts: string[] = [];
     let createdApprovalId = "";
 
     const dispatcher = new TaskDispatcher({
@@ -127,6 +141,7 @@ describe("TaskDispatcher pending approval and ask wait/resume", () => {
       approvalManager,
       collaborationStore,
       supervisorFactory: (opts) => {
+        factoryCalls += 1;
         return {
           skeletonId: opts.skeletonId,
           raise: async () => ({ status: "raised" }),
@@ -140,10 +155,10 @@ describe("TaskDispatcher pending approval and ask wait/resume", () => {
               30_000
             );
             createdApprovalId = req.approvalId;
-            // Also raise a redundant ask pointing to the pending approval.
+            // Companion ask stays queued when approval wakes first; must remain deliverable afterward.
             collaborationStore.enqueueAsk({
-              askId: "ask-redundant-1",
-              question: "Please approve graphviz install.",
+              askId: "ask-sibling-1",
+              question: "Also update range() in app.py?",
               skeletonId: opts.skeletonId,
               role: opts.role,
               runId,
@@ -154,7 +169,7 @@ describe("TaskDispatcher pending approval and ask wait/resume", () => {
               assert.equal(
                 finished,
                 false,
-                "supervisor/sandbox must stay open while waiting for approval"
+                "supervisor must remain active while awaiting approval"
               );
               void approvalManager.resolveApproval(createdApprovalId, {
                 decision: "approved",
@@ -166,9 +181,21 @@ describe("TaskDispatcher pending approval and ask wait/resume", () => {
           },
           prompt: async (text: string) => {
             promptCalls += 1;
-            resumedWith = text;
+            promptTexts.push(text);
             if (finished) {
               finishCalledBeforeResume = true;
+            }
+            if (promptTexts.length === 1) {
+              // Answer companion ask during resumed turn to verify it was not dropped.
+              setTimeout(() => {
+                assert.equal(finished, false);
+                collaborationStore.answerAsk(
+                  "ask-sibling-1",
+                  "Yes, switch xrange to range",
+                  "steer"
+                );
+              }, 50);
+              return { stopReason: "end_turn" };
             }
             fs.writeFileSync(
               path.join(opts.cwd, "app.py"),
@@ -178,7 +205,7 @@ describe("TaskDispatcher pending approval and ask wait/resume", () => {
             collaborationStore.recordTaskResult({
               taskId: "T1",
               status: "completed",
-              summary: "Applied edit after approval",
+              summary: "Applied edit after approval and ask guidance",
               refs: ["app.py:1"],
               skeletonId: opts.skeletonId,
               role: opts.role,
@@ -197,30 +224,23 @@ describe("TaskDispatcher pending approval and ask wait/resume", () => {
           off: () => {},
         } as never;
       },
-      wardenRunner: async (ctx: WardenReviewContext) =>
-        buildVerdictRecord(ctx.candidateSha, {
-          diff: ctx.diff,
-          candidateSha256: ctx.candidateSha256,
-          tree: ctx.candidateTree,
-          install: { ok: true, ref: "cmd:install" },
-          build: { ok: true, ref: "cmd:build" },
-          accept: { ok: true, ref: "cmd:accept", exitCode: 0 },
-          tests: { ok: true, ref: "cmd:tests" },
-          noTestWeakening: true,
-        }),
+      wardenRunner: makeWardenApprove(),
     });
 
     const result = await dispatcher.run();
     assert.equal(result.status, "completed");
     assert.equal(result.tasksMerged, 1);
-    assert.equal(promptCalls, 2);
+    assert.equal(factoryCalls, 1, "must resume the single created supervisor instance");
+    assert.equal(promptCalls, 3);
     assert.equal(finishCalledBeforeResume, false);
-    assert.ok(resumedWith.includes(createdApprovalId));
-    assert.ok(resumedWith.includes("APPROVED"));
+    assert.ok(promptTexts[0].includes(createdApprovalId));
+    assert.ok(promptTexts[0].includes("APPROVED"));
+    assert.ok(promptTexts[1].includes("ask-sibling-1"));
+    assert.ok(promptTexts[1].includes("Yes, switch xrange to range"));
   });
 
-  it("waits for queued Owner ask answer and resumes the same Skeleton session", async () => {
-    const runId = "run-hitl-ask-01";
+  it("recovers asks already answered before dispatchTask returns (pre-snapshot race)", async () => {
+    const runId = "run-hitl-presnap-01";
     const { tmpDir, gitDir, baseSha } = createTestRepo(runId);
     tmpDirs.push(tmpDir);
 
@@ -243,6 +263,7 @@ describe("TaskDispatcher pending approval and ask wait/resume", () => {
     });
     const gitService = new GitService({ runsDir: tmpDir });
 
+    let factoryCalls = 0;
     let promptCalls = 0;
     let resumedWith = "";
     const dispatcher = new TaskDispatcher({
@@ -256,14 +277,15 @@ describe("TaskDispatcher pending approval and ask wait/resume", () => {
       pollIntervalMs: 25,
       approvalManager,
       collaborationStore,
-      supervisorFactory: (opts) =>
-        ({
+      supervisorFactory: (opts) => {
+        factoryCalls += 1;
+        return {
           skeletonId: opts.skeletonId,
           raise: async () => ({ status: "raised" }),
           dispatchTask: async () => {
             promptCalls += 1;
             collaborationStore.enqueueAsk({
-              askId: "ask-user-guide-1",
+              askId: "ask-presnap-1",
               question: "Should app.py keep range() compatibility?",
               skeletonId: opts.skeletonId,
               role: opts.role,
@@ -271,13 +293,12 @@ describe("TaskDispatcher pending approval and ask wait/resume", () => {
               status: "queued",
               createdAt: Date.now(),
             });
-            setTimeout(() => {
-              collaborationStore.answerAsk(
-                "ask-user-guide-1",
-                "Yes, convert xrange to range",
-                "steer"
-              );
-            }, 60);
+            // Owner answers *before* dispatchTask resolves (race condition check).
+            collaborationStore.answerAsk(
+              "ask-presnap-1",
+              "Yes, convert xrange to range",
+              "steer"
+            );
             return { stopReason: "end_turn" };
           },
           prompt: async (text: string) => {
@@ -304,26 +325,109 @@ describe("TaskDispatcher pending approval and ask wait/resume", () => {
           cancel: async () => {},
           on: () => {},
           off: () => {},
-        }) as never,
-      wardenRunner: async (ctx: WardenReviewContext) =>
-        buildVerdictRecord(ctx.candidateSha, {
-          diff: ctx.diff,
-          candidateSha256: ctx.candidateSha256,
-          tree: ctx.candidateTree,
-          install: { ok: true, ref: "cmd:install" },
-          build: { ok: true, ref: "cmd:build" },
-          accept: { ok: true, ref: "cmd:accept", exitCode: 0 },
-          tests: { ok: true, ref: "cmd:tests" },
-          noTestWeakening: true,
-        }),
+        } as never;
+      },
+      wardenRunner: makeWardenApprove(),
     });
 
     const result = await dispatcher.run();
     assert.equal(result.status, "completed");
     assert.equal(result.tasksMerged, 1);
+    assert.equal(factoryCalls, 1);
     assert.equal(promptCalls, 2);
-    assert.ok(resumedWith.includes("ask-user-guide-1"));
+    assert.ok(resumedWith.includes("ask-presnap-1"));
     assert.ok(resumedWith.includes("Yes, convert xrange to range"));
+  });
+
+  it("resumes same session with expiration notice when an approval expires past deadline", async () => {
+    const runId = "run-hitl-expire-01";
+    const { tmpDir, gitDir, baseSha } = createTestRepo(runId);
+    tmpDirs.push(tmpDir);
+
+    const eventStore = new EventStore(path.join(tmpDir, "events.db"));
+    openStores.push(eventStore);
+
+    const approvalManager = new ApprovalManager({ defaultWaitMs: 80 });
+    const collaborationStore = new CollaborationStore();
+    const scheduler = new Scheduler({
+      pact: [
+        "- [ ] T1. Fix app.py",
+        "  - role: soul-stitcher",
+        "  - depends:",
+        "  - files: app.py",
+        "  - accept: node --version",
+        "  - hard: no",
+        "  - rules: M1",
+      ].join("\n"),
+      runId,
+    });
+    const gitService = new GitService({ runsDir: tmpDir });
+
+    let factoryCalls = 0;
+    let promptCalls = 0;
+    let resumedWith = "";
+    const dispatcher = new TaskDispatcher({
+      runId,
+      scheduler,
+      gitService,
+      eventStore,
+      runDir: tmpDir,
+      gitDir,
+      baseSha,
+      pollIntervalMs: 25,
+      approvalManager,
+      collaborationStore,
+      supervisorFactory: (opts) => {
+        factoryCalls += 1;
+        return {
+          skeletonId: opts.skeletonId,
+          raise: async () => ({ status: "raised" }),
+          dispatchTask: async () => {
+            promptCalls += 1;
+            await approvalManager.requestApproval(
+              runId,
+              opts.skeletonId,
+              ["apt-get", "install", "-y", "graphviz"],
+              opts.cwd,
+              60
+            );
+            return { stopReason: "end_turn" };
+          },
+          prompt: async (text: string) => {
+            promptCalls += 1;
+            resumedWith = text;
+            fs.writeFileSync(
+              path.join(opts.cwd, "app.py"),
+              "x = list(range(3))\n",
+              "utf8"
+            );
+            collaborationStore.recordTaskResult({
+              taskId: "T1",
+              status: "completed",
+              summary: "Adapted after approval expiration",
+              refs: ["app.py:1"],
+              skeletonId: opts.skeletonId,
+              role: opts.role,
+              runId,
+              recordedAt: Date.now(),
+            });
+            return { stopReason: "end_turn" };
+          },
+          finish: async () => {},
+          cancel: async () => {},
+          on: () => {},
+          off: () => {},
+        } as never;
+      },
+      wardenRunner: makeWardenApprove(),
+    });
+
+    const result = await dispatcher.run();
+    assert.equal(result.status, "completed");
+    assert.equal(result.tasksMerged, 1);
+    assert.equal(factoryCalls, 1);
+    assert.equal(promptCalls, 2);
+    assert.ok(resumedWith.includes("DENIED") || resumedWith.includes("expired"));
   });
 
   it("stops cleanly while awaiting an unanswered approval/ask without hanging or merging", async () => {
@@ -350,6 +454,7 @@ describe("TaskDispatcher pending approval and ask wait/resume", () => {
     });
     const gitService = new GitService({ runsDir: tmpDir });
 
+    let factoryCalls = 0;
     let promptCount = 0;
     const dispatcher = new TaskDispatcher({
       runId,
@@ -362,8 +467,9 @@ describe("TaskDispatcher pending approval and ask wait/resume", () => {
       pollIntervalMs: 25,
       approvalManager,
       collaborationStore,
-      supervisorFactory: (opts) =>
-        ({
+      supervisorFactory: (opts) => {
+        factoryCalls += 1;
+        return {
           skeletonId: opts.skeletonId,
           raise: async () => ({ status: "raised" }),
           dispatchTask: async () => {
@@ -390,23 +496,15 @@ describe("TaskDispatcher pending approval and ask wait/resume", () => {
           cancel: async () => {},
           on: () => {},
           off: () => {},
-        }) as never,
-      wardenRunner: async (ctx: WardenReviewContext) =>
-        buildVerdictRecord(ctx.candidateSha, {
-          diff: ctx.diff,
-          candidateSha256: ctx.candidateSha256,
-          tree: ctx.candidateTree,
-          install: { ok: true, ref: "cmd:install" },
-          build: { ok: true, ref: "cmd:build" },
-          accept: { ok: true, ref: "cmd:accept", exitCode: 0 },
-          tests: { ok: true, ref: "cmd:tests" },
-          noTestWeakening: true,
-        }),
+        } as never;
+      },
+      wardenRunner: makeWardenApprove(),
     });
 
     const result = await dispatcher.run();
     assert.equal(result.status, "stopped");
     assert.equal(result.tasksMerged, 0);
+    assert.equal(factoryCalls, 1);
     assert.equal(promptCount, 1);
   });
 });
