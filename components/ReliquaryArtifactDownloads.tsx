@@ -257,18 +257,11 @@ export function ReliquaryArtifactDownloads({
       data-ui-element="reliquary-artifacts"
       data-ui-state="populated"
     >
-      {noTasksMerged && (
-        <div className="crypt-notice crypt-notice--wait rounded-2xl text-xs text-[var(--state-wait-fg)] p-4">
-          <StateGlyph family="wait" variant="hourglass" />
-          <span>No task merged during this run. Only the Death Certificate and the run report are offered.</span>
-        </div>
-      )}
-
       <span role="status" aria-live="polite" className="sr-only">
         {statusAnnouncement}
       </span>
 
-      <div className="space-y-3" data-testid="artifacts-grid">
+      <div className="space-y-2.5" data-testid="artifacts-grid">
         {rawList.map((art) => {
           const isSpec = art.kind.toLowerCase() === "spec" || art.id === "spec";
 
@@ -328,16 +321,20 @@ export function ReliquaryArtifactDownloads({
               : shaStatus === "failed"
               ? "Copy failed"
               : "Copy SHA-256";
+          const showServedDetailNote =
+            checksumsDiffer ||
+            (hasServedContext && !checksumsMatch && Boolean(servedSha || recordedSha));
 
           return (
             <div
               key={art.id}
-              className={`crypt-panel crypt-card-interactive rounded-2xl p-4 sm:px-5 hover:border-[var(--spectral-violet-border)] hover:bg-[var(--bg-slab-hover)] flex flex-col lg:flex-row lg:items-center justify-between gap-4 ${
+              className={`crypt-panel crypt-card-interactive rounded-2xl p-3.5 sm:px-5 hover:border-[var(--spectral-violet-border)] hover:bg-[var(--bg-slab-hover)] grid grid-cols-1 lg:grid-cols-[1fr_auto_auto_auto] lg:items-center gap-3 ${
                 isSpec ? "crypt-kiro-rim" : ""
               }`}
               data-testid={`artifact-card-${art.id}`}
             >
-              <div className="flex items-center gap-3 min-w-0 lg:w-64 shrink-0">
+              {/* Col 1: Artifact name, fileName, and status badges */}
+              <div className="flex items-center gap-3 min-w-0">
                 <div className="crypt-well rounded-xl p-2.5 shrink-0">
                   <RelicFileIcon kind={art.kind} />
                 </div>
@@ -352,6 +349,24 @@ export function ReliquaryArtifactDownloads({
                         <span>Kiro spec bundle</span>
                       </span>
                     )}
+                    {checksumsMatch && servedSha && (
+                      <StatusPill
+                        tone="emerald"
+                        label="Verified"
+                        icon={<StateGlyph family="risen" variant="check" />}
+                        testId={`artifact-checksum-status-${art.id}`}
+                        className="text-xs px-2 py-0.5 normal-case shrink-0"
+                      />
+                    )}
+                    {checksumsDiffer && (
+                      <StatusPill
+                        tone="amber"
+                        label="Changed after recording"
+                        icon={<StateGlyph family="wait" variant="hourglass" />}
+                        testId={`artifact-checksum-status-${art.id}`}
+                        className="text-xs px-2 py-0.5 normal-case shrink-0"
+                      />
+                    )}
                   </div>
                   <div className="text-xs text-ash font-mono truncate">
                     {art.fileName}
@@ -359,138 +374,55 @@ export function ReliquaryArtifactDownloads({
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-3 min-w-0 flex-1">
+              {/* Col 2: Size */}
+              <div className="lg:w-24 flex lg:justify-end">
                 <StatusPill
                   tone="neutral"
                   label={formatByteSize(displaySize)}
                   testId={`artifact-size-${art.id}`}
                   className="text-xs px-2.5 py-0.5 normal-case shrink-0"
                 />
-                {checksumsMatch && servedSha ? (
-                  <>
-                    <StatusPill
-                      tone="emerald"
-                      label="Verified"
-                      icon={<StateGlyph family="risen" variant="check" />}
-                      testId={`artifact-checksum-status-${art.id}`}
-                      className="text-xs px-2.5 py-0.5 normal-case shrink-0"
-                    />
-                    <div
-                      className="crypt-well rounded-xl px-3 py-1.5 text-xs font-mono text-dust break-all flex-1 min-w-[200px]"
-                      title={servedSha}
-                    >
-                      <span className="text-dust">sha256: </span>
-                      <span className="text-parchment select-all" data-testid={`artifact-sha-${art.id}`}>
-                        {servedSha}
-                      </span>
-                    </div>
-                  </>
-                ) : checksumsDiffer && servedSha && recordedSha ? (
-                  <div className="flex flex-col gap-2 flex-1 min-w-[220px]">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <StatusPill
-                        tone="amber"
-                        label="Changed after recording"
-                        icon={<StateGlyph family="wait" variant="hourglass" />}
-                        testId={`artifact-checksum-status-${art.id}`}
-                        className="text-xs px-2.5 py-0.5 normal-case shrink-0"
-                      />
-                      <span className="text-xs text-ash">
-                        Updated on disk after recording; downloading serves the current file.
-                      </span>
-                    </div>
-                    <div className="crypt-well rounded-xl px-3 py-2 text-xs font-mono text-dust space-y-1.5 break-all">
-                      <div>
-                        <span className="text-parchment font-semibold">Served file sha256</span>
-                        {servedSize !== null && (
-                          <span className="text-ash"> ({formatByteSizeDetail(servedSize)})</span>
-                        )}
-                        <span className="text-dust">: </span>
-                        <span className="text-parchment select-all" data-testid={`artifact-sha-${art.id}`}>
-                          {servedSha}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-ash">Recorded at build time</span>
-                        {recordedSize !== null && (
-                          <span className="text-dust"> ({formatByteSizeDetail(recordedSize)})</span>
-                        )}
-                        <span className="text-dust">: </span>
-                        <span
-                          className="text-ash select-all"
-                          data-testid={`artifact-recorded-sha-${art.id}`}
-                        >
-                          {recordedSha}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                ) : servedSha ? (
-                  <div
-                    className="crypt-well rounded-xl px-3 py-1.5 text-xs font-mono text-dust break-all flex-1 min-w-[200px]"
-                    title={servedSha}
-                  >
-                    <span className="text-parchment font-semibold">Served file sha256</span>
-                    {servedSize !== null && (
-                      <span className="text-ash"> ({formatByteSizeDetail(servedSize)})</span>
-                    )}
-                    <span className="text-dust">: </span>
-                    <span className="text-parchment select-all" data-testid={`artifact-sha-${art.id}`}>
-                      {servedSha}
-                    </span>
-                  </div>
-                ) : recordedSha ? (
-                  <div
-                    className="crypt-well rounded-xl px-3 py-1.5 text-xs font-mono text-dust break-all flex-1 min-w-[200px]"
-                    title={recordedSha}
-                  >
-                    {hasServedContext && (
-                      <>
-                        <span className="text-ash">Recorded at build time</span>
-                        {recordedSize !== null && (
-                          <span className="text-dust"> ({formatByteSizeDetail(recordedSize)})</span>
-                        )}
-                        <span className="text-dust"> </span>
-                      </>
-                    )}
-                    <span className="text-dust">sha256: </span>
-                    <span className="text-parchment select-all" data-testid={`artifact-sha-${art.id}`}>
-                      {recordedSha}
-                    </span>
-                  </div>
-                ) : (
-                  <div
-                    className="crypt-well rounded-xl px-3 py-1.5 text-xs font-mono text-dust break-all flex-1 min-w-[200px]"
-                    title=""
-                  >
-                    <span className="text-dust">sha256: </span>
-                    <span className="text-parchment select-all" data-testid={`artifact-sha-${art.id}`}>
-                      unknown
-                    </span>
-                  </div>
-                )}
-                {copyableSha && (
-                  <button
-                    type="button"
-                    onClick={() => void handleCopySha(art.id, art.fileName, copyableSha)}
-                    data-testid={`copy-sha-${art.id}`}
-                    data-copy-status={shaStatus ?? "idle"}
-                    aria-label={`${shaBtnLabel} — ${art.fileName}`}
-                    className={`crypt-btn-ghost crypt-btn-sm rounded-xl shrink-0 ${
-                      shaStatus === "copied" ? "crypt-stamp is-pressing" : ""
-                    }`}
-                  >
-                    {shaBtnLabel}
-                  </button>
-                )}
               </div>
 
-              <div className="shrink-0">
+              {/* Col 3: Fixed-width truncated SHA-256 + Copy SHA-256 button */}
+              <div className="flex items-center gap-2 lg:w-[21rem] shrink-0">
+                <div
+                  className="crypt-well rounded-xl px-3 py-1.5 text-xs font-mono text-dust flex items-center gap-1 min-w-0 flex-1"
+                  title={copyableSha ?? ""}
+                >
+                  <span className="text-dust shrink-0">sha256:</span>
+                  <span
+                    className="text-parchment select-all truncate"
+                    data-testid={`artifact-sha-${art.id}`}
+                  >
+                    {copyableSha ?? "unknown"}
+                  </span>
+                </div>
+                <div className="w-[7.25rem] shrink-0 flex justify-end">
+                  {copyableSha ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleCopySha(art.id, art.fileName, copyableSha)}
+                      data-testid={`copy-sha-${art.id}`}
+                      data-copy-status={shaStatus ?? "idle"}
+                      aria-label={`${shaBtnLabel} — ${art.fileName}`}
+                      className={`crypt-btn-ghost crypt-btn-sm rounded-xl w-full justify-center whitespace-nowrap ${
+                        shaStatus === "copied" ? "crypt-stamp is-pressing" : ""
+                      }`}
+                    >
+                      {shaBtnLabel}
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+
+              {/* Col 4: Download */}
+              <div className="lg:w-52 flex lg:justify-end shrink-0">
                 {art.content ? (
                   <button
                     type="button"
                     onClick={() => handleDirectDownload(art)}
-                    className="crypt-btn-ghost px-4 py-2 text-xs font-mono rounded-xl"
+                    className="crypt-btn-ghost crypt-btn-sm rounded-xl whitespace-nowrap"
                     data-testid={`download-button-${art.id}`}
                   >
                     Download {art.fileName}
@@ -502,13 +434,51 @@ export function ReliquaryArtifactDownloads({
                       `/runs/${encodeURIComponent(runId)}/relic/download?artifact=${encodeURIComponent(art.id)}`
                     }
                     download={art.fileName}
-                    className="crypt-btn-ghost px-4 py-2 text-xs font-mono rounded-xl"
+                    className="crypt-btn-ghost crypt-btn-sm rounded-xl whitespace-nowrap"
                     data-testid={`download-link-${art.id}`}
                   >
                     Download {art.fileName}
                   </a>
                 )}
               </div>
+
+              {/* Optional checksum provenance detail sub-row */}
+              {showServedDetailNote && (
+                <div className="lg:col-span-4 crypt-well rounded-xl px-3 py-2 text-xs font-mono text-dust space-y-1 break-all">
+                  {checksumsDiffer && (
+                    <div className="text-ash">
+                      Updated on disk after recording; downloading serves the current file.
+                    </div>
+                  )}
+                  {servedSha && (
+                    <div>
+                      <span className="text-parchment font-semibold">Served file sha256</span>
+                      {servedSize !== null && (
+                        <span className="text-ash"> ({formatByteSizeDetail(servedSize)})</span>
+                      )}
+                      <span className="text-dust">: </span>
+                      <span className="text-parchment select-all">{servedSha}</span>
+                    </div>
+                  )}
+                  {recordedSha && (
+                    <div>
+                      <span className="text-ash">Recorded at build time</span>
+                      {recordedSize !== null && (
+                        <span className="text-dust"> ({formatByteSizeDetail(recordedSize)})</span>
+                      )}
+                      <span className="text-dust">: </span>
+                      <span
+                        className="text-ash select-all"
+                        data-testid={
+                          checksumsDiffer ? `artifact-recorded-sha-${art.id}` : undefined
+                        }
+                      >
+                        {recordedSha}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           );
         })}

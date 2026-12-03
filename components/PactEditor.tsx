@@ -41,6 +41,15 @@ export type KiroSpecFileName = (typeof KIRO_SPEC_FILES)[number];
 /** Copy shown when a spec file has no content in this run. */
 export const KIRO_SPEC_EMPTY_NOTICE = "Empty in this run";
 
+const OUTLINE_DANGER_BTN_CLASS =
+  "inline-flex items-center justify-center gap-1.5 min-h-[32px] px-3 rounded-lg text-xs font-semibold border border-[var(--crimson-seal-border)] bg-transparent text-[var(--state-fail-fg)] hover:bg-[var(--crimson-seal-dim)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] cursor-pointer transition-colors disabled:opacity-55 disabled:cursor-not-allowed";
+
+const GHOST_ICON_BTN_CLASS =
+  "inline-flex items-center justify-center w-8 h-8 rounded-lg border border-transparent bg-transparent text-ash hover:text-bone hover:bg-white/[0.06] hover:border-[var(--border-hairline)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed";
+
+const GHOST_DANGER_ICON_BTN_CLASS =
+  "inline-flex items-center justify-center w-8 h-8 rounded-lg border border-transparent bg-transparent text-ash hover:text-[var(--state-fail-fg)] hover:bg-[var(--crimson-seal-dim)] hover:border-[var(--crimson-seal-border)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed";
+
 /** Small icon + text state tag (colour is the third signal). */
 function StateTag({
   family,
@@ -1406,7 +1415,7 @@ export function PactEditor({
             type="button"
             data-testid="pact-btn-stop"
             onClick={handleStopRun}
-            className="crypt-btn-danger px-4 py-2 rounded font-semibold"
+            className={OUTLINE_DANGER_BTN_CLASS}
           >
             Stop
           </button>
@@ -1495,7 +1504,7 @@ export function PactEditor({
             data-testid="pact-btn-stop-nothing"
             onClick={handleStopRun}
             disabled={isStopping}
-            className="crypt-btn-danger px-4 py-2 rounded font-semibold"
+            className={OUTLINE_DANGER_BTN_CLASS}
           >
             {isStopping ? "Stopping..." : "Stop"}
           </button>
@@ -1569,7 +1578,7 @@ export function PactEditor({
       data-ui-element="pact-editor"
       data-ui-state={editorUiState}
       data-ui-variant={editorVariant}
-      className="space-y-6 font-mono text-xs"
+      className="space-y-4 font-mono text-xs"
     >
       {(phase === "legion" || phase === "final_check" || phase === "report") &&
       isApproved ? (
@@ -1647,9 +1656,9 @@ export function PactEditor({
       )}
 
       {/* Pact header: title, state, version, and the primary actions. */}
-      <div className="crypt-panel-engraved p-4 md:p-5 space-y-3">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="space-y-1.5">
+      <div className="crypt-panel-engraved p-3.5 md:p-4 space-y-2.5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2.5">
               <h2 className="text-lg font-bold text-bone tracking-tight">
                 The <GlossedTerm term="Pact" />
@@ -1685,7 +1694,7 @@ export function PactEditor({
                 uiState={editorUiState}
               />
             </div>
-            <p className="text-ash text-sm">
+            <p className="text-ash text-xs">
               Read, edit, and approve the resurrection plan before skeletons are raised.
             </p>
           </div>
@@ -1700,7 +1709,7 @@ export function PactEditor({
                   setShowMarkdownEditor(!showMarkdownEditor)
                 )
               }
-              className="crypt-btn-ghost px-3 py-1.5 rounded text-xs"
+              className="crypt-btn-ghost crypt-btn-sm rounded-lg text-xs"
             >
               {showMarkdownEditor ? "Task List View" : "Raw Markdown"}
             </button>
@@ -1709,27 +1718,33 @@ export function PactEditor({
               data-testid="pact-btn-stop"
               onClick={handleStopRun}
               disabled={isStopping || isReadOnlyPhase}
-              className="crypt-btn-danger px-3 py-1.5 rounded text-xs"
+              className={OUTLINE_DANGER_BTN_CLASS}
             >
               Stop
             </button>
           </div>
         </div>
 
-        {/* Mandatory wards as icon + text state tags (colour is the third signal). */}
-        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/[0.06]">
+        {/* Mandatory wards collapsed into chips with tooltip detail (Requirement 36.8). */}
+        <div
+          data-testid="pact-locked-requirements-panel"
+          className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/[0.06]"
+        >
           <span className="text-dust uppercase tracking-wider text-xs">
             Mandatory Wards:
           </span>
-          <StateTag family="wait" variant="lock">
-            Grimoire Gate
-          </StateTag>
-          <StateTag family="wait" variant="lock">
-            Warden Audit
-          </StateTag>
-          <StateTag family="wait" variant="lock">
-            Scribe Report
-          </StateTag>
+          {nonRemovableCheck.map((item) => (
+            <span
+              key={item.key}
+              data-testid={`locked-req-${item.key}`}
+              title={item.reason}
+              tabIndex={0}
+              className="crypt-tag crypt-tag--wait cursor-help focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+            >
+              <StateGlyph family="wait" variant="lock" />
+              <span>{item.name}</span>
+            </span>
+          ))}
           <span className="ml-auto text-ash tabular-nums text-xs">
             {activeTaskCount} / {tasks.length} tasks active
           </span>
@@ -1818,7 +1833,7 @@ export function PactEditor({
               type="button"
               data-testid="pact-btn-stop-from-error"
               onClick={handleStopRun}
-              className="crypt-btn-danger px-3 py-1 rounded text-xs"
+              className={OUTLINE_DANGER_BTN_CLASS}
             >
               Stop
             </button>
@@ -1877,15 +1892,16 @@ export function PactEditor({
         </div>
       )}
 
-      {/* Two-column layout: the Pact as a warm sheet on the left, the approve
-          action, budget ceilings, the Planner ask and the channel on the right. */}
+      {/* Two-column layout: the Pact on the left using the neutral crypt-panel
+          surface, the approve action, budget ceilings, the Planner ask and the
+          channel on the right. */}
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,24rem)] gap-6 items-start">
         <section
           data-testid="pact-sheet"
-          className="crypt-sheet"
+          className="crypt-panel overflow-hidden"
         >
-          <div className="crypt-sheet__head flex-col items-stretch gap-3">
-            <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="px-4 py-3 border-b border-white/[0.08] flex flex-col gap-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="crypt-kiro">
                 <StateGlyph family="kiro" variant="spec" />
                 <span>Kiro spec file</span>
@@ -1899,7 +1915,7 @@ export function PactEditor({
             <div
               role="tablist"
               aria-label="Kiro spec files"
-              className="kiro-panel p-1.5 flex flex-wrap gap-1.5"
+              className="crypt-well p-1 flex flex-wrap gap-1"
             >
               {KIRO_SPEC_FILES.map((file) => {
                 const slug = file.replace(/\.md$/, "");
@@ -1942,7 +1958,7 @@ export function PactEditor({
             role="tabpanel"
             tabIndex={0}
             aria-labelledby={`pact-spec-tab-${activeSpecFile.replace(/\.md$/, "")}`}
-            className="crypt-tab-panel crypt-sheet__body space-y-6"
+            className="crypt-tab-panel p-4 space-y-4"
           >
             {activeSpecFile === "tasks.md" ? (
               <>
@@ -1978,62 +1994,8 @@ export function PactEditor({
           </div>
         </div>
       ) : (
-        <div key="pact-tasks-structured" className="crypt-enter space-y-6">
-          {/* Locked Requirements Banner / List (Requirement 36.8) */}
-          <div
-            data-testid="pact-locked-requirements-panel"
-            className="crypt-panel p-5 space-y-3"
-          >
-            <div className="border-b border-white/[0.08] pb-2.5">
-              <h3 className="text-xs font-semibold text-bone uppercase tracking-wide">
-                Non-Removable Verification Requirements
-              </h3>
-              <p className="text-ash text-xs mt-0.5">
-                These phases are mandatory safeguards enforced by the resurrection engine.
-              </p>
-            </div>
-
-            <div className="space-y-2">
-              {nonRemovableCheck.map((item) => (
-                <div
-                  key={item.key}
-                  data-testid={`locked-req-${item.key}`}
-                  className="crypt-well border-l-2 border-l-amber-400/70 flex items-start justify-between gap-3 p-3"
-                >
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="checkbox"
-                        checked={true}
-                        disabled={true}
-                        readOnly
-                        aria-disabled="true"
-                        aria-label={`${item.name} (required check, cannot be removed)`}
-                        className="rounded border-white/20 bg-recessed text-amber-400 cursor-not-allowed"
-                      />
-                      <span className="font-bold text-bone text-xs">
-                        {item.name}
-                      </span>
-                      <span
-                        title={item.reason}
-                        className="px-1.5 py-0.5 rounded text-xs bg-amber-950/50 border border-amber-500/35 text-[var(--state-wait-fg)] font-semibold"
-                      >
-                        [Locked]
-                      </span>
-                    </div>
-                    <p
-                      data-testid={`locked-reason-${item.key}`}
-                      className="text-ash text-xs pl-5 leading-relaxed"
-                    >
-                      {item.reason}
-                    </p>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {/* Task List (Requirement 15.3, 36.8, 36.14) */}
+        <div key="pact-tasks-structured" className="crypt-enter space-y-4">
+          {/* Task List first (Requirement 15.3, 36.8, 36.14) */}
           <div data-testid="pact-task-list">
             <div className="flex items-center justify-between border-b border-white/[0.08] pb-2.5">
               <div>
@@ -2322,13 +2284,15 @@ export function PactEditor({
 
                         {/* Actions for non-locked task */}
                         {!lockInfo.locked && (
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-1 shrink-0">
                             <button
                               id={`task-btn-edit-${task.id}`}
                               type="button"
                               data-testid={`task-btn-edit-${task.id}`}
                               aria-expanded={isEditing}
                               aria-controls={`task-edit-form-${task.id}`}
+                              aria-label={isEditing ? `Close edit for ${task.id}` : `Edit task ${task.id}`}
+                              title={isEditing ? "Close" : `Edit ${task.id}`}
                               onClick={() => {
                                 if (isEditing) {
                                   setEditingTaskId(null);
@@ -2338,18 +2302,60 @@ export function PactEditor({
                                 }
                               }}
                               disabled={mutationsLocked}
-                              className="crypt-btn-ghost px-2.5 py-1 rounded text-xs"
+                              className={GHOST_ICON_BTN_CLASS}
                             >
-                              {isEditing ? "Close" : "Edit"}
+                              {isEditing ? (
+                                <svg
+                                  viewBox="0 0 16 16"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  strokeWidth={1.75}
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                  aria-hidden="true"
+                                  className="w-4 h-4"
+                                >
+                                  <path d="M4 4L12 12" />
+                                  <path d="M12 4L4 12" />
+                                </svg>
+                              ) : (
+                                <svg
+                                  viewBox="0 0 16 16"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  strokeWidth={1.5}
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                  aria-hidden="true"
+                                  className="w-4 h-4"
+                                >
+                                  <path d="M11.5 2.5L13.5 4.5L5.5 12.5H3.5V10.5L11.5 2.5Z" />
+                                </svg>
+                              )}
                             </button>
                             <button
                               type="button"
                               data-testid={`task-btn-delete-${task.id}`}
+                              aria-label={`Delete task ${task.id}`}
+                              title={`Delete ${task.id}`}
                               onClick={() => handleDeleteTask(task.id)}
                               disabled={mutationsLocked}
-                              className="crypt-btn-danger px-2.5 py-1 rounded text-xs"
+                              className={GHOST_DANGER_ICON_BTN_CLASS}
                             >
-                              Delete
+                              <svg
+                                viewBox="0 0 16 16"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth={1.5}
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                aria-hidden="true"
+                                className="w-4 h-4"
+                              >
+                                <path d="M3 4.5H13" />
+                                <path d="M6 2.5H10" />
+                                <path d="M4.5 4.5L5.25 13H10.75L11.5 4.5" />
+                              </svg>
                             </button>
                           </div>
                         )}

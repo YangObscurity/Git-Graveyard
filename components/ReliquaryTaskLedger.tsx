@@ -155,6 +155,11 @@ export function ReliquaryTaskLedger({
     );
   }
 
+  const showVerdict = tasks.some((t) =>
+    Boolean(t.verdict && String(t.verdict).trim() !== "" && t.verdict !== "-")
+  );
+  const showReasons = tasks.some((t) => Boolean(t.reasons && t.reasons.length > 0));
+
   return (
     <div
       className="space-y-3 font-mono"
@@ -167,11 +172,11 @@ export function ReliquaryTaskLedger({
           <table className="crypt-table w-full text-left border-collapse text-sm" data-testid="task-ledger-table">
             <thead>
               <tr className="border-b border-[var(--border-engraved)] bg-[var(--bg-recessed)] text-xs text-ash uppercase tracking-wider">
-                <th className="px-5 py-3.5 w-1/4">Task ID</th>
-                <th className="px-5 py-3.5 w-1/8">Final State</th>
-                <th className="px-5 py-3.5 w-1/12 text-center">Attempts</th>
-                <th className="px-5 py-3.5 w-1/6">Warden Verdict</th>
-                <th className="px-5 py-3.5 w-5/12">Reasons / Evidence</th>
+                <th className="px-4 py-2.5">Task ID</th>
+                <th className="px-4 py-2.5 w-px whitespace-nowrap">Final State</th>
+                <th className="px-4 py-2.5 w-px whitespace-nowrap text-center">Attempts</th>
+                {showVerdict && <th className="px-4 py-2.5 w-px whitespace-nowrap">Warden Verdict</th>}
+                {showReasons && <th className="px-4 py-2.5">Reasons / Evidence</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-hairline)]">
@@ -181,37 +186,44 @@ export function ReliquaryTaskLedger({
                   className="hover:bg-[var(--bg-slab-hover)] transition-colors"
                   data-testid={`task-row-${task.id}`}
                 >
-                  <td className="px-5 py-4 align-top font-semibold text-bone">
-                    <div className="flex items-start gap-3">
+                  <td className="px-4 py-2.5 align-middle font-semibold text-bone">
+                    <div className="flex items-center gap-3 min-w-0">
                       <Mascot
                         role={resolveTaskMascotRole(task)}
-                        size={36}
+                        size={28}
                         state={resolveTaskMascotState(task.state)}
                       />
-                      <div className="min-w-0">
-                        <div className="text-xs font-mono text-bone">{task.id}</div>
+                      <div className="min-w-0 flex-1 flex items-baseline gap-2">
+                        <span className="text-xs font-mono text-bone shrink-0">{task.id}</span>
                         {task.title && (
-                          <div className="text-xs font-normal text-ash mt-0.5">
+                          <span
+                            title={task.title}
+                            className="text-xs font-normal text-ash truncate block max-w-md lg:max-w-xl"
+                          >
                             {task.title}
-                          </div>
+                          </span>
                         )}
                       </div>
                     </div>
                   </td>
-                  <td className="px-5 py-4 align-top">
+                  <td className="px-4 py-2.5 align-middle whitespace-nowrap">
                     {renderStateBadge(task.state)}
                   </td>
-                  <td className="px-5 py-4 align-top text-center text-xs text-bone">
+                  <td className="px-4 py-2.5 align-middle text-center text-xs text-bone whitespace-nowrap">
                     <span className="crypt-well rounded-lg inline-flex items-center justify-center min-w-[2rem] px-2.5 py-0.5 text-xs text-parchment">
                       {task.attempts ?? 1}
                     </span>
                   </td>
-                  <td className="px-5 py-4 align-top">
-                    {renderVerdictBadge(task.verdict)}
-                  </td>
-                  <td className="px-5 py-4 align-top text-xs">
-                    {formatReasons(task.reasons)}
-                  </td>
+                  {showVerdict && (
+                    <td className="px-4 py-2.5 align-middle whitespace-nowrap">
+                      {renderVerdictBadge(task.verdict)}
+                    </td>
+                  )}
+                  {showReasons && (
+                    <td className="px-4 py-2.5 align-middle text-xs">
+                      {formatReasons(task.reasons)}
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>

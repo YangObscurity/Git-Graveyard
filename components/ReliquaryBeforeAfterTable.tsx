@@ -541,21 +541,43 @@ export function ReliquaryBeforeAfterTable({
     cell: BeforeAfterCellData,
     beforeCell?: BeforeAfterCellData
   ) {
+    const statusLower = (cell.status ?? "").trim().toLowerCase();
+    const hasExit = cell.exitCode !== undefined && cell.exitCode !== null;
+    const hasDuration =
+      cell.duration !== undefined && cell.duration !== null && cell.duration !== "";
+    const hasOutput = Boolean(cell.output && String(cell.output).trim().length > 0);
+    const isNotRun =
+      (statusLower === "not run" || statusLower.startsWith("not run (")) &&
+      !hasExit &&
+      !hasDuration &&
+      !hasOutput;
+
+    if (isNotRun) {
+      return (
+        <span className="text-dust font-mono text-xs" title={cell.status}>
+          —
+          <span className="sr-only"> {cell.status}</span>
+        </span>
+      );
+    }
+
     const deltaTag = phase === "After" && beforeCell ? renderDeltaTag(beforeCell, cell) : null;
 
     return (
-      <div className="space-y-1.5 text-xs">
-        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
-          {renderStatusBadge(cell.status)}
-          {deltaTag}
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
+        {renderStatusBadge(cell.status)}
+        {deltaTag}
+        {hasExit && (
           <span className="text-ash">
             exit: <span className="font-mono text-neutral-200">{formatExitCode(cell.exitCode)}</span>
           </span>
+        )}
+        {hasDuration && (
           <span className="text-ash">
             time: <span className="font-mono text-neutral-200">{formatDuration(cell.duration)}</span>
           </span>
-        </div>
-        <div>
+        )}
+        {hasOutput && (
           <button
             type="button"
             data-testid={`view-output-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${phase.toLowerCase()}`}
@@ -565,7 +587,7 @@ export function ReliquaryBeforeAfterTable({
           >
             View output
           </button>
-        </div>
+        )}
       </div>
     );
   }
@@ -589,9 +611,9 @@ export function ReliquaryBeforeAfterTable({
           <table className="crypt-table w-full text-left border-collapse text-sm font-mono" data-testid="before-after-table">
             <thead>
               <tr className="border-b border-[var(--border-engraved)] bg-[var(--bg-recessed)] text-xs text-ash uppercase tracking-wider">
-                <th className="px-5 py-3.5 w-1/4">Verification Step</th>
-                <th className="px-5 py-3.5 w-3/8">Before (Tomb)</th>
-                <th className="px-5 py-3.5 w-3/8">After (Relic)</th>
+                <th className="px-4 py-2.5 w-1/4">Verification Step</th>
+                <th className="px-4 py-2.5 w-3/8">Before (Tomb)</th>
+                <th className="px-4 py-2.5 w-3/8">After (Relic)</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-hairline)]">
@@ -600,23 +622,23 @@ export function ReliquaryBeforeAfterTable({
                 return (
                   <tr
                     key={r.key}
-                    className={`hover:bg-[var(--bg-slab-hover)] transition-colors ${
+                    className={`h-11 hover:bg-[var(--bg-slab-hover)] transition-colors ${
                       isAddedRow ? "bg-[var(--bg-slab-hover)]/40 border-t border-[var(--border-engraved)]" : ""
                     }`}
                     data-testid={`row-${r.key}`}
                   >
-                    <td className="px-5 py-4 align-top font-semibold text-bone">
+                    <td className="px-4 py-2.5 align-middle font-semibold text-bone">
                       <div>{r.label}</div>
                       {isAddedRow && (
-                        <div className="text-xs font-normal text-dust mt-1">
+                        <div className="text-xs font-normal text-dust mt-0.5">
                           Separate verification of skeleton-authored test suite
                         </div>
                       )}
                     </td>
-                    <td className="px-5 py-4 align-top" data-testid={`cell-${r.key}-before`}>
+                    <td className="px-4 py-2.5 align-middle" data-testid={`cell-${r.key}-before`}>
                       {renderCell(r.label, "Before", r.before)}
                     </td>
-                    <td className="px-5 py-4 align-top" data-testid={`cell-${r.key}-after`}>
+                    <td className="px-4 py-2.5 align-middle" data-testid={`cell-${r.key}-after`}>
                       {renderCell(r.label, "After", r.after, r.before)}
                     </td>
                   </tr>

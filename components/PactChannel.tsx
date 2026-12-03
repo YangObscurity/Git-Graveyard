@@ -63,7 +63,7 @@ export function PactChannel({
       data-testid="pact-channel"
       data-ui-element="pact-channel"
       data-ui-state={isDrafting ? "sending" : "idle"}
-      className="crypt-panel p-5 font-mono text-xs space-y-4"
+      className="crypt-panel p-4 font-mono text-xs space-y-3"
     >
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/[0.08] pb-3">
         <div>
