@@ -312,9 +312,18 @@ export function classifyFailures(
       }
 
       if (
-        /etimedout/i.test(errorText) ||
-        /enotfound/i.test(errorText) ||
-        /getaddrinfo/i.test(errorText)
+        /\bENOTFOUND\b/.test(errorText) ||
+        /\bETIMEDOUT\b/.test(errorText) ||
+        /\bEAI_AGAIN\b/.test(errorText) ||
+        /\bECONNREFUSED\b/.test(errorText) ||
+        /\bECONNRESET\b/.test(errorText) ||
+        /getaddrinfo/i.test(errorText) ||
+        /read timed out/i.test(errorText) ||
+        /connecttimeouterror/i.test(errorText) ||
+        /connection timed out/i.test(errorText) ||
+        /temporary failure in name resolution/i.test(errorText) ||
+        /name or service not known/i.test(errorText) ||
+        /max retries exceeded/i.test(errorText)
       ) {
         failureClassesSet.add("network_timeout");
         failures.push({

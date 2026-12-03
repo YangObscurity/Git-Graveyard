@@ -216,6 +216,69 @@ describe("death-certificate: failure classification", () => {
     assert.equal(noTestItem?.ruleId, NO_TESTS_FOUND_RULE_ID);
   });
 
+  test("does not classify Python FileNotFoundError as network_timeout", () => {
+    const rows: BaselineCommandRow[] = [
+      {
+        step: "retry",
+        command: "pip install .",
+        status: "failed",
+        exitCode: 1,
+        errorExcerpt:
+          "FileNotFoundError: [Errno 2] No such file or directory: 'README.rst'",
+      },
+    ];
+
+    const result = classifyFailures(rows);
+    assert.ok(!result.failureClasses.includes("network_timeout"));
+  });
+
+  test("classifies npm ENOTFOUND as network_timeout", () => {
+    const rows: BaselineCommandRow[] = [
+      {
+        step: "install",
+        command: "npm ci --ignore-scripts",
+        status: "failed",
+        exitCode: 1,
+        errorExcerpt:
+          "npm ERR! code ENOTFOUND\ngetaddrinfo ENOTFOUND registry.npmjs.org",
+      },
+    ];
+
+    const result = classifyFailures(rows);
+    assert.ok(result.failureClasses.includes("network_timeout"));
+  });
+
+  test("classifies pip ReadTimeoutError as network_timeout", () => {
+    const rows: BaselineCommandRow[] = [
+      {
+        step: "install",
+        command: "pip install numpy",
+        status: "failed",
+        exitCode: 1,
+        errorExcerpt:
+          "ReadTimeoutError: HTTPSConnectionPool(host='files.pythonhosted.org', port=443): Read timed out.",
+      },
+    ];
+
+    const result = classifyFailures(rows);
+    assert.ok(result.failureClasses.includes("network_timeout"));
+  });
+
+  test("does not classify identifier containing network token letters as network_timeout", () => {
+    const rows: BaselineCommandRow[] = [
+      {
+        step: "test",
+        command: "pytest",
+        status: "failed",
+        exitCode: 1,
+        errorExcerpt: "AttributeError: retimedOutCount is not defined",
+      },
+    ];
+
+    const result = classifyFailures(rows);
+    assert.ok(!result.failureClasses.includes("network_timeout"));
+  });
+
   test("classifies timeout and oom killed", () => {
     const rows: BaselineCommandRow[] = [
       {
