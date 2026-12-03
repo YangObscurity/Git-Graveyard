@@ -73,6 +73,11 @@ export const DEFAULT_HOST_SYNC_TIMEOUT_MS = 180_000;
  * wall-clock sync time sharply without flooding the client transport.
  */
 export const DEFAULT_HOST_SYNC_CONCURRENCY = 8;
+/**
+ * Hard ceiling on `syncConcurrency`. Bounding worker count prevents excessive
+ * in-flight file buffers in memory when callers pass large overrides.
+ */
+export const MAX_HOST_SYNC_CONCURRENCY = 32;
 
 /**
  * Default environment variables merged into every created cloud sandbox spec.
@@ -570,7 +575,8 @@ export interface DockerCloudSandboxBackendOptions {
   syncTimeoutMs?: number;
   /**
    * Maximum concurrent file uploads during a host -> sandbox sync step.
-   * Defaults to `DEFAULT_HOST_SYNC_CONCURRENCY`.
+   * Defaults to `DEFAULT_HOST_SYNC_CONCURRENCY` and is clamped to
+   * `MAX_HOST_SYNC_CONCURRENCY`.
    */
   syncConcurrency?: number;
 }
@@ -828,7 +834,7 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
       typeof options.syncConcurrency === "number" &&
       Number.isFinite(options.syncConcurrency) &&
       options.syncConcurrency >= 1
-        ? Math.floor(options.syncConcurrency)
+        ? Math.min(Math.floor(options.syncConcurrency), MAX_HOST_SYNC_CONCURRENCY)
         : DEFAULT_HOST_SYNC_CONCURRENCY;
     this.execGuard = this.buildExecGuard();
   }
@@ -1136,6 +1142,23 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
         let nextIdx = 0;
         let hasError = false;
         let firstError: unknown;
+        // Serialize only the initial upload per uncreated parent/ancestor
+        // directory so concurrent `writeFile` calls never race on remote
+        // `mkdir` for the same directory. Once the first file in a directory
+        // lands, sibling uploads run at full `this.syncConcurrency`.
+        const createdDirs = new Set<string>();
+        const dirInFlight = new Map<string, Promise<void>>();
+        const ancestorsFor = (relPath: string): string[] => {
+          const normalized = relPath.replace(/\\/g, "/");
+          const dir = path.posix.dirname(normalized);
+          if (!dir || dir === ".") return [];
+          const parts = dir.split("/").filter(Boolean);
+          const out: string[] = [];
+          for (let i = 0; i < parts.length; i += 1) {
+            out.push(parts.slice(0, i + 1).join("/"));
+          }
+          return out;
+        };
         const workerCount = Math.min(this.syncConcurrency, currentEntries.length);
         const uploadWorker = async (): Promise<void> => {
           while (!hasError) {
@@ -1165,22 +1188,59 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
                 recorded.mode !== mode ||
                 dirty.has(relPath)
               ) {
-                touchedPaths.add(relPath);
-                const single: HostWorktree = {
-                  root: host.root,
-                  listFiles: async () => [{ ...entry, size, mtimeMs }],
-                  readFile: async () => bytes,
-                  writeFile: (innerRel: string, data: Uint8Array | string) =>
-                    host.writeFile(innerRel, data),
-                };
-                const result = await syncIn(single, this.transportFor(id));
-                if (!result.ok) {
-                  const detail = result.rejected
-                    .map((r) => `${r.path}: ${r.reason}`)
-                    .join("; ");
-                  throw new Error(
-                    `Host worktree sync rejected ${result.rejected.length} path(s): ${detail}`
-                  );
+                const ancestors = ancestorsFor(relPath);
+                let claimedDirs: string[] = [];
+                let resolveDirs: (() => void) | undefined;
+                if (ancestors.length > 0) {
+                  while (!hasError) {
+                    const blocker = ancestors
+                      .map((dir) => dirInFlight.get(dir))
+                      .find((p): p is Promise<void> => p !== undefined);
+                    if (blocker) {
+                      await blocker;
+                      continue;
+                    }
+                    claimedDirs = ancestors.filter((dir) => !createdDirs.has(dir));
+                    if (claimedDirs.length > 0) {
+                      const gate = new Promise<void>((res) => {
+                        resolveDirs = res;
+                      });
+                      for (const dir of claimedDirs) {
+                        dirInFlight.set(dir, gate);
+                      }
+                    }
+                    break;
+                  }
+                  if (hasError) return;
+                }
+                try {
+                  touchedPaths.add(relPath);
+                  const single: HostWorktree = {
+                    root: host.root,
+                    listFiles: async () => [{ ...entry, size, mtimeMs }],
+                    readFile: async () => bytes,
+                    writeFile: (innerRel: string, data: Uint8Array | string) =>
+                      host.writeFile(innerRel, data),
+                  };
+                  const result = await syncIn(single, this.transportFor(id));
+                  if (!result.ok) {
+                    const detail = result.rejected
+                      .map((r) => `${r.path}: ${r.reason}`)
+                      .join("; ");
+                    throw new Error(
+                      `Host worktree sync rejected ${result.rejected.length} path(s): ${detail}`
+                    );
+                  }
+                  for (const dir of claimedDirs) {
+                    createdDirs.add(dir);
+                  }
+                } finally {
+                  if (claimedDirs.length > 0) {
+                    for (const dir of claimedDirs) {
+                      dirInFlight.delete(dir);
+                    }
+                    resolveDirs?.();
+                  }
                 }
               }
               nextStates.set(relPath, { size, mtimeMs, hash, mode });
