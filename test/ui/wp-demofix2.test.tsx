@@ -13,7 +13,10 @@ import { describe, it } from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { formatOutcomeBannerText } from "@/components/ReliquaryView";
+import {
+  formatOutcomeBannerText,
+  ReliquaryView,
+} from "@/components/ReliquaryView";
 import { TaskGraph, taskVerdictLabel, type TaskNode } from "@/components/TaskGraph";
 import { LegionSkeletonCard, type SkeletonData } from "@/components/LegionSkeletonCard";
 import { ChannelGraph } from "@/components/channels/ChannelGraph";
@@ -51,6 +54,51 @@ describe("WP-DEMOFIX2 item 1: Reliquary outcome with no build script", () => {
 
   it("still downgrades when repository tests failed", () => {
     assert.notEqual(formatOutcomeBannerText("resurrected", true, false, false), "Resurrected");
+  });
+
+  it("shows Seal Verified instead of Not reported when hasBuild is false and tests passed", () => {
+    seq = 0;
+    const html = renderToStaticMarkup(
+      <ReliquaryView
+        runId="run-py-verified"
+        outcome="resurrected"
+        owner="opendoor-labs"
+        repo="pyfin"
+        initialEvents={[
+          ev("final_check.result", {
+            passed: true,
+            installPassed: true,
+            buildPassed: null,
+            hasBuild: false,
+            testsPassed: true,
+            hasTests: true,
+          }) as never,
+          ev("run.done", { outcome: "resurrected" }) as never,
+        ]}
+      />
+    );
+    assert.ok(html.includes("Seal Verified"), "expected Seal Verified pill for Python repo");
+    assert.ok(!html.includes(">Not reported<"), "expected no Not reported pill on verified Python run");
+  });
+
+  it("keeps Not reported when hasBuild is undefined and buildPassed is not reported", () => {
+    seq = 0;
+    const html = renderToStaticMarkup(
+      <ReliquaryView
+        runId="run-legacy-unreported"
+        outcome="resurrected"
+        owner="owner"
+        repo="repo"
+        initialEvents={[
+          ev("final_check.result", {
+            passed: true,
+            testsPassed: true,
+          }) as never,
+          ev("run.done", { outcome: "resurrected" }) as never,
+        ]}
+      />
+    );
+    assert.ok(html.includes("Not reported"));
   });
 });
 

@@ -35,6 +35,7 @@ import type {
   ApprovalManager,
   ApprovalStallSignal,
 } from "../gateway/approval-manager";
+import type { CollaborationStore } from "../gateway/collaboration-tools";
 import type { AskManager, AskStallSignal } from "../hitl/ask-manager";
 import {
   clampStallThreshold,
@@ -273,6 +274,8 @@ export interface TaskDispatcherOptions {
   approvalManager?: ApprovalManager;
   /** Optional ask manager monitored for stall and reset signals. */
   askManager?: AskManager;
+  /** Optional collaboration store holding skeleton asks and typed results. */
+  collaborationStore?: CollaborationStore;
   /**
    * Invoked when the dispatch loop would otherwise finish because every task is
    * terminal. Return `true` to keep the loop running (a bounded re-plan appended
@@ -1034,6 +1037,270 @@ export class TaskDispatcher {
         true,
         `Budget exceeded: ${snap.exceeded.join(", ")}`
       );
+    }
+  }
+
+  private resolvePendingInteractionStores(): {
+    approvalManager?: ApprovalManager;
+    collaborationStore?: CollaborationStore;
+  } {
+    return {
+      approvalManager:
+        this.options.approvalManager ??
+        ((this.host?.gateway as any)?.approvalManager as
+          | ApprovalManager
+          | undefined),
+      collaborationStore:
+        this.options.collaborationStore ??
+        ((this.host as any)?.collaborationStore as
+          | CollaborationStore
+          | undefined),
+    };
+  }
+
+  /**
+   * When a Skeleton ends its turn after queueing an ask (`recorded; end your
+   * turn`) or hitting `approval_pending` on `sandbox_exec`, waits for Owner
+   * resolution in the same live sandbox and resumes the session with the
+   * outcome instead of tearing down the sandbox and rejecting prematurely.
+   */
+  private async awaitAndResumePendingInteractions(
+    task: ScheduledTask,
+    skeletonId: string,
+    supervisor: SkeletonSupervisor,
+    activeTracking: ActiveTaskTracking,
+    abortController: AbortController
+  ): Promise<void> {
+    const { approvalManager, collaborationStore } =
+      this.resolvePendingInteractionStores();
+    if (!approvalManager && !collaborationStore) {
+      return;
+    }
+
+    const waitPollMs = Math.max(20, Math.min(250, this.pollIntervalMs || 50));
+    const askWaitLimitMs =
+      typeof (approvalManager as any)?.defaultWaitMs === "number" &&
+      (approvalManager as any).defaultWaitMs > 0
+        ? (approvalManager as any).defaultWaitMs
+        : 300_000;
+    const maxResumeTurns = Math.max(2, this.stallThreshold + 2);
+    const consumedApprovalIds = new Set<string>();
+    const consumedAskIds = new Set<string>();
+    const timedOutAskIds = new Set<string>();
+
+    const isAbortedOrHalted = (): boolean =>
+      abortController.signal.aborted ||
+      this.isStoppedState ||
+      this.isGracefulStopState ||
+      Boolean(activeTracking.stalled) ||
+      Boolean(this.scheduler.isBudgetExceeded);
+
+    for (let turn = 0; turn < maxResumeTurns; turn++) {
+      if (isAbortedOrHalted()) {
+        return;
+      }
+
+      const recordedResult = collaborationStore?.getTaskResult?.(
+        task.id,
+        this.runId
+      );
+      if (recordedResult && recordedResult.skeletonId === skeletonId) {
+        return;
+      }
+
+      if (typeof approvalManager?.expireUnansweredRequests === "function") {
+        await approvalManager
+          .expireUnansweredRequests(this.runId)
+          .catch(() => {});
+      }
+
+      const watchedApprovals = new Map<string, { argv: string[] }>();
+      const watchedAsks = new Map<
+        string,
+        { question: string; expiresAt: number }
+      >();
+
+      const collectPending = (): {
+        openApprovalsCount: number;
+        openAsksCount: number;
+        anyWatchedApprovalResolvedByOwner: boolean;
+      } => {
+        const now = Date.now();
+        const openApprovals = (
+          approvalManager?.getPendingRequests?.(this.runId) ?? []
+        ).filter(
+          (r) =>
+            r.skeletonId === skeletonId &&
+            r.status === "approval_pending" &&
+            !consumedApprovalIds.has(r.approvalId)
+        );
+        for (const req of openApprovals) {
+          if (!watchedApprovals.has(req.approvalId)) {
+            watchedApprovals.set(req.approvalId, { argv: [...req.argv] });
+          }
+        }
+
+        let anyWatchedApprovalResolvedByOwner = false;
+        for (const approvalId of watchedApprovals.keys()) {
+          const rec = approvalManager?.getApprovalRecord?.(approvalId);
+          if (!rec || rec.status === "approval_pending") continue;
+          const reasonLower = (
+            rec.resolutionReason ??
+            rec.deniedReason ??
+            ""
+          ).toLowerCase();
+          if (!(rec.status === "denied" && reasonLower.includes("past deadline"))) {
+            anyWatchedApprovalResolvedByOwner = true;
+          }
+        }
+
+        for (const [askId, meta] of watchedAsks.entries()) {
+          if (consumedAskIds.has(askId) || timedOutAskIds.has(askId)) continue;
+          const current = collaborationStore?.getAsk?.(askId);
+          if (current?.status === "queued" && now > meta.expiresAt) {
+            timedOutAskIds.add(askId);
+          }
+        }
+
+        const openAsks = (
+          collaborationStore?.getQueuedAsks?.(this.runId) ?? []
+        ).filter(
+          (a) =>
+            a.skeletonId === skeletonId &&
+            a.status === "queued" &&
+            !consumedAskIds.has(a.askId) &&
+            !timedOutAskIds.has(a.askId)
+        );
+        for (const ask of openAsks) {
+          if (!watchedAsks.has(ask.askId)) {
+            watchedAsks.set(ask.askId, {
+              question: ask.question,
+              expiresAt: (ask.createdAt || now) + askWaitLimitMs,
+            });
+          }
+        }
+
+        return {
+          openApprovalsCount: openApprovals.length,
+          openAsksCount: openAsks.length,
+          anyWatchedApprovalResolvedByOwner,
+        };
+      };
+
+      const initial = collectPending();
+      if (
+        initial.openApprovalsCount === 0 &&
+        initial.openAsksCount === 0 &&
+        watchedApprovals.size === 0 &&
+        watchedAsks.size === 0
+      ) {
+        return;
+      }
+
+      this.finishPromptBudgetMetering(skeletonId);
+
+      while (true) {
+        if (isAbortedOrHalted()) {
+          return;
+        }
+        if (typeof approvalManager?.expireUnansweredRequests === "function") {
+          await approvalManager
+            .expireUnansweredRequests(this.runId)
+            .catch(() => {});
+        }
+        const {
+          openApprovalsCount,
+          openAsksCount,
+          anyWatchedApprovalResolvedByOwner,
+        } = collectPending();
+        if (
+          openApprovalsCount === 0 &&
+          (openAsksCount === 0 || anyWatchedApprovalResolvedByOwner)
+        ) {
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, waitPollMs));
+      }
+
+      if (isAbortedOrHalted()) {
+        return;
+      }
+
+      const afterWaitResult = collaborationStore?.getTaskResult?.(
+        task.id,
+        this.runId
+      );
+      if (afterWaitResult && afterWaitResult.skeletonId === skeletonId) {
+        return;
+      }
+
+      const resolutionLines: string[] = [];
+      let hasExplicitOwnerResponse = false;
+
+      for (const [approvalId, meta] of watchedApprovals.entries()) {
+        consumedApprovalIds.add(approvalId);
+        const rec = approvalManager?.getApprovalRecord?.(approvalId);
+        if (!rec || rec.status === "approval_pending") continue;
+        const cmdText = JSON.stringify(meta.argv);
+        const reasonLower = (
+          rec.resolutionReason ??
+          rec.deniedReason ??
+          ""
+        ).toLowerCase();
+        const isDeadlineExpiry =
+          rec.status === "denied" && reasonLower.includes("past deadline");
+        if (!isDeadlineExpiry) {
+          hasExplicitOwnerResponse = true;
+        }
+        if (rec.status === "approved") {
+          resolutionLines.push(
+            `Approval ${approvalId} for command ${cmdText} was APPROVED by the Owner. Re-run it with sandbox_exec passing approvalId "${approvalId}", then finish verification.`
+          );
+        } else {
+          resolutionLines.push(
+            `Approval ${approvalId} for command ${cmdText} was DENIED (${
+              rec.resolutionReason ?? rec.deniedReason ?? "denied"
+            }). Adapt without that command or report the blocker.`
+          );
+        }
+      }
+
+      for (const [askId, meta] of watchedAsks.entries()) {
+        consumedAskIds.add(askId);
+        const ask = collaborationStore?.getAsk?.(askId);
+        if (!ask || ask.status !== "answered") continue;
+        hasExplicitOwnerResponse = true;
+        resolutionLines.push(
+          `Owner answered your question (${askId}: "${meta.question}"): "${
+            ask.answer ?? ""
+          }". Continue in this workspace using the Owner's guidance.`
+        );
+      }
+
+      if (!hasExplicitOwnerResponse || resolutionLines.length === 0) {
+        return;
+      }
+
+      if (!this.enforcePromptBudget(skeletonId)) {
+        return;
+      }
+
+      const continuationText = [
+        ...resolutionLines,
+        "Verify your Acceptance command exits 0 via sandbox_exec before calling report_task_result (or report_blocker if genuinely impossible).",
+      ].join("\n");
+
+      this.budgetGovernor?.beginTurn(skeletonId);
+      this.budgetGovernor?.recordPromptStart(skeletonId);
+      if (typeof (supervisor as any).prompt === "function") {
+        await (supervisor as any).prompt(continuationText);
+      } else if (typeof supervisor.dispatchTask === "function") {
+        await supervisor.dispatchTask({
+          taskId: task.id,
+          taskText: continuationText,
+          role: task.role,
+        });
+      }
     }
   }
 
@@ -1894,6 +2161,13 @@ export class TaskDispatcher {
               taskText: taskPromptText,
               role: task.role,
             });
+            await this.awaitAndResumePendingInteractions(
+              task,
+              skeletonId,
+              supervisor,
+              activeTracking,
+              abortController
+            );
           }
         } finally {
           if (typeof supervisor.off === "function") {
