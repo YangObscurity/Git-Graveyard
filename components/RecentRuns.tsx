@@ -214,9 +214,9 @@ export function RecentRuns({ limit = 5, initialRuns }: RecentRunsProps) {
           <li
             key={run.runId}
             data-testid={`recent-run-${run.runId}`}
-            className="p-4 sm:px-5 sm:py-4 space-y-2.5 hover:bg-[var(--bg-slab-hover)] transition-colors duration-200 motion-reduce:transition-none"
+            className="px-4 py-3 sm:px-5 space-y-2 hover:bg-[var(--bg-slab-hover)] transition-colors duration-200 motion-reduce:transition-none"
           >
-            {/* Row 1: mascot inline with repo name + Recorded run badge */}
+            {/* Row 1: mascot inline with repo name + outcome pill */}
             <div className="flex items-center justify-between gap-2.5 min-w-0">
               <div className="flex items-center gap-2 min-w-0 flex-1">
                 <Mascot role="scribe" size={20} state={mascotState} />
@@ -228,41 +228,33 @@ export function RecentRuns({ limit = 5, initialRuns }: RecentRunsProps) {
                   {repoDisplay}
                 </span>
               </div>
-              <span
-                data-testid="recorded-run-label"
-                className="px-2 py-0.5 rounded-[var(--radius-tag)] text-xs font-semibold bg-[var(--bg-recessed)] text-[var(--fg-ash)] border border-[var(--border-hairline)] shrink-0"
-              >
-                Recorded run
-              </span>
+              <StatusPill
+                testId="recent-run-outcome"
+                tone={tone}
+                pulse={isLivePulse}
+                label={outcomeDisplay}
+              />
             </div>
 
-            {/* Row 2: outcome pill + formatted UTC date + actions */}
+            {/* Row 2: formatted UTC date once as meta + actions */}
             <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 text-xs">
-              <div className="flex flex-wrap items-center gap-2.5 min-w-0">
-                <StatusPill
-                  testId="recent-run-outcome"
-                  tone={tone}
-                  pulse={isLivePulse}
-                  label={outcomeDisplay}
-                />
-                {dateInfo.iso ? (
-                  <time
-                    dateTime={dateInfo.iso}
-                    data-testid="recent-run-date"
-                    title={dateInfo.iso}
-                    className="text-[var(--fg-dust)] tabular-nums"
-                  >
-                    {dateInfo.label}
-                  </time>
-                ) : (
-                  <span
-                    data-testid="recent-run-date"
-                    className="text-[var(--fg-dust)] tabular-nums"
-                  >
-                    {dateInfo.label}
-                  </span>
-                )}
-              </div>
+              {dateInfo.iso ? (
+                <time
+                  dateTime={dateInfo.iso}
+                  data-testid="recent-run-date"
+                  title={dateInfo.iso}
+                  className="text-[var(--fg-dust)] tabular-nums"
+                >
+                  {dateInfo.label}
+                </time>
+              ) : (
+                <span
+                  data-testid="recent-run-date"
+                  className="text-[var(--fg-dust)] tabular-nums"
+                >
+                  {dateInfo.label}
+                </span>
+              )}
               <div className="flex items-center gap-2 shrink-0">
                 <Link
                   href={`/replay/${encodeURIComponent(run.runId)}`}

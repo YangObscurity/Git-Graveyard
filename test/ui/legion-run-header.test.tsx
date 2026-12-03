@@ -55,8 +55,8 @@ describe("LegionRunHeader: not reported meters", () => {
   });
 });
 
-describe("LegionRunHeader: unified metric cards & collapsible timeline", () => {
-  it("renders all five metric cards in the identical stacked h-[92px] layout", () => {
+describe("LegionRunHeader: inline metric chips & collapsible timeline", () => {
+  it("renders all five metrics as compact inline label/value chips", () => {
     const html = render({
       budgetPercent: 40,
       toolCallsUsed: 3,
@@ -69,42 +69,28 @@ describe("LegionRunHeader: unified metric cards & collapsible timeline", () => {
 
     for (const label of [
       "Run Clock",
-      "Budget Meter",
-      "Tool Calls Meter",
-      "Wall Clock Meter",
-      "Credits Meter",
+      "Budget",
+      "Tool Calls",
+      "Wall Clock",
+      "Credits",
     ]) {
-      assert.ok(html.includes(label), `expected the ${label} card`);
+      assert.ok(html.includes(label), `expected the ${label} chip`);
     }
 
-    // Every metric card shares the exact same unified class contract.
+    // Inline chips never use the old h-[92px] stacked card layout.
+    assert.ok(!html.includes("h-[92px]"));
     assert.equal(
       (
         html.match(
-          /crypt-well rounded-xl p-3 flex flex-col justify-between gap-1.5 h-\[92px\]/g
+          /crypt-well rounded-lg px-2\.5 py-1 min-h-\[34px\] lg:h-\[34px\] flex items-center gap-1\.5 whitespace-nowrap/g
         ) ?? []
       ).length,
       5,
-      "all five cards share the identical unified class string"
-    );
-    assert.equal(
-      (html.match(/h-\[92px\]/g) ?? []).length,
-      5,
-      "all five metric cards carry h-[92px]"
-    );
-
-    // Label on top, value on a `block` bottom row (tabular, bold).
-    assert.ok(
-      (html.match(/text-xs uppercase tracking-wider block/g) ?? []).length >= 5,
-      "each card renders a stacked label"
-    );
-    assert.ok(
-      (html.match(/text-sm font-bold tabular-nums block/g) ?? []).length >= 5,
-      "each card renders a stacked value row"
+      "all five inline chips share the identical compact height contract"
     );
   });
 
-  it("keeps Wall Clock / Tool Calls values stacked even without a cap or progress bar", () => {
+  it("keeps Wall Clock / Tool Calls chips compact even without a cap or progress bar", () => {
     const html = render({
       toolCallsUsed: 5,
       toolCallsCap: null,
@@ -117,21 +103,20 @@ describe("LegionRunHeader: unified metric cards & collapsible timeline", () => {
     assert.ok(html.includes(">5<"), "Tool Calls shows the bare usage value");
     assert.ok(html.includes(">3m<"), "Wall Clock shows the bare minutes value");
     assert.ok(
-      (html.match(/h-\[92px\]/g) ?? []).length >= 3,
-      "capless meters still use the unified card height"
+      (html.match(/min-h-\[34px\] lg:h-\[34px\]/g) ?? []).length >= 5,
+      "status wells and capless chips share the locked compact row height"
     );
-    assert.ok(html.includes("Credits Meter"));
+    assert.ok(html.includes("Credits"));
   });
 
-  it("locks both status wells to min-h-[54px] so toggling pending count never shifts height", () => {
+  it("locks both status wells to min-h-[34px] lg:h-[34px] so toggling pending count never shifts height", () => {
     const idle = render({ pendingActionsCount: 0 });
     const busy = render({ pendingActionsCount: 2 });
 
     for (const html of [idle, busy]) {
-      assert.equal(
-        (html.match(/min-h-\[54px\]/g) ?? []).length,
-        2,
-        "both the [Now] and [You] wells are height-locked"
+      assert.ok(
+        (html.match(/min-h-\[34px\] lg:h-\[34px\]/g) ?? []).length >= 3,
+        "the [Now], [You], and Run Clock wells are height-locked"
       );
       assert.ok(html.includes("[Now]"));
       assert.ok(html.includes("[You]"));

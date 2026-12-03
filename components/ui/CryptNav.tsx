@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Mascot } from "./Mascot";
+import { PageShell } from "./PageShell";
 import { fetchRunSummary } from "@/lib/ui/api";
 import { onRunPhase } from "@/lib/ui/run-phase-bus";
 import {
@@ -242,7 +243,7 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
       style={{ viewTransitionName: "crypt-nav" }}
       className="sticky top-0 z-40 border-b border-white/20 bg-[var(--kiro-purple)] text-[var(--kiro-on-purple)] shadow-[0_8px_28px_-12px_rgba(144,70,255,0.55)]"
     >
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+      <PageShell className="h-16 flex items-center justify-between gap-3">
         {/* Left Cluster: Brand Sigil */}
         <Link
           href="/"
@@ -393,7 +394,7 @@ export function CryptNav({ currentPath, runId, runPhase }: CryptNavProps = {}) {
             </Link>
           )}
         </div>
-      </div>
+      </PageShell>
       {navPending && (
         <div
           data-testid="crypt-nav-pending"

@@ -139,7 +139,8 @@ describe("StageActionBar rendering", () => {
     assert.ok(html.includes('data-testid="stage-bar"'));
     assert.ok(html.includes('data-ui-element="stage-action-bar"'));
     assert.ok(html.includes('data-ui-variant="emerald"'));
-    assert.ok(html.includes("Step 2 of 5 · Tombstone"));
+    assert.ok(html.includes("Tombstone"));
+    assert.ok(!html.includes("Step 2 of 5"));
     assert.ok(html.includes("Autopsy complete. Inspect signals below."));
     assert.ok(html.includes('href="#exhume-section"'));
     assert.ok(html.includes('href="/replay"'));
@@ -193,7 +194,8 @@ describe("TombstoneView -> Exhume Step 2 guidance", () => {
     assert.ok(html.includes('href="#exhume-section"'));
     assert.ok(html.includes("Next: Exhume repo"));
     assert.ok(html.includes("Watch Replay"));
-    assert.ok(html.includes("Step 2 of 5 · Tombstone"));
+    assert.ok(html.includes("Tombstone"));
+    assert.ok(!html.includes("Step 2 of 5"));
     // The anchor must resolve to a real target on the page.
     assert.ok(html.includes('id="exhume-section"'));
   });
@@ -254,7 +256,8 @@ describe("PactEditor Step 3 guidance", () => {
       />
     );
     assert.ok(html.includes('data-testid="pact-next-step"'));
-    assert.ok(html.includes("Step 3 of 5 · Review Pact"));
+    assert.ok(html.includes("Review Pact"));
+    assert.ok(!html.includes("Step 3 of 5"));
     assert.ok(
       html.includes(
         "Review or edit planned tasks below, then seal the Pact to launch the Legion."
@@ -280,7 +283,8 @@ describe("PactEditor Step 3 guidance", () => {
       />
     );
     assert.ok(html.includes('data-testid="pact-next-step"'));
-    assert.ok(html.includes("Step 3 of 5 · Pact Approved"));
+    assert.ok(html.includes("Pact Approved"));
+    assert.ok(!html.includes("Step 3 of 5"));
     assert.ok(
       html.includes(
         "The repair Pact is sealed. Continue to the Legion to watch Skeletons execute it."
@@ -333,7 +337,8 @@ describe("LegionDashboard Step 4 guidance", () => {
       />
     );
     assert.ok(html.includes('data-testid="legion-next-step"'));
-    assert.ok(html.includes("Step 4 of 5 · Legion Active"));
+    assert.ok(html.includes("Legion Active"));
+    assert.ok(!html.includes("Step 4 of 5"));
     assert.ok(
       html.includes(
         "Skeletons are repairing the repository in an isolated sandbox. No action needed right now."
@@ -357,7 +362,8 @@ describe("LegionDashboard Step 4 guidance", () => {
       />
     );
     assert.ok(html.includes('data-testid="legion-next-step"'));
-    assert.ok(html.includes("Step 4 of 5 · Action Needed"));
+    assert.ok(html.includes("Action Needed"));
+    assert.ok(!html.includes("Step 4 of 5"));
     assert.ok(html.includes("1 pending item"));
     assert.ok(html.includes("Jump to Needs you"));
     // The existing inbox badge is preserved.
@@ -406,7 +412,8 @@ describe("LegionDashboard Step 4 guidance", () => {
       />
     );
     assert.ok(html.includes('data-testid="legion-next-step"'));
-    assert.ok(html.includes("Step 3 of 5 · Review Pact"));
+    assert.ok(html.includes("Review Pact"));
+    assert.ok(!html.includes("Step 3 of 5"));
     assert.ok(html.includes("Open the Pact →"));
     assert.ok(html.includes(`href="${routes.pact("run-legion-pact")}"`));
     assert.ok(
@@ -426,7 +433,8 @@ describe("ReliquaryView Step 5 guidance", () => {
       <ReliquaryView runId="run-reliquary" outcome="resurrected" />
     );
     assert.ok(html.includes('data-testid="reliquary-next-step"'));
-    assert.ok(html.includes("Step 5 of 5 · Reliquary"));
+    assert.ok(html.includes("Reliquary"));
+    assert.ok(!html.includes("Step 5 of 5"));
     assert.ok(
       html.includes(
         "Resurrection artifacts are ready. Review the diff, download patches, or watch the full replay."
@@ -448,7 +456,8 @@ describe("ReliquaryView Step 5 guidance", () => {
       />
     );
     assert.ok(packingHtml.includes('data-testid="reliquary-next-step"'));
-    assert.ok(packingHtml.includes("Step 5 of 5 · Packing Reliquary"));
+    assert.ok(packingHtml.includes("Packing Reliquary"));
+    assert.ok(!packingHtml.includes("Step 5 of 5"));
     assert.ok(packingHtml.includes("Return to Legion"));
     assert.ok(
       packingHtml.includes(`href="${routes.legion("run-reliquary-packing")}"`)
@@ -461,7 +470,8 @@ describe("ReliquaryView Step 5 guidance", () => {
     const emptyHtml = render(
       <ReliquaryView runId="run-reliquary-empty" owner="octocat" repo="legacy" />
     );
-    assert.ok(emptyHtml.includes("Step 5 of 5 · Packing Reliquary"));
+    assert.ok(emptyHtml.includes("Packing Reliquary"));
+    assert.ok(!emptyHtml.includes("Step 5 of 5"));
     assert.ok(emptyHtml.includes("Return to Legion"));
     assert.ok(!emptyHtml.includes("Watch Replay"));
 
@@ -474,7 +484,8 @@ describe("ReliquaryView Step 5 guidance", () => {
         packing={true}
       />
     );
-    assert.ok(racedHtml.includes("Step 5 of 5 · Packing Reliquary"));
+    assert.ok(racedHtml.includes("Packing Reliquary"));
+    assert.ok(!racedHtml.includes("Step 5 of 5"));
     assert.ok(racedHtml.includes("Return to Legion"));
     assert.ok(
       !racedHtml.includes("Watch Replay"),

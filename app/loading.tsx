@@ -1,18 +1,19 @@
 import React from "react";
+import { PageShell } from "@/components/ui/PageShell";
 
 export default function AppLoading() {
   return (
     <main
       data-testid="app-route-loading"
       aria-label="Loading page"
-      className="crypt-page min-h-[calc(100vh-4rem)] bg-transparent text-bone p-4 sm:p-6 md:p-8"
+      className="crypt-page min-h-[calc(100vh-4rem)] bg-transparent text-bone py-6 md:py-8"
     >
       <p role="status" className="sr-only">
         Loading page...
       </p>
-      <div
+      <PageShell
         aria-busy="true"
-        className="max-w-6xl mx-auto space-y-6 motion-safe:animate-pulse"
+        className="space-y-6 motion-safe:animate-pulse"
       >
         <div className="crypt-panel-engraved rounded-2xl p-6 space-y-3">
           <div className="h-6 w-56 rounded-lg bg-white/10" />
@@ -22,7 +23,7 @@ export default function AppLoading() {
           <div className="crypt-panel rounded-2xl h-44 bg-white/[0.03]" />
           <div className="crypt-panel rounded-2xl h-44 bg-white/[0.03]" />
         </div>
-      </div>
+      </PageShell>
     </main>
   );
 }
