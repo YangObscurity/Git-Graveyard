@@ -4,7 +4,7 @@
 
 Implementation plan for the resurrection engine (design Revision 4). It follows the R4-21 increments: Increment 0 runs the Phase 0 probes; Increment 1 builds a vertical slice for one Node repository on the development box; Increment 2 calibrates the E11 defaults from the first three recorded runs; Increment 3 completes v1 (Python, Bonesetter, parallel Soul-stitchers, messaging, admission and budgets, the Scribe, remaining UI); Increment 4 adds the production backend behind the promotion gate. Each increment ends with a checkpoint that gates the next one. Tasks marked with * are optional tests.
 
-## Execution Ownership (Updated 2026-11-26)
+## Execution Ownership (Updated 2026-12-03)
 
 - **Completed Baseline (Increment 0 & Increment 1 — Tasks 1 to 16 + PR #1/#2/#3 follow-ups)**: All marked `[x]` below (including macOS auth, model override, single-write EventStore, and `hasBuild: false` reporting).
 - **Waves 1–6 (Increment 2 code + Increment 3 code + Increment 4 pure validation/schema code & offline tests, executed via 3 Instabox workers)**:
@@ -14,11 +14,10 @@ Implementation plan for the resurrection engine (design Revision 4). It follows 
   - **Wave 4 (`WP-25A`, `WP-24A`, `WP-26`)**: M1–M31 metrics & P14 + `GlossedTerm` + `claims-linter` (Tasks `25.1`–`25.3`), remaining UI states on Gate/Tombstone/Exhume/Pact (Tasks `24.4`–`24.7`), `build-evidence.ts` → `public/kiro-evidence.json`, `BuiltWithKiroEvidence`, & `OpenInKiroHandoff` (Tasks `26.1`–`26.4`).
   - **Wave 5 (`WP-24B`, `WP-24C`, `WP-28A`)**: Legion remaining UI states, `LayToRestModal`, `TaskGraph`/`TaskTable`, `run-model.ts` (Tasks `24.1`–`24.3`), Reliquary/History/Replay remaining states, `/built-with-kiro`, `/admin`, `KillSwitchModal`, `CryptNav` (Tasks `24.8`–`24.10`), `lib/execution/*` Topology P-B cloud sandbox backend & tests (Tasks `28.1`–`28.4`).
   - **Wave 6 (`WP-25B`, `WP-29`)**: A11y components, global CSS focus/contrast/reduced-motion, 9-page `@axe-core/playwright` E2E (`e2e/accessibility.spec.ts`) (Tasks `25.4`–`25.6`, Checkpoint 27); offline Promotion Gate schema/engine, audit scripts (`lib/audit/*`, `scripts/audit/*`), `/api/admin/promotion-audit` wiring, & offline unit tests (`test/audit/promotion-gate.test.ts`) for Tasks `29.1`–`29.4` (pure code & offline tests only; no live audit sign-off or credential rotation here).
-- **Wave 7 (Owner Live Verification on `instabox_dev` with `kiro-cli` Claude 5.5 + Docker Sandbox)**:
-  - **Task 18 Checkpoint**: Record 2 additional live sandbox runs on `instabox_dev` into `output/recorded-runs/` (reaching 3 recorded runs total) and run `scripts/calibrate-e11.ts`.
-  - **Task 20 / Task 23 Live Verification**: Live multi-Skeleton (`Soul-stitcher`) concurrency and real container OOM/TTL recovery verification on `instabox_dev`.
-  - **Pre-Production Audit & Credential Rotation (Tasks `29.2`–`29.4` live execution & `T23`)**: Run live G1/G3 Security Access Audits, execute `XR-01..XR-03` sandbox checks, sign off audit evidence in `01_evidence/`, and rotate development credentials (`CLINE_API_KEY` / dev tokens) prior to Task 30.
-- **Excluded / Post-Hackathon**: Increment 5 Stretch (`F25`–`F27`) is explicitly excluded by Owner decision; Task 30 live production cloud sandbox deployment awaits production cloud sandbox credentials.
+- **Wave 7 (Owner Live Verification with `kiro-cli` Claude 5.5 + Docker Sandbox)**:
+  - **Task 18 Checkpoint (`[x]`)**: 3 live recorded runs committed under `output/recorded-runs/` (`live-gulp-plumber-t40`, `live-gnomon-haiku55`, `live-pyfin-replan5-haiku55`) with `scripts/calibrate-e11.ts`, `npm run test:props`, and `npm run test:golden` verified.
+  - **Tasks 20 / 23 / 28 Code Complete (`20.1`–`20.4`, `23.1`–`23.5`, `28.1`–`28.4` all `[x]`); Parent Owner Live Gates (`[ ]`)**: Parent items `20.`, `23.`, and `28.` remain `[ ]` until dedicated Owner live stress/OOM-TTL/production-sandbox audit receipts are committed alongside the reserved post-hackathon tasks.
+  - **Reserved / Post-Hackathon (`[ ]` Tasks `29.2`–`29.4` live execution & `30`)**: Live G1/G3 Security Access Audit sign-offs in `01_evidence/`, live `XR-01..XR-03` checks, and dev-to-prod credential rotation; Increment 5 Stretch (`F25`–`F27`) remains excluded by Owner decision.
 
 ## Tasks
 
@@ -585,7 +584,7 @@ Implementation plan for the resurrection engine (design Revision 4). It follows 
     - Verify recalibrationRequired flag toggles to true upon the third recorded run conclusion
     - _Requirements: 30.1, 30.2, 30.3, 30.18, 30.20_
 
-- [ ] 18. [Owner — Kiro CLI + Docker Sandbox Live Runs] Checkpoint - Three recorded runs and calibrated settings. Run npm run test:props and npm run test:golden, ask the user if questions arise.
+- [x] 18. [Owner — Kiro CLI + Docker Sandbox Live Runs] Checkpoint - Three recorded runs and calibrated settings. Run npm run test:props and npm run test:golden, ask the user if questions arise.
 
 - [x] 19. [Teammate — Pure Code, Local Python 3 AST & Property Tests] Grimoire Python: M1 rules, Python gate, CPython oracle, Grimoire bundle and deterministic output
   - [x] 19.1 Implement M1 Python 2 to 3 rewrite rules and AST transform engine

@@ -965,8 +965,38 @@ export function checkAllowedRules(
     }
   }
 
-  if ((cmd === "pip" || cmd === "pip3") && sub1 === "install" && sub2 === "-r") {
-    return { allowed: true, ruleId: "pip-install-r" };
+  if ((cmd === "pip" || cmd === "pip3") && sub1 === "install") {
+    if (sub2 === "-r") {
+      return { allowed: true, ruleId: cmd === "pip3" ? "pip3-install-r" : "pip-install-r" };
+    }
+    if (argv.length === 3 && sub2 === ".") {
+      return { allowed: true, ruleId: cmd === "pip3" ? "pip3-install-dot" : "pip-install-dot" };
+    }
+    if (argv.length === 4 && sub2 === "-e" && argv[3]?.toLowerCase() === ".") {
+      return {
+        allowed: true,
+        ruleId: cmd === "pip3" ? "pip3-install-editable" : "pip-install-editable",
+      };
+    }
+  }
+
+  if (
+    (cmd === "python" || cmd === "python3") &&
+    sub1 === "-m" &&
+    sub2 === "pip" &&
+    argv[3]?.toLowerCase() === "install"
+  ) {
+    const pipArg = argv[4]?.toLowerCase();
+    const pyPrefix = cmd === "python3" ? "python3-pip-install" : "python-pip-install";
+    if (pipArg === "-r") {
+      return { allowed: true, ruleId: `${pyPrefix}-r` };
+    }
+    if (argv.length === 5 && pipArg === ".") {
+      return { allowed: true, ruleId: `${pyPrefix}-dot` };
+    }
+    if (argv.length === 6 && pipArg === "-e" && argv[5]?.toLowerCase() === ".") {
+      return { allowed: true, ruleId: `${pyPrefix}-editable` };
+    }
   }
 
   if (cmd === "poetry" && sub1 === "install") {

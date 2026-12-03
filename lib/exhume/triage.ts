@@ -319,26 +319,62 @@ export async function runGrimoireBaseAnalysis(
 
   let inputFiles: DetectSignalsInputFile[] = [];
 
+  const normBase =
+    options.treeDir && fs.existsSync(options.treeDir)
+      ? path.resolve(options.treeDir)
+      : undefined;
+
+  const hydrateFromTreeDir = (relPath: string): string | undefined => {
+    if (!normBase || !isApprovedSourceOrManifest(path.basename(relPath))) {
+      return undefined;
+    }
+    const segments = relPath.split("/").filter(Boolean);
+    if (segments.some((seg) => IGNORED_DIRECTORY_NAMES.has(seg))) {
+      return undefined;
+    }
+    const fullPath = path.resolve(normBase, relPath);
+    const relative = path.relative(normBase, fullPath);
+    if (relative.startsWith("..") || path.isAbsolute(relative)) {
+      return undefined;
+    }
+    try {
+      const stats = fs.lstatSync(fullPath);
+      if (stats.isSymbolicLink() || !stats.isFile() || stats.size > 1024 * 1024) {
+        return undefined;
+      }
+      return fs.readFileSync(fullPath, "utf8");
+    } catch {
+      return undefined;
+    }
+  };
+
   if (options.files) {
     if (Array.isArray(options.files)) {
       inputFiles = options.files.map((item) => {
         if (typeof item === "string") {
-          return { path: normalizeFilePath(item) };
+          const normPath = normalizeFilePath(item);
+          const content = hydrateFromTreeDir(normPath);
+          return content !== undefined ? { path: normPath, content } : { path: normPath };
         }
+        const normPath = normalizeFilePath(item.path);
+        const content = item.content ?? hydrateFromTreeDir(normPath);
         return {
-          path: normalizeFilePath(item.path),
-          content: item.content,
+          path: normPath,
+          ...(content !== undefined ? { content } : {}),
           manifestDir: typeof item.manifestDir === "string" ? item.manifestDir : undefined,
         };
       });
     } else {
       const filesInput = options.files;
       const paths = extractFilePaths(filesInput);
-      inputFiles = paths.map((p) => ({
-        path: p,
-        content: extractFileContent(filesInput, p) ?? undefined,
-        manifestDir: path.dirname(p) === "." ? "." : path.dirname(p),
-      }));
+      inputFiles = paths.map((p) => {
+        const content = extractFileContent(filesInput, p) ?? hydrateFromTreeDir(p);
+        return {
+          path: p,
+          ...(content !== undefined ? { content } : {}),
+          manifestDir: path.dirname(p) === "." ? "." : path.dirname(p),
+        };
+      });
     }
   } else if (options.treeDir) {
     inputFiles = scanBaseTreeFiles(options.treeDir);
@@ -967,6 +1003,8 @@ export async function persistDeathCertificate(
     data: {
       baseSha: cert.baseSha,
       healthy: cert.healthy,
+      primaryLanguage: cert.primaryLanguage,
+      packageManager: cert.packageManager,
       failureClasses: cert.failureClasses,
       sha256: cert.sha256,
       refs: [`cert:${cert.sha256}`],

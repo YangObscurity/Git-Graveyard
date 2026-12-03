@@ -12,7 +12,10 @@ import type {
   DeathCertificate,
   StepName,
 } from "@/lib/exhume/death-certificate";
+import type { PackageManager, SupportedLanguage } from "@/lib/exhume/types";
 import type { RunCommand, RunView } from "./run-model";
+
+type CertLanguage = SupportedLanguage | "unknown";
 
 const STEP_NAMES: readonly StepName[] = ["version", "install", "retry", "build", "test"];
 
@@ -42,6 +45,65 @@ function notRun(step: StepName): BaselineCommandRow {
   return { step, command: "not recorded", status: "not run" };
 }
 
+function normalizeLanguage(value: string | null | undefined): CertLanguage | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim().toLowerCase();
+  if (trimmed === "node" || trimmed === "python") return trimmed;
+  return null;
+}
+
+function normalizePackageManager(value: string | null | undefined): PackageManager | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim().toLowerCase();
+  if (trimmed === "npm" || trimmed === "pip" || trimmed === "poetry") return trimmed;
+  return null;
+}
+
+function firstCommandToken(command: string): string {
+  const first = command.trim().split(/\s+/)[0] ?? "";
+  return first.split(/[/\\]/).pop()?.toLowerCase() ?? "";
+}
+
+function inferToolchainFromRows(rows: readonly BaselineCommandRow[]): {
+  primaryLanguage: CertLanguage;
+  packageManager: PackageManager;
+} {
+  let primaryLanguage: CertLanguage = "unknown";
+  let packageManager: PackageManager = "unknown";
+
+  for (const row of rows) {
+    const cmd = row.command ?? "";
+    const bin = firstCommandToken(cmd);
+    if (!bin) continue;
+
+    if (bin === "poetry") {
+      return { primaryLanguage: "python", packageManager: "poetry" };
+    }
+    if (bin === "pip" || bin === "pip3") {
+      primaryLanguage = "python";
+      if (packageManager === "unknown") packageManager = "pip";
+      continue;
+    }
+    if (bin === "python" || bin === "python3" || bin === "pytest") {
+      if (primaryLanguage === "unknown") primaryLanguage = "python";
+      if (packageManager === "unknown" && /\s-m\s+pip\b/.test(cmd)) {
+        packageManager = "pip";
+      }
+      continue;
+    }
+    if (bin === "npm" || bin === "npx" || bin === "yarn" || bin === "pnpm") {
+      if (primaryLanguage === "unknown") primaryLanguage = "node";
+      if (packageManager === "unknown") packageManager = "npm";
+      continue;
+    }
+    if (bin === "node" || bin === "tsc") {
+      if (primaryLanguage === "unknown") primaryLanguage = "node";
+    }
+  }
+
+  return { primaryLanguage, packageManager };
+}
+
 export function certificateFromRun(
   view: RunView,
   runId: string
@@ -63,13 +125,18 @@ export function certificateFromRun(
     return undefined;
   };
   const retry = last("retry");
+  const inferred = inferToolchainFromRows(rows);
+  const primaryLanguage =
+    normalizeLanguage(meta.primaryLanguage) ?? inferred.primaryLanguage;
+  const packageManager =
+    normalizePackageManager(meta.packageManager) ?? inferred.packageManager;
 
   return {
     schemaVersion: "v1",
     baseSha: meta.baseSha ?? "",
     runId,
-    primaryLanguage: "unknown",
-    packageManager: "unknown",
+    primaryLanguage,
+    packageManager,
     createdAt: meta.recordedAt ? new Date(meta.recordedAt).toISOString() : "",
     healthy: meta.healthy,
     rows,

@@ -77,6 +77,66 @@
       "description": "pip3 install -r requirements against allowlisted PyPI index"
     },
     {
+      "id": "pip-install-dot",
+      "name": "pip install .",
+      "argvPrefix": ["pip", "install", "."],
+      "description": "pip local project install (.) against allowlisted PyPI index"
+    },
+    {
+      "id": "pip-install-editable",
+      "name": "pip install -e .",
+      "argvPrefix": ["pip", "install", "-e", "."],
+      "description": "pip editable local project install (-e .) against allowlisted PyPI index"
+    },
+    {
+      "id": "pip3-install-dot",
+      "name": "pip3 install .",
+      "argvPrefix": ["pip3", "install", "."],
+      "description": "pip3 local project install (.) against allowlisted PyPI index"
+    },
+    {
+      "id": "pip3-install-editable",
+      "name": "pip3 install -e .",
+      "argvPrefix": ["pip3", "install", "-e", "."],
+      "description": "pip3 editable local project install (-e .) against allowlisted PyPI index"
+    },
+    {
+      "id": "python-pip-install-r",
+      "name": "python -m pip install -r",
+      "argvPrefix": ["python", "-m", "pip", "install", "-r"],
+      "description": "python -m pip install -r requirements against allowlisted PyPI index"
+    },
+    {
+      "id": "python-pip-install-dot",
+      "name": "python -m pip install .",
+      "argvPrefix": ["python", "-m", "pip", "install", "."],
+      "description": "python -m pip local project install (.) against allowlisted PyPI index"
+    },
+    {
+      "id": "python-pip-install-editable",
+      "name": "python -m pip install -e .",
+      "argvPrefix": ["python", "-m", "pip", "install", "-e", "."],
+      "description": "python -m pip editable local project install (-e .) against allowlisted PyPI index"
+    },
+    {
+      "id": "python3-pip-install-r",
+      "name": "python3 -m pip install -r",
+      "argvPrefix": ["python3", "-m", "pip", "install", "-r"],
+      "description": "python3 -m pip install -r requirements against allowlisted PyPI index"
+    },
+    {
+      "id": "python3-pip-install-dot",
+      "name": "python3 -m pip install .",
+      "argvPrefix": ["python3", "-m", "pip", "install", "."],
+      "description": "python3 -m pip local project install (.) against allowlisted PyPI index"
+    },
+    {
+      "id": "python3-pip-install-editable",
+      "name": "python3 -m pip install -e .",
+      "argvPrefix": ["python3", "-m", "pip", "install", "-e", "."],
+      "description": "python3 -m pip editable local project install (-e .) against allowlisted PyPI index"
+    },
+    {
       "id": "poetry-install",
       "name": "poetry install",
       "argvPrefix": ["poetry", "install"],

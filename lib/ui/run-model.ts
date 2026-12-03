@@ -64,6 +64,8 @@ export interface RunCommand {
 export interface RunCertificateMeta {
   baseSha: string | null;
   healthy: boolean;
+  primaryLanguage?: string | null;
+  packageManager?: string | null;
   failureClasses: string[];
   sha256: string | null;
   /** Event timestamp of the certificate; null if the event carried none. */
@@ -668,9 +670,13 @@ function applyOne(draft: Draft, event: RunEvent) {
     }
 
     case "exhume.certificate": {
+      const primaryLanguage = str(data.primaryLanguage);
+      const packageManager = str(data.packageManager);
       draft.certificate = {
         baseSha: str(data.baseSha) ?? null,
         healthy: data.healthy === true,
+        ...(primaryLanguage !== undefined ? { primaryLanguage } : {}),
+        ...(packageManager !== undefined ? { packageManager } : {}),
         failureClasses: strList(data.failureClasses) ?? [],
         sha256: str(data.sha256) ?? null,
         recordedAt: ts ?? null,

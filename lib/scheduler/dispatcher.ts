@@ -1847,6 +1847,19 @@ export class TaskDispatcher {
           supervisor.on("stalled", onStalled);
         }
 
+        const acceptCmdStr = task.acceptanceCommand ?? task.accept ?? "";
+        const isPythonTask =
+          /\b(?:python3?|pytest|unittest|pip3?|poetry)\b/i.test(acceptCmdStr) ||
+          (!/\b(?:npm|npx|yarn|pnpm|node)\b/i.test(acceptCmdStr) &&
+            (task.files ?? []).some((f) =>
+              /\.(?:py|pyw)$|^(?:setup\.(?:py|cfg)|pyproject\.toml|Pipfile|requirements.*\.txt)$/i.test(
+                f
+              )
+            ));
+        const sandboxExamples = isPythonTask
+          ? '["pip", "install", "-r", "requirements.txt"], ["pip", "install", "-e", "."], ["python3", "-m", "unittest"], ["python3", "-m", "pytest"], ["python3", "--version"], or ["ls"]. Each task starts in a fresh container, so install declared dependencies first if needed before running tests.'
+          : '["npm", "install", "--ignore-scripts"], ["npm", "test"], ["npm", "run", "build"], ["node", "--version"], or ["ls"].';
+
         const taskPromptText = [
           `Task ${task.id}: ${task.title}`,
           task.files && task.files.length > 0
@@ -1855,7 +1868,7 @@ export class TaskDispatcher {
           task.acceptanceCommand || task.accept
             ? `Acceptance command: ${task.acceptanceCommand ?? task.accept}`
             : "",
-          "Work strictly inside your worktree (sandbox_exec starts in the workspace working directory — use relative paths rather than hardcoded /workspace prefixes). Make minimal, verified fixes using read/write and sandbox_exec, verify your Acceptance command (and npm test when applicable) exits 0 via sandbox_exec BEFORE calling report_task_result, and NEVER weaken or skip existing tests.",
+          `Work strictly inside your worktree (sandbox_exec starts in the workspace working directory — use relative paths rather than hardcoded /workspace prefixes). Make minimal, verified fixes using read/write and sandbox_exec, verify your Acceptance command${isPythonTask ? "" : " (and npm test when applicable)"} exits 0 via sandbox_exec BEFORE calling report_task_result, and NEVER weaken or skip existing tests.`,
           ...(() => {
             const prev = this.lastAuditFailure.get(task.id);
             if (!prev) return [] as string[];
@@ -1866,7 +1879,7 @@ export class TaskDispatcher {
                 : "",
             ];
           })(),
-          'IMPORTANT SANDBOX EXEC RULE: sandbox_exec starts directly in your workspace directory without a shell — use relative paths instead of hardcoded /workspace/... prefixes. Pass direct argv arrays such as ["npm", "install", "--ignore-scripts"], ["npm", "test"], ["npm", "run", "build"], ["node", "--version"], or ["ls"]. NEVER wrap commands in "sh -c", "bash -c", "cd", or "&&" (shell wrappers trigger approval_pending and do not auto-run). Run one command per sandbox_exec call.',
+          `IMPORTANT SANDBOX EXEC RULE: sandbox_exec starts directly in your workspace directory without a shell — use relative paths instead of hardcoded /workspace/... prefixes. Pass direct argv arrays such as ${sandboxExamples} NEVER wrap commands in "sh -c", "bash -c", "cd", or "&&" (shell wrappers trigger approval_pending and do not auto-run). Run one command per sandbox_exec call.`,
         ]
           .filter(Boolean)
           .join("\n");
