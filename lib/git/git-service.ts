@@ -1770,7 +1770,7 @@ export class GitService {
           "--work-tree",
           gitDir,
           "checkout",
-          "--end-of-options",
+          "--detach",
           baseSha,
         ]);
       } catch {
@@ -1794,7 +1794,7 @@ export class GitService {
           "--work-tree",
           gitDir,
           "checkout",
-          "--end-of-options",
+          "--detach",
           baseSha,
         ]);
       }

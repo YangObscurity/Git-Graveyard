@@ -217,6 +217,13 @@ function truncateUtf8(text: string, maxBytes: number): string {
   return buf.subarray(0, maxBytes).toString("utf8");
 }
 
+/** True when the SDK refuses an id locally before issuing an HTTP request. */
+function isInvalidSandboxNameError(err: unknown): boolean {
+  return (
+    err instanceof Error && /name must match sandboxes\//i.test(err.message)
+  );
+}
+
 /** True when an SDK/transport error signals a missing sandbox (HTTP 404). */
 function isNotFoundError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
@@ -629,7 +636,7 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
       if (!sandbox) return undefined;
       return { id, labels: this.mergeLabels(id, sandbox) };
     } catch (err) {
-      if (isNotFoundError(err)) return undefined;
+      if (isNotFoundError(err) || isInvalidSandboxNameError(err)) return undefined;
       throw err;
     }
   }
@@ -665,7 +672,7 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
       // Idempotent: an already-deleted sandbox (404) is not an error and its
       // cache may be dropped. Any other error means the sandbox may still be
       // alive, so its non-root user and cached labels must be preserved.
-      if (!isNotFoundError(err)) throw err;
+      if (!isNotFoundError(err) && !isInvalidSandboxNameError(err)) throw err;
       this.labelsById.delete(id);
       this.nonRootUserById.delete(id);
       this.workspaceRootById.delete(id);

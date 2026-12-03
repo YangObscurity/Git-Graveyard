@@ -62,6 +62,7 @@ import {
 } from "../../lib/execution/docker-sandboxes-sdk-client";
 import { RunOrchestrator } from "../../lib/orchestrator/run-orchestrator";
 import { TaskDispatcher } from "../../lib/scheduler/dispatcher";
+import { teardownBoxes } from "../../lib/lifecycle/run-finalizer";
 import { TimeoutError } from "@docker/sandboxes";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
@@ -4322,4 +4323,128 @@ describe("DockerCloudSandboxBackend: post-timeout background sync", () => {
     }
   });
 });
+
+describe("DockerSandboxesSdkClient: locally-rejected sandbox names are idempotent", () => {
+  /**
+   * Mirrors the real SDK, which validates the id against `sandboxes/*` locally
+   * and throws before any HTTP request (no numeric httpStatus).
+   */
+  class InvalidSandboxNameSdk extends MockSandboxesSdk {
+    override async get(name: string): Promise<SdkSandbox> {
+      throw new Error(
+        `invalid sandbox name '${name}': name must match sandboxes/*`
+      );
+    }
+    override async deleteSandbox(_input: { name: string }): Promise<void> {
+      throw new Error("name must match sandboxes/*");
+    }
+  }
+
+  it("returns undefined from getSandbox when the SDK rejects the id locally", async () => {
+    const sdk = new InvalidSandboxNameSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    assert.equal(await client.getSandbox("runbox-123"), undefined);
+  });
+
+  it("resolves destroySandbox without throwing and drops any cached entries", async () => {
+    const sdk = new InvalidSandboxNameSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const internal = client as unknown as {
+      labelsById: Map<string, Record<string, string>>;
+      nonRootUserById: Map<string, string>;
+      workspaceRootById: Map<string, string>;
+    };
+    // Seed caches for the bogus id; a name rejection must drop them.
+    internal.labelsById.set("runbox-123", { "git-graveyard.managed": "true" });
+    internal.nonRootUserById.set("runbox-123", "1000");
+    internal.workspaceRootById.set("runbox-123", SANDBOX_WORKSPACE_ROOT);
+
+    await client.destroySandbox("runbox-123");
+
+    assert.equal(internal.labelsById.has("runbox-123"), false);
+    assert.equal(internal.nonRootUserById.has("runbox-123"), false);
+    assert.equal(internal.workspaceRootById.has("runbox-123"), false);
+  });
+
+  it("still re-throws a genuine (non-name) destroy failure", async () => {
+    class FailingDeleteSdk extends MockSandboxesSdk {
+      override async deleteSandbox(_input: { name: string }): Promise<void> {
+        const err = new Error("delete failed: internal error");
+        (err as { httpStatus?: number }).httpStatus = 500;
+        throw err;
+      }
+    }
+    const sdk = new FailingDeleteSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    await assert.rejects(
+      () => client.destroySandbox("sandboxes/live"),
+      /delete failed/
+    );
+  });
+});
+
+describe("teardownBoxes: cloud-sandbox backends skip synthetic local names", () => {
+  type TeardownBackend = Parameters<typeof teardownBoxes>[0];
+
+  it("does not destroy synthetic runbox-/auditbox- IDs when list({ runId }) is empty", async () => {
+    const destroyed: string[] = [];
+    const listCalls: Array<{ runId?: string }> = [];
+    const backend = {
+      kind: "docker-cloud-sandbox",
+      async list(opts: { runId?: string }) {
+        listCalls.push(opts);
+        return [];
+      },
+      async destroy(id: string) {
+        destroyed.push(id);
+      },
+    } as unknown as TeardownBackend;
+
+    const result = await teardownBoxes(backend, "run-cloud");
+
+    assert.deepEqual(listCalls, [{ runId: "run-cloud" }]);
+    assert.deepEqual(destroyed, []);
+    assert.deepEqual(result, []);
+  });
+
+  it("destroys real sandboxes/ IDs returned by list({ runId })", async () => {
+    const destroyed: string[] = [];
+    const backend = {
+      kind: "docker-cloud-sandbox",
+      async list() {
+        return [{ id: "sandboxes/abc" }, { id: "sandboxes/def" }];
+      },
+      async destroy(id: string) {
+        destroyed.push(id);
+      },
+    } as unknown as TeardownBackend;
+
+    const result = await teardownBoxes(backend, "run-cloud");
+
+    assert.deepEqual([...destroyed].sort(), ["sandboxes/abc", "sandboxes/def"]);
+    assert.deepEqual([...result].sort(), ["sandboxes/abc", "sandboxes/def"]);
+  });
+
+  it("still destroys synthetic IDs on non-cloud backends when nothing is listed", async () => {
+    const destroyed: string[] = [];
+    const backend = {
+      kind: "instabox-docker",
+      async destroyBox(id: string) {
+        destroyed.push(id);
+      },
+    } as unknown as TeardownBackend;
+
+    const result = await teardownBoxes(backend, "run-local");
+
+    assert.deepEqual([...result].sort(), [
+      "auditbox-run-local",
+      "runbox-run-local",
+    ]);
+    assert.deepEqual([...destroyed].sort(), [
+      "auditbox-run-local",
+      "runbox-run-local",
+    ]);
+  });
+});
+
 
