@@ -507,4 +507,108 @@ describe("TaskDispatcher pending approval and ask wait/resume", () => {
     assert.equal(factoryCalls, 1);
     assert.equal(promptCount, 1);
   });
+
+  it("fails closed without invoking Warden when HITL continuation turns exhaust with a pending ask", async () => {
+    const runId = "run-hitl-turn-limit-cap";
+    const { tmpDir, gitDir, baseSha } = createTestRepo(runId);
+    tmpDirs.push(tmpDir);
+    const eventStore = new EventStore(":memory:");
+    openStores.push(eventStore);
+
+    const approvalManager = new ApprovalManager({ defaultWaitMs: 30_000 });
+    const collaborationStore = new CollaborationStore();
+    const emitted: Array<{ kind: string; data?: { state?: string; reason?: string } }> = [];
+    const scheduler = new Scheduler({
+      pact: [
+        "- [ ] T1. Fix app.py",
+        "  - role: soul-stitcher",
+        "  - depends:",
+        "  - files: app.py",
+        "  - accept: node --version",
+        "  - hard: no",
+        "  - rules: M1",
+      ].join("\n"),
+      runId,
+      maxAttempts: 1,
+      emit: (ev) => {
+        emitted.push(ev as any);
+      },
+    });
+    const gitService = new GitService({ runsDir: tmpDir });
+
+    let askSeq = 0;
+    let promptCount = 0;
+    let wardenCalls = 0;
+    const queueAndAnswerAsk = (skeletonId: string, role: "soul-stitcher" | "bonesetter") => {
+      askSeq += 1;
+      const askId = `ask-cap-${askSeq}`;
+      collaborationStore.enqueueAsk({
+        askId,
+        question: `Need step ${askSeq}`,
+        skeletonId,
+        role,
+        runId,
+        status: "queued",
+        createdAt: Date.now(),
+      });
+      return askId;
+    };
+
+    const dispatcher = new TaskDispatcher({
+      runId,
+      scheduler,
+      gitService,
+      eventStore,
+      runDir: tmpDir,
+      gitDir,
+      baseSha,
+      pollIntervalMs: 15,
+      stallThreshold: 1,
+      approvalManager,
+      collaborationStore,
+      supervisorFactory: (opts) => ({
+        skeletonId: opts.skeletonId,
+        raise: async () => ({ status: "raised" }),
+        dispatchTask: async () => {
+          promptCount += 1;
+          const id = queueAndAnswerAsk(opts.skeletonId, "soul-stitcher");
+          collaborationStore.answerAsk(id, "proceed 1", "steer");
+          return { stopReason: "end_turn" };
+        },
+        prompt: async () => {
+          promptCount += 1;
+          const id = queueAndAnswerAsk(opts.skeletonId, "soul-stitcher");
+          if (promptCount <= 3) {
+            collaborationStore.answerAsk(id, `proceed ${promptCount}`, "steer");
+          }
+          return { stopReason: "end_turn" };
+        },
+        finish: async () => {},
+        cancel: async () => {},
+        on: () => {},
+        off: () => {},
+      } as never),
+      wardenRunner: async (ctx) => {
+        wardenCalls += 1;
+        return makeWardenApprove()(ctx);
+      },
+    });
+
+    const result = await dispatcher.run();
+    assert.equal(result.status, "completed");
+    assert.equal(result.tasksFailed, 1);
+    assert.equal(result.tasksMerged, 0);
+    assert.equal(wardenCalls, 0);
+    assert.equal(promptCount, 4);
+    assert.equal(scheduler.getTask("T1")?.state, "failed");
+    assert.equal(collaborationStore.getAsk("ask-cap-4")?.status, "queued");
+    const failedEv = emitted.find(
+      (ev) => ev.kind === "task.state" && ev.data?.state === "failed"
+    );
+    assert.ok(
+      failedEv?.data?.reason?.includes(
+        "Exceeded maximum HITL continuation turns"
+      )
+    );
+  });
 });

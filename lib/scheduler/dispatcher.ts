@@ -1408,6 +1408,47 @@ export class TaskDispatcher {
         });
       }
     }
+
+    if (isAbortedOrHalted()) {
+      return;
+    }
+    const finalResult = collaborationStore?.getTaskResult?.(
+      task.id,
+      this.runId
+    );
+    if (finalResult && finalResult.skeletonId === skeletonId) {
+      return;
+    }
+
+    const remainingApprovalIds = new Set<string>([
+      ...(approvalManager?.getPendingRequests?.(this.runId) ?? [])
+        .filter(
+          (r) =>
+            r.skeletonId === skeletonId &&
+            r.status === "approval_pending" &&
+            !consumedApprovalIds.has(r.approvalId)
+        )
+        .map((r) => r.approvalId),
+      ...[...(activeTracking.observedApprovals?.keys() ?? [])].filter((aid) => {
+        if (consumedApprovalIds.has(aid)) return false;
+        const rec = approvalManager?.getApprovalRecord?.(aid);
+        return Boolean(rec);
+      }),
+    ]);
+    const remainingAsks = (
+      collaborationStore?.getAllAsks?.(this.runId) ??
+      collaborationStore?.getQueuedAsks?.(this.runId) ??
+      []
+    ).filter(
+      (ask) =>
+        ask.skeletonId === skeletonId && !consumedAskIds.has(ask.askId)
+    );
+
+    if (remainingApprovalIds.size > 0 || remainingAsks.length > 0) {
+      throw new Error(
+        `Exceeded maximum HITL continuation turns (${maxResumeTurns}) with ${remainingApprovalIds.size} approval(s) and ${remainingAsks.length} ask(s) unresolved for task ${task.id}`
+      );
+    }
   }
 
   /**
