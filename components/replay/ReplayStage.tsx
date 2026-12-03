@@ -676,6 +676,34 @@ export function ReplayStage({
   void rosterCount;
   void defaultRosterOpen;
 
+  const pinIndicatorSlot = pinnedSkeletonId ? (
+    <div
+      data-testid="replay-stage-pin-indicator"
+      className={`flex items-center gap-2 text-xs font-mono ${
+        reducedMotion ? "" : "crypt-enter"
+      }`.trim()}
+    >
+      <span
+        title={`Pinned: ${pinnedSkeletonId}`}
+        className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border border-[var(--arcane-amber-border)] bg-[var(--arcane-amber-dim)] text-[var(--state-wait-fg)] max-w-[180px] truncate"
+      >
+        Pinned: {pinnedSkeletonId}
+      </span>
+      <button
+        type="button"
+        ref={clearPinBtnRef}
+        data-testid="replay-stage-clear-pin"
+        onClick={() => {
+          setPinnedSkeletonId(null);
+          stageRef.current?.focus();
+        }}
+        className="crypt-btn-ghost crypt-btn-sm rounded-md py-0.5 leading-tight whitespace-nowrap"
+      >
+        Clear pin (Esc)
+      </button>
+    </div>
+  ) : null;
+
   return (
     <div
       ref={stageRef}
@@ -684,77 +712,47 @@ export function ReplayStage({
       data-reduced-motion={reducedMotion ? "true" : "false"}
       data-intro-active={introActive ? "true" : "false"}
       data-pinned-skeleton={pinnedSkeletonId ?? ""}
-      className={`space-y-4 ${className}`.trim()}
+      className={`space-y-6 ${className}`.trim()}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 min-h-[34px]">
-        <div className="text-xs text-ash font-mono">
-          {introActive
-            ? "Intro preview running at 2x (any input stops)"
-            : isFollowingLive
-            ? "Following live run stream"
-            : "Synchronized replay stage"}
-        </div>
-
-        {pinnedSkeletonId ? (
-          <div
-            data-testid="replay-stage-pin-indicator"
-            className={`flex items-center gap-2 text-xs font-mono ${
-              reducedMotion ? "" : "crypt-enter"
-            }`.trim()}
-          >
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border border-[var(--arcane-amber-border)] bg-[var(--arcane-amber-dim)] text-[var(--state-wait-fg)]">
-              Pinned: {pinnedSkeletonId}
-            </span>
-            <button
-              type="button"
-              ref={clearPinBtnRef}
-              data-testid="replay-stage-clear-pin"
-              onClick={() => {
-                setPinnedSkeletonId(null);
-                stageRef.current?.focus();
-              }}
-              className="crypt-btn-ghost crypt-btn-sm rounded-md py-0.5 leading-tight"
-            >
-              Clear pin (Esc)
-            </button>
-          </div>
-        ) : (
-          <div
-            data-testid="replay-stage-pin-hint"
-            className="text-xs text-ash font-mono"
-          >
-            Click a resident, plot, node, or roster row to pin focus
-          </div>
-        )}
-      </div>
-
       <div className="replay-stage-grid replay-stage-grid--with-roster">
-        <div className="space-y-4 min-w-0">
-          <div className="replay-stage-panes">
-            <CryptMap
-              map={cryptMap}
-              pulse={currentPulse}
-              pulseKey={pulseKey}
-              hoveredSkeletonId={focusedSkeletonId}
-              pinnedSkeletonId={pinnedSkeletonId}
-              onHoverSkeleton={setHoveredSkeletonId}
-              onPinSkeleton={handleCryptMapPin}
-              reducedMotion={reducedMotion}
-              brieflyWorkingId={brieflyWorkingId}
-              recentlyMergedPlotIds={recentlyMergedPlotIds}
-              altarBumpKey={altarBumpKey}
-            />
+        <div className="space-y-6 min-w-0">
+          <div
+            data-testid="replay-stage-panes"
+            className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch lg:h-[560px] 2xl:h-[640px]"
+          >
+            <div className="lg:col-span-7 min-w-0 min-h-0 h-full">
+              <CryptMap
+                map={cryptMap}
+                pulse={currentPulse}
+                pulseKey={pulseKey}
+                hoveredSkeletonId={focusedSkeletonId}
+                pinnedSkeletonId={pinnedSkeletonId}
+                onHoverSkeleton={setHoveredSkeletonId}
+                onPinSkeleton={handleCryptMapPin}
+                reducedMotion={reducedMotion}
+                brieflyWorkingId={brieflyWorkingId}
+                recentlyMergedPlotIds={recentlyMergedPlotIds}
+                altarBumpKey={altarBumpKey}
+                headerPinSlot={pinIndicatorSlot}
+                showPinHint={!pinnedSkeletonId}
+                introNotice={
+                  introActive ? "Intro preview running at 2x (any input stops)" : null
+                }
+              />
+            </div>
 
-            <ChannelGraph
-              graph={channelGraph}
-              pulse={currentPulse}
-              pulseKey={pulseKey}
-              hoveredSkeletonId={focusedSkeletonId}
-              pinnedSkeletonId={pinnedSkeletonId}
-              onHoverSkeleton={setHoveredSkeletonId}
-              onPinSkeleton={handleChannelGraphPin}
-              reducedMotion={reducedMotion}
-            />
+            <div className="lg:col-span-5 min-w-0 min-h-0 h-full">
+              <ChannelGraph
+                graph={channelGraph}
+                pulse={currentPulse}
+                pulseKey={pulseKey}
+                hoveredSkeletonId={focusedSkeletonId}
+                pinnedSkeletonId={pinnedSkeletonId}
+                onHoverSkeleton={setHoveredSkeletonId}
+                onPinSkeleton={handleChannelGraphPin}
+                reducedMotion={reducedMotion}
+              />
+            </div>
           </div>
 
           {afterPanesSlot}
