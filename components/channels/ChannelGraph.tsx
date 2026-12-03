@@ -39,7 +39,7 @@ export interface ChannelGraphProps {
 }
 
 const DEFAULT_CHANNEL_WIDTH = 620;
-const MIN_CHANNEL_HEIGHT = 460;
+const MIN_CHANNEL_HEIGHT = 400;
 
 export function edgeStrokeWidth(count: number, kind?: ChannelEdgeKind): number {
   const safeCount = Math.max(1, Number.isFinite(count) ? count : 1);
@@ -194,6 +194,8 @@ export function ChannelGraph({
     useState(defaultShowAllCounts);
   const [pulseProgress, setPulseProgress] = useState<number | null>(null);
   const [measuredWidth, setMeasuredWidth] = useState<number>(DEFAULT_CHANNEL_WIDTH);
+  const [measuredHeight, setMeasuredHeight] = useState<number>(MIN_CHANNEL_HEIGHT);
+  const [zoom, setZoom] = useState<number>(1);
   const wellRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
 
@@ -202,8 +204,12 @@ export function ChannelGraph({
     if (!el || typeof ResizeObserver === "undefined") return;
     const update = () => {
       const w = Math.floor(el.clientWidth - 16);
+      const h = Math.floor(el.clientHeight - 16);
       if (w > 0) {
         setMeasuredWidth(Math.max(460, w));
+      }
+      if (h > 0) {
+        setMeasuredHeight(Math.max(320, h));
       }
     };
     update();
@@ -240,9 +246,9 @@ export function ChannelGraph({
     () =>
       layoutChannelNodes(filtered.nodes, {
         width: measuredWidth,
-        height: MIN_CHANNEL_HEIGHT,
+        height: measuredHeight,
       }),
-    [filtered.nodes, measuredWidth]
+    [filtered.nodes, measuredWidth, measuredHeight]
   );
 
   const nodeRects = useMemo(() => {
@@ -501,7 +507,7 @@ export function ChannelGraph({
     <section
       data-testid="channel-graph"
       aria-label="Communication channel graph"
-      className="crypt-panel p-4 flex flex-col gap-3 h-full"
+      className="crypt-panel p-4 flex flex-col gap-3 h-[480px] sm:h-[520px] lg:h-full min-h-0 overflow-hidden"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
@@ -513,7 +519,43 @@ export function ChannelGraph({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div
+            role="group"
+            aria-label="Channel graph zoom"
+            className="inline-flex items-center rounded-md border border-white/15 bg-[var(--bg-recessed)] overflow-hidden"
+          >
+            <button
+              type="button"
+              data-testid="channel-zoom-out"
+              aria-label="Zoom out channel graph"
+              disabled={zoom <= 1}
+              onClick={() => setZoom((z) => Math.max(1, Number((z - 0.5).toFixed(1))))}
+              className="px-2 py-1 text-xs font-mono text-ash hover:text-bone disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed"
+            >
+              -
+            </button>
+            <button
+              type="button"
+              data-testid="channel-zoom-fit"
+              aria-label="Fit channel graph to panel"
+              onClick={() => setZoom(1)}
+              className="px-2 py-1 text-xs font-mono text-parchment hover:text-bone border-x border-white/10 cursor-pointer whitespace-nowrap"
+            >
+              {zoom === 1 ? "Fit" : `${Math.round(zoom * 100)}%`}
+            </button>
+            <button
+              type="button"
+              data-testid="channel-zoom-in"
+              aria-label="Zoom in channel graph"
+              disabled={zoom >= 2.5}
+              onClick={() => setZoom((z) => Math.min(2.5, Number((z + 0.5).toFixed(1))))}
+              className="px-2 py-1 text-xs font-mono text-ash hover:text-bone disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed"
+            >
+              +
+            </button>
+          </div>
+
           <button
             type="button"
             data-testid="channel-toggle-hide-retired"
@@ -584,16 +626,33 @@ export function ChannelGraph({
 
       <div
         ref={wellRef}
-        className="crypt-well w-full flex-1 flex items-center justify-center overflow-hidden p-2"
+        className={`crypt-well relative w-full flex-1 min-h-0 flex p-2 ${
+          zoom > 1
+            ? "items-start justify-start overflow-auto"
+            : "items-center justify-center overflow-hidden"
+        }`}
       >
         <svg
           ref={svgRef}
           width={layout.width}
           height={layout.height}
           viewBox={`0 0 ${layout.width} ${layout.height}`}
+          preserveAspectRatio="xMidYMid meet"
           role="group"
           aria-label="Channel graph between Necromancer, skeletons, Warden, and You"
-          className="block w-full h-auto max-w-full"
+          className={
+            zoom > 1
+              ? "block shrink-0"
+              : "block w-full h-full max-w-full max-h-full"
+          }
+          style={
+            zoom > 1
+              ? {
+                  width: `${Math.round(layout.width * zoom)}px`,
+                  height: `${Math.round(layout.height * zoom)}px`,
+                }
+              : undefined
+          }
         >
           <defs>
             {[

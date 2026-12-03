@@ -164,12 +164,6 @@ export function LegionApprovalCard({
     ? "border-[var(--arcane-amber)] shadow-[var(--shadow-slab),var(--glow-amber)]"
     : "border-[var(--arcane-amber-border)]";
 
-  const sealColorClass = isApproved
-    ? "text-[var(--state-risen-fg)]"
-    : isRejected
-    ? "text-[var(--state-fail-fg)]"
-    : "text-[var(--state-wait-fg)]";
-
   const buttonsDisabled = disabled || submitting || isExpiredByTime;
   const disabledReason = isExpiredByTime
     ? "Approval expired (denied)"
@@ -182,16 +176,16 @@ export function LegionApprovalCard({
       data-ui-element="legion-approval-card"
       data-ui-state={uiState}
       data-approval-id={approval.approvalId}
-      className={`crypt-panel-engraved rounded-2xl p-4 sm:p-5 space-y-4 text-[var(--fg-bone)] transition-[border-color,box-shadow,opacity] duration-200 ${cardToneClass} ${
+      className={`crypt-panel-engraved rounded-2xl p-4 space-y-3 text-[var(--fg-bone)] transition-[border-color,box-shadow,opacity] duration-200 ${cardToneClass} ${
         submitting ? "opacity-85" : ""
       }`.trim()}
     >
       {/* aria-busy covers only the actionable card body so the live expiry region
           below is never delayed while a decision is submitting. */}
-      <div aria-busy={submitting || undefined} className="space-y-4">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between border-b border-[var(--border-hairline)] pb-3 gap-2">
-        <div className="flex items-center gap-2.5 flex-wrap">
-          <SealBadge variant={isApproved ? "check" : "shield"} size={28} />
+      <div aria-busy={submitting || undefined} className="space-y-3">
+      <div className="flex items-center justify-between border-b border-[var(--border-hairline)] pb-2.5 gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <SealBadge variant={isApproved ? "check" : "shield"} size={24} className="shrink-0" />
           <StatusPill
             tone={isApproved ? "emerald" : isRejected ? "crimson" : "amber"}
             pulse={submitting || (!isResolved && !isExpiredByTime)}
@@ -220,12 +214,10 @@ export function LegionApprovalCard({
             }
             uiState={uiState}
           />
-          <span className="font-mono text-xs text-[var(--fg-ash)]">
-            ID: {approval.approvalId}
-          </span>
         </div>
         <div
-          className={`font-mono text-left sm:text-right text-xs ${
+          title={expiryTimeText}
+          className={`font-mono text-right text-xs whitespace-nowrap shrink-0 ${
             isExpiredByTime
               ? "text-[var(--state-fail-fg)]"
               : "text-[var(--state-wait-fg)]"
@@ -278,18 +270,13 @@ export function LegionApprovalCard({
         </div>
       )}
 
-      <div className="space-y-3 text-sm">
-        <div>
-          <span className="text-xs uppercase tracking-wider text-[var(--fg-ash)] block">
-            Exact Command
-          </span>
-          <code className="crypt-well rounded-xl font-mono text-xs sm:text-sm text-[var(--fg-bone)] p-3 block overflow-x-auto mt-1.5">
-            {exactCommand}
-          </code>
-        </div>
+      <div className="space-y-2.5 text-sm">
+        <code className="crypt-well rounded-xl font-mono text-xs sm:text-sm text-[var(--fg-bone)] px-3 py-2.5 block overflow-x-auto whitespace-pre">
+          {exactCommand}
+        </code>
 
         {(approval.candidateSha256 || approval.grimoireSummary) && (
-          <div className="crypt-well rounded-xl p-3 grid grid-cols-1 gap-3 text-xs border-[var(--arcane-amber-border)]">
+          <div className="crypt-well rounded-xl p-3 grid grid-cols-1 gap-2.5 text-xs border-[var(--arcane-amber-border)]">
             {approval.candidateSha256 && (
               <div className="min-w-0">
                 <span className="text-xs uppercase tracking-wider text-[var(--fg-ash)] block">
@@ -313,65 +300,41 @@ export function LegionApprovalCard({
           </div>
         )}
 
-        <div className="crypt-well rounded-xl p-3 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-          <div>
-            <span className="text-[var(--fg-ash)]">Working Directory: </span>
-            <span
-              className={`font-mono ${
-                approval.cwd ? "text-[var(--fg-bone)]" : "text-[var(--fg-dust)]"
-              }`}
-            >
-              {workingDir}
-            </span>
-          </div>
-          <div>
-            <span className="text-[var(--fg-ash)]">Risk Class: </span>
-            <span
-              className={
-                approval.riskClass
-                  ? "text-[var(--state-wait-fg)] font-semibold"
-                  : "text-[var(--fg-dust)]"
-              }
-            >
-              {riskClass}
-            </span>
-          </div>
-          <div>
-            <span className="text-[var(--fg-ash)]">Requesting Skeleton: </span>
-            <span
-              className={`font-mono ${
-                approval.skeletonId
-                  ? "text-[var(--fg-bone)]"
-                  : "text-[var(--fg-dust)]"
-              }`}
-            >
-              {requestingSkeleton}
-            </span>
-          </div>
-          <div>
-            <span className="text-[var(--fg-ash)]">Expiry Time: </span>
-            <span
-              className={`font-mono ${
-                expiresAt !== null
-                  ? "text-[var(--fg-parchment)]"
-                  : "text-[var(--fg-dust)]"
-              }`}
-            >
-              {expiryTimeText}
-            </span>
-          </div>
-        </div>
+        <p
+          className={`text-xs leading-relaxed ${
+            approval.reason ? "text-[var(--fg-parchment)]" : "text-[var(--fg-dust)]"
+          }`}
+        >
+          {reason}
+        </p>
 
-        <div className="text-xs px-1">
-          <span className="text-[var(--fg-ash)]">Reason: </span>
+        <div
+          data-testid="approval-meta-line"
+          className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-mono text-[var(--fg-ash)]"
+        >
+          <span className="text-[var(--fg-bone)]">{requestingSkeleton}</span>
+          <span aria-hidden="true">·</span>
           <span
             className={
-              approval.reason
-                ? "text-[var(--fg-parchment)]"
+              approval.riskClass
+                ? "text-[var(--state-wait-fg)] font-semibold"
                 : "text-[var(--fg-dust)]"
             }
           >
-            {reason}
+            {riskClass}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span
+            title={workingDir}
+            className={`truncate max-w-[220px] ${
+              approval.cwd ? "text-[var(--fg-parchment)]" : "text-[var(--fg-dust)]"
+            }`}
+          >
+            {workingDir}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span className="text-[var(--fg-dust)] truncate max-w-[140px]" title={approval.approvalId}>
+            {approval.approvalId}
           </span>
         </div>
       </div>
@@ -381,13 +344,13 @@ export function LegionApprovalCard({
           Status: Resolved ({approval.resolution || "completed"})
         </div>
       ) : (
-        <div className="border-t border-[var(--border-hairline)] pt-3 flex flex-wrap gap-2">
+        <div className="border-t border-[var(--border-hairline)] pt-3 flex flex-wrap sm:flex-nowrap items-center gap-2">
           <button
             type="button"
             onClick={() => onDecision?.(approval.approvalId, "approve_once")}
             disabled={buttonsDisabled}
             title={disabledReason}
-            className="crypt-btn-primary crypt-btn-sm"
+            className="crypt-btn-primary crypt-btn-sm whitespace-nowrap shrink-0"
           >
             Approve once
           </button>
@@ -395,29 +358,46 @@ export function LegionApprovalCard({
             type="button"
             onClick={() => onDecision?.(approval.approvalId, "approve_pattern")}
             disabled={buttonsDisabled}
-            title={disabledReason}
-            className="crypt-btn-ghost crypt-btn-sm border-[var(--state-risen-border)] text-[var(--state-risen-fg)]"
+            aria-label="Approve this pattern for the run"
+            title={disabledReason ?? "Approve this pattern for the run"}
+            className="crypt-btn-ghost crypt-btn-sm border-[var(--state-risen-border)] text-[var(--state-risen-fg)] whitespace-nowrap shrink-0"
           >
-            Approve this pattern for the run
+            Approve pattern
           </button>
           <button
             type="button"
             onClick={() => onDecision?.(approval.approvalId, "deny")}
             disabled={buttonsDisabled}
             title={disabledReason}
-            className="crypt-btn-ghost crypt-btn-sm"
+            className="crypt-btn-ghost crypt-btn-sm whitespace-nowrap shrink-0"
           >
             Deny
           </button>
-          <button
-            type="button"
-            onClick={() => onDecision?.(approval.approvalId, "deny_and_lay_to_rest")}
-            disabled={buttonsDisabled}
-            title={disabledReason}
-            className="crypt-btn-danger crypt-btn-sm"
-          >
-            Deny and lay to rest
-          </button>
+          <details className="relative ml-auto shrink-0" data-testid="approval-more-menu">
+            <summary
+              aria-label="More approval actions"
+              aria-disabled={buttonsDisabled || undefined}
+              onClick={(e) => {
+                if (buttonsDisabled) e.preventDefault();
+              }}
+              className={`crypt-btn-ghost crypt-btn-sm whitespace-nowrap list-none [&::-webkit-details-marker]:hidden ${
+                buttonsDisabled ? "opacity-55 pointer-events-none cursor-not-allowed" : ""
+              }`}
+            >
+              More ▾
+            </summary>
+            <div className="absolute right-0 bottom-full mb-1.5 z-20 min-w-[196px] crypt-panel-engraved rounded-xl p-1.5 shadow-[var(--shadow-slab)]">
+              <button
+                type="button"
+                onClick={() => onDecision?.(approval.approvalId, "deny_and_lay_to_rest")}
+                disabled={buttonsDisabled}
+                title={disabledReason}
+                className="crypt-btn-danger crypt-btn-sm w-full whitespace-nowrap"
+              >
+                Deny and lay to rest
+              </button>
+            </div>
+          </details>
         </div>
       )}
       </div>

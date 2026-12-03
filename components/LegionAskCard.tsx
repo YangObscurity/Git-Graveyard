@@ -141,7 +141,7 @@ export function LegionAskCard({
       data-testid={`legion-ask-${ask.askId}`}
       data-ui-element="legion-ask-card"
       data-ui-state={uiState}
-      className={`crypt-panel rounded-2xl p-4 sm:p-5 space-y-3.5 text-sm transition-[border-color,box-shadow,opacity] duration-200 ${
+      className={`crypt-panel rounded-2xl p-4 space-y-3 text-sm transition-[border-color,box-shadow,opacity] duration-200 ${
         isAnswered
           ? "border-[var(--border-hairline)]"
           : isExpiredByTime
@@ -151,9 +151,9 @@ export function LegionAskCard({
     >
       {/* aria-busy marks only the actionable card body so the live expiry region
           below is never delayed while an answer is submitting. */}
-      <div aria-busy={submitting || undefined} className="space-y-3.5">
+      <div aria-busy={submitting || undefined} className="space-y-3">
       <div className="flex items-center justify-between gap-2 flex-wrap">
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="flex items-center gap-2 flex-wrap min-w-0">
           <StatusPill
             tone={isAnswered ? "neutral" : isExpiredByTime ? "crimson" : "amber"}
             pulse={submitting || (!isAnswered && !isExpiredByTime)}
@@ -248,7 +248,7 @@ export function LegionAskCard({
                   type="button"
                   disabled={controlsDisabled}
                   onClick={() => send(option)}
-                  className="crypt-btn-ghost crypt-btn-sm"
+                  className="crypt-btn-ghost crypt-btn-sm whitespace-nowrap"
                 >
                   {option}
                 </button>
@@ -260,7 +260,7 @@ export function LegionAskCard({
               e.preventDefault();
               send(draft);
             }}
-            className="flex flex-col sm:flex-row gap-2"
+            className="flex flex-col sm:flex-row sm:flex-nowrap gap-2"
           >
             <label htmlFor={`ask-answer-${ask.askId}`} className="sr-only">
               Your answer
@@ -272,12 +272,12 @@ export function LegionAskCard({
               onChange={(e) => setDraft(e.target.value)}
               disabled={controlsDisabled}
               placeholder="Type your answer"
-              className="crypt-input flex-1 text-xs"
+              className="crypt-input flex-1 min-w-0 text-xs"
             />
             <button
               type="submit"
               disabled={controlsDisabled || !draft.trim()}
-              className="crypt-btn-primary crypt-btn-sm"
+              className="crypt-btn-primary crypt-btn-sm whitespace-nowrap shrink-0"
             >
               {submitting ? "Sending..." : "Send answer"}
             </button>

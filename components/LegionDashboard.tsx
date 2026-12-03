@@ -583,8 +583,8 @@ export function LegionDashboard({
         onKill={handleKillRun}
       />
 
-      {/* Inbox attention badge */}
-      {needsUserCount > 0 && (
+      {/* Queued-only fallback inbox badge (in active runs it lives inside Needs you header to prevent layout shift) */}
+      {phase === "queued" && needsUserCount > 0 && (
         <div
           data-testid="legion-inbox-badge"
           className="crypt-enter crypt-notice crypt-notice--wait rounded-xl text-sm text-[var(--state-wait-fg)] items-center justify-between flex-wrap"
@@ -864,23 +864,33 @@ export function LegionDashboard({
             </section>
           </div>
 
-          {/* Right Column: Needs you slot + Necromancer Channel */}
-          <div className="lg:col-span-5 space-y-6 min-w-0">
+          {/* Right Column: Sticky Needs you slot + Necromancer Channel */}
+          <div className="lg:col-span-5 space-y-6 min-w-0 lg:sticky lg:top-20 lg:max-h-[calc(100vh-6rem)] lg:overflow-y-auto lg:p-1 lg:-m-1">
             <section
               id={needsUserCount > 0 ? "needs-you-slot" : undefined}
               tabIndex={-1}
               data-testid="legion-needs-you"
               aria-label="Needs you"
-              className={`crypt-panel rounded-2xl p-5 space-y-4 outline-none ${
+              className={`crypt-panel rounded-2xl p-4 sm:p-5 space-y-4 outline-none lg:min-h-[340px] flex flex-col ${
                 needsUserCount > 0
                   ? "border-[var(--arcane-amber-border)] shadow-[var(--shadow-slab),var(--glow-amber)]"
                   : ""
               }`}
             >
               <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-3">
-                <h2 className="t-h3 text-base sm:text-lg font-bold text-[var(--fg-bone)]">
-                  Needs you
-                </h2>
+                <div className="flex items-center gap-2.5 flex-wrap min-w-0">
+                  <h2 className="t-h3 text-base sm:text-lg font-bold text-[var(--fg-bone)]">
+                    Needs you
+                  </h2>
+                  {needsUserCount > 0 && (
+                    <span
+                      data-testid="legion-inbox-badge"
+                      className="inline-flex items-center px-2 py-0.5 rounded-full border border-[var(--arcane-amber-border)] bg-[var(--arcane-amber-dim)] text-xs font-mono text-[var(--state-wait-fg)] whitespace-nowrap"
+                    >
+                      Inbox: {needsUserCount}
+                    </span>
+                  )}
+                </div>
                 <StatusPill
                   tone={needsUserCount > 0 ? "amber" : "neutral"}
                   pulse={needsUserCount > 0}
@@ -896,7 +906,7 @@ export function LegionDashboard({
               </div>
 
               {needsUserCount === 0 && (
-                <div className="crypt-well rounded-xl p-4 text-xs text-[var(--fg-ash)] text-center">
+                <div className="crypt-well rounded-xl p-4 text-xs text-[var(--fg-ash)] text-center flex-1 flex items-center justify-center">
                   Nothing needs your decision right now.
                 </div>
               )}
@@ -1018,107 +1028,110 @@ export function LegionDashboard({
         }
       />
 
-      {/* Run concluded: keep the Reliquary CTA at the very top of the viewport */}
-      {isDone ? (
-        <div
-          data-testid="legion-done-banner"
-          className={`crypt-panel-engraved rounded-2xl ${doneAccent.border} p-5 sm:p-6 space-y-3`}
-        >
-          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-            <div className="flex items-start gap-3.5">
+      {/* Run concluded or Step 4 guidance in a height-locked slot so state changes never shift the stage */}
+      <div
+        data-testid="legion-guidance-slot"
+        className="min-h-[76px] [&>[data-ui-element='stage-action-bar']]:min-h-[76px]"
+      >
+        {isDone ? (
+          <div
+            data-testid="legion-done-banner"
+            className={`crypt-panel-engraved rounded-2xl border-l-4 ${doneAccent.border} px-4 py-3.5 sm:px-5 sm:py-4 min-h-[76px] flex flex-col md:flex-row md:items-center md:justify-between gap-3`}
+          >
+            <div className="flex items-center gap-3 min-w-0">
               <SealBadge
                 variant={outcome.tone === "emerald" ? "check" : "shield"}
-                size={32}
-                className="mt-0.5 shrink-0"
+                size={24}
+                className="shrink-0"
               />
-              <div>
-                <h2 className="t-h2 text-lg sm:text-xl font-bold text-[var(--fg-bone)]">
+              <div className="flex flex-col sm:flex-row sm:items-baseline sm:gap-2.5 min-w-0">
+                <h2 className="t-h3 text-sm sm:text-base font-bold text-[var(--fg-bone)] whitespace-nowrap">
                   Run Concluded ({outcome.label})
                 </h2>
-                <p className="text-sm text-[var(--fg-ash)] mt-1">
+                <p className="text-xs sm:text-sm text-[var(--fg-ash)] truncate">
                   The run has ended. The cards below remain readable.
                 </p>
               </div>
             </div>
-            <div>
+            <div className="shrink-0">
               <Link
                 href={routes.relic(runId)}
                 transitionTypes={["ritual-forward"]}
-                className="crypt-btn-primary"
+                className="crypt-btn-primary crypt-btn-sm rounded-xl whitespace-nowrap"
               >
                 Open the Reliquary
               </Link>
             </div>
           </div>
-        </div>
-      ) : needsUserCount > 0 ? (
-        <StageActionBar
-          testId="legion-next-step"
-          stepLabel="Step 4 of 5 · Action Needed"
-          tone="amber"
-          statusText={`${needsUserCount} pending item${needsUserCount === 1 ? "" : "s"} waiting for your decision below.`}
-          primaryAction={
-            <button
-              type="button"
-              onClick={() => scrollToNeedsYouSlot()}
-              className="crypt-btn-primary crypt-btn-sm rounded-xl whitespace-nowrap"
-            >
-              Jump to Needs you ↓
-            </button>
-          }
-        />
-      ) : phase === "queued" ? (
-        <StageActionBar
-          testId="legion-next-step"
-          stepLabel="Step 4 of 5 · Queued"
-          tone="amber"
-          statusText="Waiting in the admission queue before Exhume starts."
-        />
-      ) : phase === "exhume" ? (
-        <StageActionBar
-          testId="legion-next-step"
-          stepLabel="Step 4 of 5 · Exhuming"
-          tone="amber"
-          statusText="Running sandbox baseline checks before drafting the Pact."
-        />
-      ) : phase === "plan" ? (
-        <StageActionBar
-          testId="legion-next-step"
-          stepLabel="Step 4 of 5 · Drafting Pact"
-          tone="purple"
-          statusText="Drafting the repair Pact from baseline evidence."
-        />
-      ) : phase === "pact_review" ? (
-        <StageActionBar
-          testId="legion-next-step"
-          stepLabel="Step 3 of 5 · Review Pact"
-          tone="amber"
-          statusText="The repair Pact is ready for your approval before Skeletons launch."
-          primaryAction={
-            <Link
-              href={routes.pact(runId)}
-              transitionTypes={["ritual-forward"]}
-              className="crypt-btn-primary crypt-btn-sm rounded-xl whitespace-nowrap"
-            >
-              Open the Pact →
-            </Link>
-          }
-        />
-      ) : view.paused ? (
-        <StageActionBar
-          testId="legion-next-step"
-          stepLabel="Step 4 of 5 · Paused"
-          tone="amber"
-          statusText="The run is paused. Resume below when ready to continue."
-        />
-      ) : (
-        <StageActionBar
-          testId="legion-next-step"
-          stepLabel="Step 4 of 5 · Legion Active"
-          tone="purple"
-          statusText="Skeletons are repairing the repository in an isolated sandbox. No action needed right now."
-        />
-      )}
+        ) : needsUserCount > 0 ? (
+          <StageActionBar
+            testId="legion-next-step"
+            stepLabel="Step 4 of 5 · Action Needed"
+            tone="amber"
+            statusText={`${needsUserCount} pending item${needsUserCount === 1 ? "" : "s"} waiting for your decision below.`}
+            primaryAction={
+              <button
+                type="button"
+                onClick={() => scrollToNeedsYouSlot()}
+                className="crypt-btn-primary crypt-btn-sm rounded-xl whitespace-nowrap"
+              >
+                Jump to Needs you ↓
+              </button>
+            }
+          />
+        ) : phase === "queued" ? (
+          <StageActionBar
+            testId="legion-next-step"
+            stepLabel="Step 4 of 5 · Queued"
+            tone="amber"
+            statusText="Waiting in the admission queue before Exhume starts."
+          />
+        ) : phase === "exhume" ? (
+          <StageActionBar
+            testId="legion-next-step"
+            stepLabel="Step 4 of 5 · Exhuming"
+            tone="amber"
+            statusText="Running sandbox baseline checks before drafting the Pact."
+          />
+        ) : phase === "plan" ? (
+          <StageActionBar
+            testId="legion-next-step"
+            stepLabel="Step 4 of 5 · Drafting Pact"
+            tone="purple"
+            statusText="Drafting the repair Pact from baseline evidence."
+          />
+        ) : phase === "pact_review" ? (
+          <StageActionBar
+            testId="legion-next-step"
+            stepLabel="Step 3 of 5 · Review Pact"
+            tone="amber"
+            statusText="The repair Pact is ready for your approval before Skeletons launch."
+            primaryAction={
+              <Link
+                href={routes.pact(runId)}
+                transitionTypes={["ritual-forward"]}
+                className="crypt-btn-primary crypt-btn-sm rounded-xl whitespace-nowrap"
+              >
+                Open the Pact →
+              </Link>
+            }
+          />
+        ) : view.paused ? (
+          <StageActionBar
+            testId="legion-next-step"
+            stepLabel="Step 4 of 5 · Paused"
+            tone="amber"
+            statusText="The run is paused. Resume below when ready to continue."
+          />
+        ) : (
+          <StageActionBar
+            testId="legion-next-step"
+            stepLabel="Step 4 of 5 · Legion Active"
+            tone="purple"
+            statusText="Skeletons are repairing the repository in an isolated sandbox. No action needed right now."
+          />
+        )}
+      </div>
 
       {hasLiveStage ? (
         <section data-testid="legion-stage" aria-label="Live run stage">

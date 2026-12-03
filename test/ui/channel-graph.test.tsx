@@ -365,24 +365,23 @@ describe("ChannelGraph component", () => {
     assert.equal(total1[2], "true", "count-1 chip shown when Show all counts is on");
   });
 
-  it("uses an overflow-hidden well and a responsive full-width SVG so no horizontal scrollbar appears", () => {
+  it("uses an overflow-hidden well and a responsive SVG with preserveAspectRatio so no horizontal scrollbar appears", () => {
     const events = makeChannelEvents();
     const graph = buildChannelGraph(events, events.length);
     const html = render(<ChannelGraph graph={graph} />);
 
     assert.ok(
-      html.includes(
-        "crypt-well w-full flex-1 flex items-center justify-center overflow-hidden p-2"
-      ),
-      "the well hides overflow"
+      /class="crypt-well[^"]*flex-1 min-h-0[^"]*overflow-hidden/.test(html),
+      "the well hides overflow and stays bounded vertically"
     );
     assert.ok(
       !html.includes("overflow-x-auto"),
-      "the well must not enable a horizontal scrollbar"
+      "the well must not enable a horizontal scrollbar at default fit zoom"
     );
     assert.ok(
-      /<svg[^>]*class="block w-full h-auto max-w-full"/.test(html),
-      "the SVG scales to the container width without a bottom scrollbar"
+      /<svg[^>]*preserveAspectRatio="xMidYMid meet"/.test(html) &&
+        /<svg[^>]*class="block w-full h-full max-w-full max-h-full"/.test(html),
+      "the SVG scales cleanly inside the bounded well via viewBox and preserveAspectRatio"
     );
     // Exact viewBox coordinates are preserved for SVG/PNG export.
     assert.ok(

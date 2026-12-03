@@ -42,6 +42,19 @@ export function isNewlyAppendedChannelEntry(
   return mountLastSeq !== null && entrySeq > mountLastSeq;
 }
 
+/** Computes whether the channel list has more content below and whether the viewport is pinned to the bottom. */
+export function computeChannelScrollState(metrics: {
+  scrollHeight: number;
+  scrollTop: number;
+  clientHeight: number;
+}): { canScrollDown: boolean; isNearBottom: boolean } {
+  const remaining = metrics.scrollHeight - metrics.scrollTop - metrics.clientHeight;
+  return {
+    canScrollDown: remaining > 8,
+    isNearBottom: remaining <= 24,
+  };
+}
+
 export function LegionNecromancerChannel({
   entries,
   initialFilter = "all",
@@ -49,6 +62,10 @@ export function LegionNecromancerChannel({
   baselineSeq,
 }: LegionNecromancerChannelProps) {
   const [activeFilter, setActiveFilter] = useState<ChannelFilter>(initialFilter);
+  const [canScrollDown, setCanScrollDown] = useState<boolean>(false);
+  const [unreadCount, setUnreadCount] = useState<number>(0);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const isAtBottomRef = useRef<boolean>(true);
   const mountMaxSeqRef = useRef<number | null>(
     entries.length > 0 ? Math.max(...entries.map((e) => e.seq)) : 0
   );
@@ -72,6 +89,72 @@ export function LegionNecromancerChannel({
     if (activeFilter === "messages") return entry.type === "message";
     return true;
   });
+
+  const prevCountRef = useRef<number>(filteredEntries.length);
+  const prevFilterRef = useRef<ChannelFilter>(activeFilter);
+  const mountedRef = useRef<boolean>(false);
+
+  const syncScrollIndicators = () => {
+    const el = listRef.current;
+    if (!el) return;
+    const state = computeChannelScrollState({
+      scrollHeight: el.scrollHeight,
+      scrollTop: el.scrollTop,
+      clientHeight: el.clientHeight,
+    });
+    setCanScrollDown(state.canScrollDown);
+    isAtBottomRef.current = state.isNearBottom;
+    if (state.isNearBottom) {
+      setUnreadCount(0);
+    }
+  };
+
+  useEffect(() => {
+    const el = listRef.current;
+    const filterChanged = prevFilterRef.current !== activeFilter;
+    const prevCount = prevCountRef.current;
+    prevFilterRef.current = activeFilter;
+    prevCountRef.current = filteredEntries.length;
+
+    if (!el) return;
+
+    if (!mountedRef.current || filterChanged) {
+      mountedRef.current = true;
+      isAtBottomRef.current = true;
+      setUnreadCount(0);
+      el.scrollTop = el.scrollHeight;
+      syncScrollIndicators();
+      return;
+    }
+
+    const delta = filteredEntries.length - prevCount;
+    if (delta > 0) {
+      if (isAtBottomRef.current) {
+        el.scrollTop = el.scrollHeight;
+        setUnreadCount(0);
+      } else {
+        setUnreadCount((prev) => prev + delta);
+      }
+    }
+    syncScrollIndicators();
+  }, [filteredEntries.length, activeFilter]);
+
+  useEffect(() => {
+    const el = listRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(syncScrollIndicators);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const jumpToLatest = () => {
+    const el = listRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    isAtBottomRef.current = true;
+    setUnreadCount(0);
+    syncScrollIndicators();
+  };
 
   return (
     <section
@@ -123,8 +206,11 @@ export function LegionNecromancerChannel({
       </div>
 
       {/* Entry List */}
+      <div className="relative">
       <div
-        className="space-y-3 max-h-96 overflow-y-auto pr-1 focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
+        ref={listRef}
+        onScroll={syncScrollIndicators}
+        className="space-y-3 max-h-96 overflow-y-auto pr-1 pb-2 focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
         tabIndex={0}
         role="region"
         aria-label="Necromancer channel entries"
@@ -242,6 +328,24 @@ export function LegionNecromancerChannel({
             );
           })
         )}
+      </div>
+      {canScrollDown && (
+        <div
+          data-testid="channel-scroll-fade"
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-[var(--bg-slab)] via-[var(--bg-slab)]/85 to-transparent"
+        />
+      )}
+      {unreadCount > 0 && (
+        <button
+          type="button"
+          data-testid="channel-new-pill"
+          onClick={jumpToLatest}
+          className="crypt-btn-primary crypt-btn-sm absolute bottom-2 right-3 z-10 rounded-full shadow-[var(--shadow-slab)] whitespace-nowrap"
+        >
+          {unreadCount} new ↓
+        </button>
+      )}
       </div>
     </section>
   );
