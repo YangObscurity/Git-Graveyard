@@ -21,9 +21,9 @@ describe("script-detector: Python test command detection", () => {
     ]);
 
     assert.equal(res.test.hasTests, true);
-    assert.deepEqual(res.test.testCommand, ["python", "-m", "pytest"]);
+    assert.deepEqual(res.test.testCommand, ["python3", "-m", "pytest"]);
     assert.equal(res.test.testCommandLine, res.test.testCommand!.join(" "));
-    assert.equal(res.test.testCommandLine, "python -m pytest");
+    assert.equal(res.test.testCommandLine, "python3 -m pytest");
   });
 
   test("falls back to python -m unittest discover -v when pytest is declared nowhere", () => {
@@ -35,14 +35,14 @@ describe("script-detector: Python test command detection", () => {
 
     assert.equal(res.test.hasTests, true);
     assert.deepEqual(res.test.testCommand, [
-      "python",
+      "python3",
       "-m",
       "unittest",
       "discover",
       "-v",
     ]);
     assert.equal(res.test.testCommandLine, res.test.testCommand!.join(" "));
-    assert.equal(res.test.testCommandLine, "python -m unittest discover -v");
+    assert.equal(res.test.testCommandLine, "python3 -m unittest discover -v");
   });
 
   test("selects python -m pytest when setup.py declares tests_require=['pytest']", () => {
@@ -52,8 +52,8 @@ describe("script-detector: Python test command detection", () => {
       "from setuptools import setup\nsetup(name='demo', tests_require=['pytest'])\n"
     );
 
-    assert.deepEqual(res.test.testCommand, ["python", "-m", "pytest"]);
-    assert.equal(res.test.testCommandLine, "python -m pytest");
+    assert.deepEqual(res.test.testCommand, ["python3", "-m", "pytest"]);
+    assert.equal(res.test.testCommandLine, "python3 -m pytest");
   });
 
   test("selects python -m pytest for setup.py extras_require, setup.cfg, tox.ini, pyproject.toml, and Pipfile", () => {
@@ -65,7 +65,7 @@ describe("script-detector: Python test command detection", () => {
       },
       { path: "tests/test_a.py" },
     ]);
-    assert.deepEqual(fromExtras.test.testCommand, ["python", "-m", "pytest"]);
+    assert.deepEqual(fromExtras.test.testCommand, ["python3", "-m", "pytest"]);
 
     const fromSetupCfg = inspectPythonManifests([
       {
@@ -74,7 +74,7 @@ describe("script-detector: Python test command detection", () => {
       },
       { path: "tests/test_a.py" },
     ]);
-    assert.deepEqual(fromSetupCfg.test.testCommand, ["python", "-m", "pytest"]);
+    assert.deepEqual(fromSetupCfg.test.testCommand, ["python3", "-m", "pytest"]);
 
     const fromToxIni = inspectPythonManifests([
       {
@@ -83,19 +83,19 @@ describe("script-detector: Python test command detection", () => {
       },
       { path: "tests/test_a.py" },
     ]);
-    assert.deepEqual(fromToxIni.test.testCommand, ["python", "-m", "pytest"]);
+    assert.deepEqual(fromToxIni.test.testCommand, ["python3", "-m", "pytest"]);
 
     const fromPyproject = inspectRepositoryManifests({
       files: ["pyproject.toml", "tests/test_a.py"],
       pyprojectToml: '[project]\nname = "demo"\n[project.optional-dependencies]\ntest = ["pytest"]\n',
     });
-    assert.deepEqual(fromPyproject.test.testCommand, ["python", "-m", "pytest"]);
+    assert.deepEqual(fromPyproject.test.testCommand, ["python3", "-m", "pytest"]);
 
     const fromPipfile = inspectRepositoryManifests({
       files: ["Pipfile", "tests/test_a.py"],
       pipfile: '[dev-packages]\npytest = "*"\n',
     });
-    assert.deepEqual(fromPipfile.test.testCommand, ["python", "-m", "pytest"]);
+    assert.deepEqual(fromPipfile.test.testCommand, ["python3", "-m", "pytest"]);
   });
 
   test("exhume harness executes Python commands with BOX_COMMAND_ENV and treats exit code 5 as M13 for unittest", async () => {
@@ -108,7 +108,7 @@ describe("script-detector: Python test command detection", () => {
     ): Promise<CommandExecutionResult> => {
       recordedArgvs.push([...argv]);
       recordedEnvs.push(opts?.env);
-      if (argv[0] === "python" && argv[1] === "-m" && argv[2] === "unittest") {
+      if (argv[0] === "python3" && argv[1] === "-m" && argv[2] === "unittest") {
         return { exitCode: 5, stdout: "Ran 0 tests" };
       }
       return { exitCode: 0 };
@@ -127,7 +127,7 @@ describe("script-detector: Python test command detection", () => {
       recordedArgvs.some(
         (a) =>
           a.length === 5 &&
-          a[0] === "python" &&
+          a[0] === "python3" &&
           a[1] === "-m" &&
           a[2] === "unittest" &&
           a[3] === "discover" &&
@@ -145,4 +145,38 @@ describe("script-detector: Python test command detection", () => {
     assert.equal(result.deathCertificate.test.noTestsFound, true);
     assert.equal(result.deathCertificate.test.ruleId, "M13");
   });
+  test("every generated Python test command uses python3, never bare python", () => {
+    const cases = [
+      {
+        label: "pytest",
+        result: inspectPythonManifests([
+          { path: "requirements.txt", content: "pytest>=7.0\n" },
+          { path: "tests/test_a.py" },
+        ]),
+      },
+      {
+        label: "unittest discover",
+        result: inspectPythonManifests([
+          { path: "requirements.txt", content: "requests==2.31.0\n" },
+          { path: "setup.py", content: "from setuptools import setup\n" },
+          { path: "tests/test_legacy.py" },
+        ]),
+      },
+      {
+        label: "unittest explicit files",
+        result: inspectPythonManifests([
+          { path: "requirements.txt", content: "requests==2.31.0\n" },
+          { path: "setup.py", content: "from setuptools import setup\n" },
+          { path: "tests/feature_spec.py" },
+        ]),
+      },
+    ];
+    for (const { label, result } of cases) {
+      const command = result.test.testCommand;
+      assert.ok(command, `${label}: expected a generated test command`);
+      assert.equal(command![0], "python3", `${label}: argv[0] must be python3`);
+      assert.notEqual(command![0], "python", `${label}: never bare python`);
+    }
+  });
+
 });

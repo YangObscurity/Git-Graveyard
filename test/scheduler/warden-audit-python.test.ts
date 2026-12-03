@@ -261,7 +261,7 @@ describe("TaskDispatcher defaultWardenReview: Python & Node auditbox detection",
       [
         ["pip", "install", "-r", "requirements.txt"],
         ["python", "-c", "ok"],
-        ["python", "-m", "unittest", "discover", "-v"],
+        ["python3", "-m", "unittest", "discover", "-v"],
       ]
     );
     assert.equal(specs.length, 1);
@@ -311,7 +311,7 @@ describe("TaskDispatcher defaultWardenReview: Python & Node auditbox detection",
       [
         ["pip", "install", "-r", "requirements.txt"],
         ["python", "-c", "ok"],
-        ["python", "-m", "pytest"],
+        ["python3", "-m", "pytest"],
       ]
     );
     for (const call of calls) {

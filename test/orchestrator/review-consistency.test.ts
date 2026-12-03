@@ -105,7 +105,7 @@ dependencies = [
       files: ["pyproject.toml", "tests/test_a.py"],
       pyprojectToml: toml,
     });
-    assert.deepEqual(fromToml.test.testCommand, ["python", "-m", "pytest"]);
+    assert.deepEqual(fromToml.test.testCommand, ["python3", "-m", "pytest"]);
 
     const fromObj = inspectRepositoryManifests({
       files: ["pyproject.toml", "tests/test_a.py"],
@@ -114,7 +114,7 @@ dependencies = [
         project: { "optional-dependencies": { test: ["pytest>=8"] } },
       },
     });
-    assert.deepEqual(fromObj.test.testCommand, ["python", "-m", "pytest"]);
+    assert.deepEqual(fromObj.test.testCommand, ["python3", "-m", "pytest"]);
     assert.equal(fromObj.python?.packageManager, "poetry");
 
     const mixedUnittest = inspectPythonManifests([
@@ -123,7 +123,7 @@ dependencies = [
       { path: "tests/feature_test.py" },
     ]);
     assert.deepEqual(mixedUnittest.test.testCommand, [
-      "python",
+      "python3",
       "-m",
       "unittest",
       "-v",
@@ -473,7 +473,7 @@ dependencies = [
     });
     assert.ok(repo.languages.includes("python"));
     assert.deepEqual(repo.python?.installCommand, ["pip", "install", "-r", "dev-requirements.txt"]);
-    assert.deepEqual(repo.python?.test.testCommand, ["python", "-m", "pytest"]);
+    assert.deepEqual(repo.python?.test.testCommand, ["python3", "-m", "pytest"]);
   });
 
   it("buildCommandRulesSection omits write/report_task_result instructions for read-only roles and resolveWebAutoApproveReplans honors env", () => {

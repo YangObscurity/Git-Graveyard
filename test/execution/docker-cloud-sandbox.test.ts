@@ -8,6 +8,7 @@ import {
   DEFAULT_SANDBOX_ENV,
   DockerCloudSandboxBackend,
   FsHostWorktree,
+  normalizeKitArgv,
   isSensitiveSyncEntry,
   assertNoSandboxPathCollision,
   TopologyViolationError,
@@ -458,6 +459,53 @@ describe("Probe P16 separateStderr handling", () => {
       separateStderr: boolean;
     };
     assert.equal(result.separateStderr, true);
+  });
+});
+
+describe("normalizeKitArgv and DockerCloudSandbox kit python3 rewrite", () => {
+  it("rewrites leading bare python to python3 on the default kit only", () => {
+    const original = ["python", "-c", "ok"];
+    assert.deepEqual(normalizeKitArgv(original, undefined), ["python3", "-c", "ok"]);
+    assert.deepEqual(normalizeKitArgv(original, ""), ["python3", "-c", "ok"]);
+    assert.deepEqual(normalizeKitArgv(original, "   "), ["python3", "-c", "ok"]);
+    // Does not mutate caller's argv array.
+    assert.deepEqual(original, ["python", "-c", "ok"]);
+
+    // Untouched executables and paths on the default kit.
+    assert.deepEqual(normalizeKitArgv(["python3", "-c", "ok"]), ["python3", "-c", "ok"]);
+    assert.deepEqual(normalizeKitArgv(["python2", "-V"]), ["python2", "-V"]);
+    assert.deepEqual(normalizeKitArgv(["python3.12", "-V"]), ["python3.12", "-V"]);
+    assert.deepEqual(normalizeKitArgv(["/usr/bin/python", "-V"]), ["/usr/bin/python", "-V"]);
+    assert.deepEqual(normalizeKitArgv(["pip", "install", "pytest"]), ["pip", "install", "pytest"]);
+
+    // Untouched when an explicit custom image is set.
+    assert.deepEqual(normalizeKitArgv(original, PINNED_IMAGE), ["python", "-c", "ok"]);
+    assert.deepEqual(normalizeKitArgv(original, "python:3.12"), ["python", "-c", "ok"]);
+  });
+
+  it("DockerCloudSandbox rewrites python to python3 in both run() and exec() for the default kit and leaves custom images untouched", async () => {
+    const client = new FakeCloudClient();
+    const backend = makeBackend(client, allProbesPass());
+
+    const kitBox = await backend.create({ idempotencyKey: "kit-py3" });
+    await kitBox.run({ argv: ["python", "-c", "ok"] });
+    const proc = await kitBox.exec({ argv: ["python", "-m", "pytest"] });
+    await proc.wait();
+
+    const customBox = await backend.create({
+      idempotencyKey: "custom-py",
+      image: PINNED_IMAGE,
+    });
+    await customBox.run({ argv: ["python", "-c", "ok"] });
+
+    assert.deepEqual(
+      client.execCalls.map((c) => c.argv),
+      [
+        ["python3", "-c", "ok"],
+        ["python3", "-m", "pytest"],
+        ["python", "-c", "ok"],
+      ]
+    );
   });
 });
 /** In-memory host worktree used as the authoritative edit source. */
@@ -1897,6 +1945,134 @@ describe("DockerSandboxesSdkClient: resources casing and timeout mapping", () =>
       () => client.exec(id, ["echo", "hi"]),
       (err: unknown) => err === boom
     );
+  });
+
+  it("rethrows an invalidArgument error naming the command and working dir, preserving original message and cause", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "invalid-arg",
+      network: { default: "deny", allow: [] },
+    });
+
+    const sandbox = sdk.sandboxes.get(id)!;
+    const rejection = new Error("invalidArgument: binary python not found");
+    sandbox.run = async () => {
+      throw rejection;
+    };
+
+    await assert.rejects(
+      () => client.exec(id, ["python", "-m", "pytest"]),
+      (err: unknown) => {
+        assert.ok(err instanceof Error);
+        const wrapped = err as Error;
+        assert.match(wrapped.message, /"python"/);
+        assert.match(wrapped.message, /invalidArgument/);
+        assert.match(wrapped.message, /"\/home\/agent\/workspace"/);
+        assert.match(
+          wrapped.message,
+          /\(original: invalidArgument: binary python not found\)/
+        );
+        assert.equal(wrapped.cause, rejection);
+        // Not converted into a fake exit code: it stays a rejection.
+        return true;
+      }
+    );
+  });
+
+  it("matches invalidArgument, INVALID_ARGUMENT, and invalid_argument in message or string code", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "invalid-code",
+      network: { default: "deny", allow: [] },
+    });
+
+    const sandbox = sdk.sandboxes.get(id)!;
+    const cases: Array<{ err: Error & { code?: string }; expectedOriginal: string }> = [
+      {
+        err: Object.assign(new Error("request failed"), { code: "invalidArgument" }),
+        expectedOriginal: "request failed",
+      },
+      {
+        err: Object.assign(new Error("rpc failed"), { code: "INVALID_ARGUMENT" }),
+        expectedOriginal: "rpc failed",
+      },
+      {
+        err: Object.assign(new Error("bad arg"), { code: "invalid_argument" }),
+        expectedOriginal: "bad arg",
+      },
+      {
+        err: new Error("INVALID_ARGUMENT: missing executable"),
+        expectedOriginal: "INVALID_ARGUMENT: missing executable",
+      },
+      {
+        err: new Error("invalid_argument: missing executable"),
+        expectedOriginal: "invalid_argument: missing executable",
+      },
+    ];
+
+    for (const { err: rejection, expectedOriginal } of cases) {
+      sandbox.run = async () => {
+        throw rejection;
+      };
+      await assert.rejects(
+        () => client.exec(id, ["python", "-m", "pytest"]),
+        (err: unknown) =>
+          err instanceof Error &&
+          /invalidArgument/.test(err.message) &&
+          err.message.includes(`(original: ${expectedOriginal})`) &&
+          (err as Error).cause === rejection
+      );
+    }
+  });
+
+  it("matches numeric or string status/statusCode 400 only when paired with an invalid-argument token", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "invalid-status-400",
+      network: { default: "deny", allow: [] },
+    });
+
+    const sandbox = sdk.sandboxes.get(id)!;
+
+    // 400 + token matches (both numeric and string status / statusCode).
+    const matching: Array<Error & { status?: unknown; statusCode?: unknown; code?: string }> = [
+      Object.assign(new Error("INVALID_ARGUMENT: no binary"), { status: 400 }),
+      Object.assign(new Error("invalid_argument: no binary"), { status: "400" }),
+      Object.assign(new Error("bad input"), { statusCode: 400, code: "INVALID_ARGUMENT" }),
+      Object.assign(new Error("bad input"), { statusCode: "400", code: "invalidArgument" }),
+    ];
+    for (const rejection of matching) {
+      sandbox.run = async () => {
+        throw rejection;
+      };
+      await assert.rejects(
+        () => client.exec(id, ["python", "-m", "pytest"]),
+        (err: unknown) =>
+          err instanceof Error &&
+          err.message.includes(`(original: ${rejection.message})`) &&
+          (err as Error).cause === rejection
+      );
+    }
+
+    // Conservative: bare 400 without a token or non-400 status with a token must propagate unchanged.
+    const nonMatching: Array<Error & { status?: unknown; statusCode?: unknown; code?: string }> = [
+      Object.assign(new Error("Bad Request"), { status: 400 }),
+      Object.assign(new Error("Bad Request"), { statusCode: "400" }),
+      Object.assign(new Error("invalidArgument"), { status: 500 }),
+      Object.assign(new Error("upstream error"), { statusCode: "502", code: "INVALID_ARGUMENT" }),
+    ];
+    for (const rejection of nonMatching) {
+      sandbox.run = async () => {
+        throw rejection;
+      };
+      await assert.rejects(
+        () => client.exec(id, ["python", "-m", "pytest"]),
+        (err: unknown) => err === rejection
+      );
+    }
   });
 });
 
