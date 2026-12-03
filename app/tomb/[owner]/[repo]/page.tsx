@@ -22,7 +22,7 @@ export default async function TombPage({
     <RitualStageTransition>
     <main className="min-h-[calc(100vh-4rem)] bg-transparent text-[var(--fg-bone)] py-5 md:py-7 font-mono">
       <PageShell className="space-y-8">
-        <div className="max-w-4xl space-y-8">
+        <div className="mx-auto max-w-4xl space-y-8">
           <TombstoneView
             owner={resolvedParams.owner}
             repo={resolvedParams.repo}

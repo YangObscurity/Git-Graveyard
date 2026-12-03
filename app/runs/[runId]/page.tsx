@@ -14,7 +14,7 @@ export default async function RunEntryPage({ params }: RunEntryPageProps) {
     <RitualStageTransition>
     <main className="crypt-page min-h-[calc(100vh-4rem)] bg-transparent text-[var(--fg-bone)] py-6 md:py-10">
       <PageShell>
-        <div className="w-full max-w-2xl">
+        <div className="mx-auto w-full max-w-2xl">
           <RunEntry runId={runId} />
         </div>
       </PageShell>

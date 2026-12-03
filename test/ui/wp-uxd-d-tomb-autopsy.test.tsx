@@ -12,6 +12,8 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -457,6 +459,32 @@ describe("WP-PR86-FIX2: install banner favors the final retry failure", () => {
     assert.ok(
       !bannerHtml.includes("ENOTFOUND registry.npmjs.org"),
       "the first install failure excerpt is not shown as the primary excerpt"
+    );
+  });
+});
+
+describe("WP-CENTER-FIX: inner max-width containers center inside PageShell", () => {
+  const repoRoot = process.cwd();
+  const tombPage = fs.readFileSync(
+    path.join(repoRoot, "app", "tomb", "[owner]", "[repo]", "page.tsx"),
+    "utf8"
+  );
+  const runPage = fs.readFileSync(
+    path.join(repoRoot, "app", "runs", "[runId]", "page.tsx"),
+    "utf8"
+  );
+
+  it("centers the tomb max-w-4xl container with mx-auto", () => {
+    assert.ok(
+      /<div className="mx-auto max-w-4xl space-y-8">/.test(tombPage),
+      "tomb page max-w-4xl container carries mx-auto"
+    );
+  });
+
+  it("centers the run entry max-w-2xl container with mx-auto", () => {
+    assert.ok(
+      /<div className="mx-auto w-full max-w-2xl">/.test(runPage),
+      "run entry page max-w-2xl container carries mx-auto"
     );
   });
 });
