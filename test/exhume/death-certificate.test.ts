@@ -574,5 +574,19 @@ describe("death-certificate: table formatting and persistence", () => {
       failedToResolveRes.failureClasses.includes("network_timeout"),
       "urllib3 NameResolutionError 'Failed to resolve' against pypi.org classifies as network_timeout"
     );
+
+    const bundlerImportRes = classifyFailures([
+      {
+        step: "build",
+        command: "npm run build",
+        status: "failed",
+        exitCode: 1,
+        errorExcerpt: 'Failed to resolve import "./missing" from "src/main.ts"',
+      },
+    ]);
+    assert.ok(
+      !bundlerImportRes.failureClasses.includes("network_timeout"),
+      "bundler import-resolution error 'Failed to resolve import' must not be classified as network_timeout"
+    );
   });
 });

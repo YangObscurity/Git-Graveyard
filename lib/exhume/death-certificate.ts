@@ -329,7 +329,7 @@ export function classifyFailures(
         /\bEHOSTUNREACH\b/.test(errorText) ||
         /network is unreachable/i.test(errorText) ||
         /no route to host/i.test(errorText) ||
-        /failed to resolve/i.test(errorText)
+        /\bNameResolutionError\b/i.test(errorText)
       ) {
         failureClassesSet.add("network_timeout");
         failures.push({
