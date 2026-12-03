@@ -579,7 +579,8 @@ export class DockerCloudSandbox implements Sandbox {
     private readonly separateStderr: boolean,
     labels?: Record<string, string>,
     private readonly guard?: ExecGuard,
-    private readonly beforeExec?: (id: string) => Promise<void>
+    private readonly beforeExec?: (id: string) => Promise<void>,
+    private readonly mapCwd?: (id: string, cwd?: string) => string | undefined
   ) {
     this.id = id;
     this.labels = { ...(labels ?? spec.labels ?? {}) };
@@ -608,8 +609,9 @@ export class DockerCloudSandbox implements Sandbox {
     // Mirror any host-side edits into the sandbox before running.
     await this.beforeExec?.(this.id);
 
+    const cwd = this.mapCwd ? this.mapCwd(this.id, req.cwd) : req.cwd;
     const outcome = await this.client.exec(this.id, argv, {
-      cwd: req.cwd,
+      cwd,
       env: req.env,
       timeoutMs: req.timeoutMs,
       maxOutputBytes: req.maxOutputBytes,
@@ -653,8 +655,9 @@ export class DockerCloudSandbox implements Sandbox {
     // Mirror any host-side edits into the sandbox before running.
     await this.beforeExec?.(this.id);
 
+    const cwd = this.mapCwd ? this.mapCwd(this.id, req.cwd) : req.cwd;
     const outcome = await this.client.exec(this.id, argv, {
-      cwd: req.cwd,
+      cwd,
       env: req.env,
       timeoutMs: req.timeoutMs,
       maxOutputBytes: req.maxOutputBytes,
@@ -1301,7 +1304,8 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
       this.separateStderr,
       labels,
       this.execGuard,
-      (sandboxId) => this.syncHostWorktree(sandboxId)
+      (sandboxId) => this.syncHostWorktree(sandboxId),
+      (sandboxId, cwd) => this.mapHostCwdToSandbox(sandboxId, cwd)
     );
     // Mirror the host worktree (if any) into the freshly created sandbox BEFORE
     // caching it, so a failed initial sync never leaves a cached or leaked
@@ -1357,7 +1361,8 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
         this.separateStderr,
         labels,
         this.execGuard,
-        (sandboxId) => this.syncHostWorktree(sandboxId)
+        (sandboxId) => this.syncHostWorktree(sandboxId),
+        (sandboxId, cwd) => this.mapHostCwdToSandbox(sandboxId, cwd)
       );
       if (publish) this.sandboxesById.set(id, sandbox);
     }
@@ -1453,6 +1458,37 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
   }
 
   /**
+   * Maps a caller-supplied host worktree cwd onto the sandbox path that the
+   * host worktree is mounted at (`/workspace`). Callers such as ExhumeHarness
+   * pass the host worktree directory as `req.cwd`; forwarding that raw host
+   * path to `client.exec` fails inside Docker Cloud Sandboxes with HTTP 400
+   * `invalidArgument`. The bound host worktree is consulted FIRST, so a cwd
+   * under a host root that itself lives under `/workspace` (e.g. a root at
+   * `/workspace/hostroot`) still maps cleanly onto `/workspace`. A cwd that
+   * lies outside the bound host worktree is passed through unchanged.
+   */
+  private mapHostCwdToSandbox(id: string, cwd?: string): string | undefined {
+    if (!cwd) return undefined;
+    const hostRoot = this.hostWorktrees.get(id);
+    if (hostRoot) {
+      const resolvedRoot = path.resolve(hostRoot);
+      const resolvedCwd = path.resolve(cwd);
+      const rel = path.relative(resolvedRoot, resolvedCwd);
+      if (rel === "") {
+        return "/workspace";
+      }
+      if (
+        rel !== ".." &&
+        !rel.startsWith(".." + path.sep) &&
+        !path.isAbsolute(rel)
+      ) {
+        return path.posix.join("/workspace", rel.split(path.sep).join("/"));
+      }
+    }
+    return cwd;
+  }
+
+  /**
    * Executes a command with idempotency-key deduplication. The argv array is
    * enforced; root/uid 0 is rejected; Topology P-B is enforced for kiro-cli /
    * Necromancer launches.
@@ -1468,12 +1504,15 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
       const existing = this.execIdempotency.get(cacheKey);
       if (existing) return existing;
     }
-    const pending = this.options.client.exec(id, req.argv, {
-      cwd: req.cwd,
-      env: req.env,
-      timeoutMs: req.timeoutMs,
-      maxOutputBytes: req.maxOutputBytes,
-    });
+    const pending = (async (): Promise<CloudExecOutcome> => {
+      await this.syncHostWorktree(id);
+      return await this.options.client.exec(id, req.argv, {
+        cwd: this.mapHostCwdToSandbox(id, req.cwd),
+        env: req.env,
+        timeoutMs: req.timeoutMs,
+        maxOutputBytes: req.maxOutputBytes,
+      });
+    })();
     if (cacheKey) {
       this.execIdempotency.set(cacheKey, pending);
     }

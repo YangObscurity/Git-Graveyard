@@ -4515,3 +4515,134 @@ describe("teardownBoxes: real DockerCloudSandboxBackend list failure propagation
 });
 
 
+describe("DockerCloudSandboxBackend: host worktree cwd mapping", () => {
+  it("maps the bound host worktree cwd onto /workspace and passes others through", async () => {
+    const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), "gg-cwd-map-"));
+    try {
+      const client = new FakeCloudClient();
+      const backend = makeBackend(client, allProbesPass());
+      // A sandbox bound to hostDir mirrors the host directory at /workspace.
+      const box = await backend.create({
+        idempotencyKey: "cwd-map",
+        image: PINNED_IMAGE,
+        workspace: { mode: "bind", hostPath: hostDir, mountAt: "/workspace" },
+      });
+
+      // The host worktree root maps onto the sandbox mount root.
+      await box.run({ argv: ["node", "--version"], cwd: hostDir });
+      assert.equal(client.execCalls.at(-1)?.options?.cwd, "/workspace");
+
+      // A host subdirectory maps onto the matching sandbox subpath.
+      await box.run({
+        argv: ["npm", "test"],
+        cwd: path.join(hostDir, "packages", "app"),
+      });
+      assert.equal(
+        client.execCalls.at(-1)?.options?.cwd,
+        "/workspace/packages/app"
+      );
+
+      // A cwd already inside /workspace is forwarded unchanged.
+      await box.run({ argv: ["ls"], cwd: "/workspace/sub" });
+      assert.equal(client.execCalls.at(-1)?.options?.cwd, "/workspace/sub");
+
+      // A cwd outside the bound host worktree is forwarded unchanged.
+      await box.run({ argv: ["pwd"], cwd: "/tmp" });
+      assert.equal(client.execCalls.at(-1)?.options?.cwd, "/tmp");
+    } finally {
+      fs.rmSync(hostDir, { recursive: true, force: true });
+    }
+  });
+
+  it("mirrors host edits before client.exec and maps a bound cwd onto /workspace", async () => {
+    const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), "gg-cwd-sync-"));
+    let filesAtExec: Map<string, Uint8Array | string> | undefined;
+    let cwdAtExec: string | undefined;
+    try {
+      fs.writeFileSync(path.join(hostDir, "app.js"), "export const v = 1;\n");
+      // The handler captures the sandbox file state at the exact moment
+      // client.exec runs, so the assertion proves the host edit was mirrored
+      // BEFORE exec rather than merely uploaded at some later point.
+      const client = new FakeCloudClient((id, _argv, options) => {
+        filesAtExec = new Map(client.files.get(id) ?? new Map());
+        cwdAtExec = options?.cwd;
+        return {
+          exitCode: 0,
+          timedOut: false,
+          oomKilled: false,
+          separateStderr: true,
+          chunks: [{ seq: 0, stream: "stdout", data: "ok\n", at: 1 }],
+          stdoutTail: "ok\n",
+          stderrTail: "",
+          logRef: `log-${id}`,
+        };
+      });
+      const backend = makeBackend(client, allProbesPass());
+      const box = await backend.create({
+        idempotencyKey: "cwd-sync",
+        image: PINNED_IMAGE,
+        workspace: { mode: "bind", hostPath: hostDir, mountAt: "/workspace" },
+      });
+
+      // A host edit made after create must be mirrored into the sandbox before
+      // the next exec observes it.
+      fs.writeFileSync(path.join(hostDir, "app.js"), "export const v = 22;\n");
+      fs.writeFileSync(
+        path.join(hostDir, "added.js"),
+        "export const added = true;\n"
+      );
+
+      await backend.execWithIdempotency(box.id, {
+        argv: ["npm", "test"],
+        cwd: hostDir,
+        idempotencyKey: "run-1",
+      });
+
+      // The bound host worktree root maps onto the sandbox mount root.
+      assert.equal(cwdAtExec, "/workspace");
+      assert.ok(filesAtExec, "client.exec must have run");
+      const modified = filesAtExec!.get("app.js");
+      assert.ok(modified !== undefined, "modified host file synced before exec");
+      assert.equal(
+        typeof modified === "string"
+          ? modified
+          : Buffer.from(modified as Uint8Array).toString("utf8"),
+        "export const v = 22;\n"
+      );
+      assert.ok(
+        filesAtExec!.has("added.js"),
+        "added host file synced before exec"
+      );
+    } finally {
+      fs.rmSync(hostDir, { recursive: true, force: true });
+    }
+  });
+
+  it("maps a host root that itself lives under /workspace ahead of the passthrough", () => {
+    const client = new FakeCloudClient();
+    const backend = makeBackend(client, allProbesPass());
+    const id = "box-workspace-hostroot";
+    // Register a host root under /workspace WITHOUT requiring it to exist on
+    // disk (a real /workspace/hostroot would make the sync fail loud), by
+    // seeding the private host-worktree map directly. This exercises the pure
+    // cwd mapping that runs before any sync/exec.
+    (
+      backend as unknown as { hostWorktrees: Map<string, string> }
+    ).hostWorktrees.set(id, "/workspace/hostroot");
+    const map = (
+      backend as unknown as {
+        mapHostCwdToSandbox(id: string, cwd?: string): string | undefined;
+      }
+    ).mapHostCwdToSandbox.bind(backend);
+
+    // The host root maps onto the sandbox mount root even though the raw path
+    // already lies under /workspace.
+    assert.equal(map(id, "/workspace/hostroot"), "/workspace");
+    // A subdirectory of the host root maps onto the matching sandbox subpath.
+    assert.equal(map(id, "/workspace/hostroot/sub"), "/workspace/sub");
+    // A cwd under /workspace but NOT under the bound host root falls through
+    // unchanged.
+    assert.equal(map(id, "/workspace/other"), "/workspace/other");
+  });
+});
+
