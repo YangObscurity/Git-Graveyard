@@ -124,6 +124,80 @@ export function resolveScrollBehavior(reducedMotion: boolean): ScrollBehavior {
   return reducedMotion ? "auto" : "smooth";
 }
 
+/**
+ * Computes the target scrollTop to bring a row into view inside its own scroll
+ * container (`block: "nearest"` semantics with optional bottom clearance for
+ * fade overlays). Returns null when the row is already fully visible.
+ */
+export function computeNearestContainerScrollTop(
+  containerScrollTop: number,
+  containerClientHeight: number,
+  rowTop: number,
+  rowHeight: number,
+  bottomClearance: number = 0
+): number | null {
+  if (!Number.isFinite(containerClientHeight) || containerClientHeight <= 0) {
+    return null;
+  }
+  const rowBottom = rowTop + rowHeight;
+  const viewTop = containerScrollTop;
+  const viewBottom = containerScrollTop + containerClientHeight - Math.max(0, bottomClearance);
+  if (rowTop < viewTop) {
+    return Math.max(0, rowTop - 8);
+  }
+  if (rowBottom > viewBottom) {
+    return Math.max(0, rowBottom - containerClientHeight + Math.max(0, bottomClearance));
+  }
+  return null;
+}
+
+/**
+ * Scrolls `row` into view strictly inside `container` without ever scrolling
+ * the outer page or document viewport.
+ */
+export function scrollRowIntoLogContainer(
+  container: HTMLElement | null,
+  row: HTMLElement | null,
+  behavior: ScrollBehavior,
+  bottomClearance: number = 32
+): boolean {
+  if (!container || !row) return false;
+  let rowTop: number | null = null;
+  let rowHeight: number | null = null;
+  if (
+    typeof container.getBoundingClientRect === "function" &&
+    typeof row.getBoundingClientRect === "function"
+  ) {
+    const cRect = container.getBoundingClientRect();
+    const rRect = row.getBoundingClientRect();
+    if (rRect.height > 0 && container.clientHeight > 0) {
+      rowTop = rRect.top - cRect.top + container.scrollTop;
+      rowHeight = rRect.height;
+    }
+  }
+  if (rowTop === null || rowHeight === null) {
+    if (typeof row.offsetTop === "number" && typeof row.offsetHeight === "number") {
+      rowTop = row.offsetTop - (container.offsetTop ?? 0);
+      rowHeight = row.offsetHeight;
+    }
+  }
+  if (rowTop === null || rowHeight === null) return false;
+  const nextTop = computeNearestContainerScrollTop(
+    container.scrollTop ?? 0,
+    container.clientHeight ?? 0,
+    rowTop,
+    rowHeight,
+    bottomClearance
+  );
+  if (nextTop === null) return false;
+  if (typeof container.scrollTo === "function") {
+    container.scrollTo({ top: nextTop, behavior });
+  } else {
+    container.scrollTop = nextTop;
+  }
+  return true;
+}
+
 export function formatTimeMs(ms: number): string {
   const totalSeconds = Math.max(0, Math.floor(ms / 1000));
   const minutes = Math.floor(totalSeconds / 60);
@@ -230,12 +304,6 @@ export function ReplayPlayer({
   // The transport deck's play/pause button. "Replay from start" moves keyboard
   // focus here so it stays inside the player instead of dropping to <body>.
   const togglePlayBtnRef = useRef<HTMLButtonElement | null>(null);
-  // Hover and focus are tracked separately so moving the pointer off a focused
-  // log does not clear the focus interaction (and vice versa); auto-scroll keeps
-  // running while either is active.
-  const [logHovered, setLogHovered] = useState<boolean>(false);
-  const [logFocused, setLogFocused] = useState<boolean>(false);
-  const logInteracting = logHovered || logFocused;
   const prevPlaybackIndexRef = useRef<number | null>(null);
   const prevTimelineLengthRef = useRef<number>(timeline.length);
 
@@ -482,29 +550,25 @@ export function ReplayPlayer({
     [timeline]
   );
 
-  // Req 46.17: smoothly scroll the active cursor row into view during
-  // playing/stepping, but only while the operator is actually working inside
-  // the event-log list. Auto-advancing the cursor on mount or during playback
-  // must never yank the viewport away from the ReplayStage above.
+  // Keep the active cursor row in view inside the event-log container itself
+  // (never scrolling the page viewport). Runs both on initial hydration (e.g.
+  // landing at 151/151) and whenever playbackIndex advances or seeks.
   useEffect(() => {
     const prevLen = prevTimelineLengthRef.current;
     prevTimelineLengthRef.current = timeline.length;
 
-    const advanced = prevPlaybackIndexRef.current !== playbackIndex;
+    const changed = prevPlaybackIndexRef.current !== playbackIndex;
     const firstHydration =
       prevPlaybackIndexRef.current === null || (prevLen === 0 && timeline.length > 0);
     prevPlaybackIndexRef.current = playbackIndex;
 
-    if (firstHydration || !advanced || !logInteracting) return;
+    if (!changed && !firstHydration) return;
 
-    const activeEl = activeCursorRowRef.current;
-    if (activeEl && typeof activeEl.scrollIntoView === "function") {
-      activeEl.scrollIntoView({
-        block: "nearest",
-        behavior: resolveScrollBehavior(reducedMotion || isReducedMotionPreferred()),
-      });
-    }
-  }, [playbackIndex, timeline.length, reducedMotion, logInteracting]);
+    const behavior: ScrollBehavior = firstHydration
+      ? "auto"
+      : resolveScrollBehavior(reducedMotion || isReducedMotionPreferred());
+    scrollRowIntoLogContainer(eventLogRef.current, activeCursorRowRef.current, behavior, 32);
+  }, [playbackIndex, timeline.length, reducedMotion]);
 
   // Keyboard shortcuts: Space (Play/Pause), ArrowRight (+1), ArrowLeft (-1)
   useEffect(() => {
@@ -615,9 +679,9 @@ export function ReplayPlayer({
     return (
       <div
         data-testid="replay-banner"
-        className="sticky top-16 z-30 border-b border-[var(--border-engraved)] bg-[var(--bg-glass)] backdrop-blur-md px-4 sm:px-6 py-3.5 shadow-lg"
+        className="sticky top-16 z-30 border-b border-[var(--border-engraved)] bg-[var(--bg-glass)] backdrop-blur-md shadow-lg"
       >
-        <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-3">
+        <div className="mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-3">
             <StatusPill
               tone="amber"
@@ -680,7 +744,7 @@ export function ReplayPlayer({
     );
   };
 
-  const renderTransportDeck = () => {
+  const renderTransportBar = () => {
     if (timeline.length === 0) return null;
     const progressRatio = Math.max(
       0,
@@ -688,24 +752,58 @@ export function ReplayPlayer({
     );
 
     return (
-      <div className="crypt-panel-engraved rounded-2xl bg-[var(--bg-glass)] backdrop-blur-md p-4 sm:p-5 space-y-3.5 shadow-2xl">
-        {/* Interactive Timeline Scrubber Track */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between text-xs text-ash">
-              <div className="flex items-center gap-2.5">
-                <span className="uppercase tracking-wider text-dust text-xs">
-                  Timeline Scrubber
-                </span>
-                <span className="text-[var(--state-risen-fg)] tabular-nums font-semibold">
-                  seq {seqBounds.fromSeq}..{seqBounds.toSeq}
-                </span>
-              </div>
-              <span className="text-parchment tabular-nums">
-                Event {Math.min(playbackIndex, timeline.length)} of {timeline.length}
-              </span>
-            </div>
+      <div
+        data-testid="replay-transport-bar"
+        className="sticky bottom-0 z-30 border-t border-[var(--border-engraved)] bg-[var(--bg-glass)] backdrop-blur-md shadow-[0_-8px_28px_-12px_rgba(0,0,0,0.85)]"
+      >
+        <div className="mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8 py-2 min-h-14 xl:h-14 flex flex-wrap xl:flex-nowrap items-center justify-between gap-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              data-testid="replay-toggle-play"
+              ref={togglePlayBtnRef}
+              onClick={handleTogglePlay}
+              className="crypt-btn-primary crypt-btn-sm rounded-xl font-mono"
+            >
+              {isPlaying ? "Pause" : isAtEnd ? "Replay Again" : "Play"}
+            </button>
+            <button
+              type="button"
+              onClick={handleStepBackward}
+              disabled={playbackIndex <= 0}
+              className="crypt-btn-ghost crypt-btn-sm rounded-xl font-mono"
+            >
+              Step -1
+            </button>
+            <button
+              type="button"
+              data-testid="replay-step-forward"
+              disabled={isAtEnd}
+              onClick={handleStepForward}
+              className="crypt-btn-ghost crypt-btn-sm rounded-xl font-mono"
+            >
+              Step +1
+            </button>
+            {stageEvents.length > 0 && (
+              <button
+                type="button"
+                data-testid="replay-play-intro"
+                onClick={() => {
+                  setIsPlaying(false);
+                  setIntroTrigger((n) => n + 1);
+                }}
+                className={`crypt-btn-ghost crypt-btn-sm rounded-xl font-mono ${
+                  reducedMotion ? "transition-none" : "transition-colors"
+                }`}
+              >
+                Play 10s intro
+              </button>
+            )}
+          </div>
 
-            <div className="relative h-6 flex items-center">
+          <div className="flex items-center gap-2.5 flex-1 min-w-[180px] w-full xl:w-auto">
+            <span className="sr-only">Timeline Scrubber</span>
+            <div className="relative h-6 flex-1 flex items-center min-w-[120px]">
               <input
                 type="range"
                 min={0}
@@ -725,147 +823,80 @@ export function ReplayPlayer({
                 />
               </div>
             </div>
+            <span className="text-parchment tabular-nums whitespace-nowrap shrink-0">
+              Event {Math.min(playbackIndex, timeline.length)} of {timeline.length}
+            </span>
+          </div>
 
-            {/* Phase Chapter Markers */}
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs uppercase tracking-wider text-dust mr-1">
-                Chapters:
-              </span>
-              {chapterMarkers.map((marker) => (
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1" role="group" aria-label="Playback speed">
+              {SPEED_OPTIONS.map((speed) => (
                 <button
-                  key={marker.label}
+                  key={speed}
                   type="button"
-                  onClick={() => {
-                    setIsPlaying(false);
-                    setPlaybackIndex(marker.index);
-                  }}
-                  className={`crypt-btn-ghost crypt-btn-sm rounded-lg text-xs border border-[var(--border-hairline)] bg-[var(--bg-recessed)] text-ash hover:text-[var(--fg-bone)] hover:border-[var(--kiro-purple)] ${
+                  data-testid={`replay-speed-${speed}x`}
+                  aria-pressed={playbackSpeed === speed}
+                  onClick={() => setPlaybackSpeed(speed)}
+                  className={`crypt-btn-ghost crypt-btn-sm rounded-lg text-xs px-2 ${
                     reducedMotion ? "transition-none" : "transition-colors"
+                  } ${
+                    playbackSpeed === speed
+                      ? "bg-[var(--kiro-purple-soft)] text-[var(--fg-bone)] border-[var(--kiro-purple)] font-semibold"
+                      : "bg-[var(--bg-recessed)] text-ash border-[var(--border-hairline)] hover:text-bone"
                   }`}
                 >
-                  {marker.label}
+                  {speed}x
                 </button>
               ))}
             </div>
-          </div>
 
-          {/* Transport Controls & Keyboard Hints (Replay playback only; NO run action buttons) */}
-          <div className="pt-3 border-t border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                data-testid="replay-toggle-play"
-                ref={togglePlayBtnRef}
-                onClick={handleTogglePlay}
-                className="crypt-btn-primary crypt-btn-sm rounded-xl font-mono"
-              >
-                {isPlaying ? "Pause" : isAtEnd ? "Replay Again" : "Play"}
-              </button>
-              <button
-                type="button"
-                onClick={handleStepBackward}
-                disabled={playbackIndex <= 0}
-                className="crypt-btn-ghost crypt-btn-sm rounded-xl font-mono"
-              >
-                Step -1
-              </button>
-              <button
-                type="button"
-                data-testid="replay-step-forward"
-                disabled={isAtEnd}
-                onClick={handleStepForward}
-                className="crypt-btn-ghost crypt-btn-sm rounded-xl font-mono"
-              >
-                Step +1
-              </button>
-              <button
-                type="button"
-                data-testid="replay-jump-end"
-                onClick={() => {
-                  setIsPlaying(false);
-                  setPlaybackIndex(timeline.length);
-                }}
-                className="crypt-btn-ghost crypt-btn-sm rounded-xl font-mono"
-              >
-                Jump to End
-              </button>
-              <button
-                type="button"
-                data-testid="replay-reset"
-                onClick={() => {
-                  setIsPlaying(false);
-                  setPlaybackIndex(0);
-                  setElapsedReplayMs(0);
-                }}
-                className="crypt-btn-ghost crypt-btn-sm rounded-xl font-mono"
-              >
-                Reset
-              </button>
+            <div className="flex items-center gap-1" role="group" aria-label="Replay pacing">
+              {(["even", "real"] as const).map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  data-testid={`replay-pacing-${option}`}
+                  aria-pressed={pacing === option}
+                  onClick={() => setPacing(option)}
+                  className={`crypt-btn-ghost crypt-btn-sm rounded-lg text-xs px-2 ${
+                    reducedMotion ? "transition-none" : "transition-colors"
+                  } ${
+                    pacing === option
+                      ? "bg-[var(--kiro-purple-soft)] text-[var(--fg-bone)] border-[var(--kiro-purple)] font-semibold"
+                      : "bg-[var(--bg-recessed)] text-ash border-[var(--border-hairline)] hover:text-bone"
+                  }`}
+                >
+                  {option === "even" ? "Even" : "Real"}
+                </button>
+              ))}
             </div>
 
-            <div className="flex flex-wrap items-center gap-3">
-              {/* Speed Selector Pills */}
-              <div className="flex items-center gap-1" role="group" aria-label="Playback speed">
-                {SPEED_OPTIONS.map((speed) => (
-                  <button
-                    key={speed}
-                    type="button"
-                    aria-pressed={playbackSpeed === speed}
-                    onClick={() => setPlaybackSpeed(speed)}
-                    className={`crypt-btn-ghost crypt-btn-sm rounded-lg text-xs ${
-                      reducedMotion ? "transition-none" : "transition-colors"
-                    } ${
-                      playbackSpeed === speed
-                        ? "bg-[var(--kiro-purple-soft)] text-[var(--fg-bone)] border-[var(--kiro-purple)] font-semibold"
-                        : "bg-[var(--bg-recessed)] text-ash border-[var(--border-hairline)] hover:text-bone"
-                    }`}
-                  >
-                    {speed}x
-                  </button>
-                ))}
-              </div>
-
-              {/* Pacing Selector Pills */}
-              <div className="flex items-center gap-1" role="group" aria-label="Replay pacing">
-                {(["even", "real"] as const).map((option) => (
-                  <button
-                    key={option}
-                    type="button"
-                    data-testid={`replay-pacing-${option}`}
-                    aria-pressed={pacing === option}
-                    onClick={() => setPacing(option)}
-                    className={`crypt-btn-ghost crypt-btn-sm rounded-lg text-xs ${
-                      reducedMotion ? "transition-none" : "transition-colors"
-                    } ${
-                      pacing === option
-                        ? "bg-[var(--kiro-purple-soft)] text-[var(--fg-bone)] border-[var(--kiro-purple)] font-semibold"
-                        : "bg-[var(--bg-recessed)] text-ash border-[var(--border-hairline)] hover:text-bone"
-                    }`}
-                  >
-                    {option === "even" ? "Even" : "Real"}
-                  </button>
-                ))}
-              </div>
-
-              {/* Keyboard Hints */}
-              <div
-                data-testid="replay-shortcut-hints"
-                className="hidden sm:flex items-center gap-1.5 text-xs text-dust"
-              >
-                {shortcutsDisabled ? (
-                  <span>Shortcuts disabled</span>
-                ) : (
-                  <>
-                    <span className="crypt-kbd">Space</span>
-                    <span>play</span>
-                    <span className="crypt-kbd">←/→</span>
-                    <span>step</span>
-                  </>
-                )}
-              </div>
-            </div>
+            <button
+              type="button"
+              data-testid="replay-jump-end"
+              onClick={() => {
+                setIsPlaying(false);
+                setPlaybackIndex(timeline.length);
+              }}
+              className="crypt-btn-ghost crypt-btn-sm rounded-xl font-mono"
+            >
+              Jump to End
+            </button>
+            <button
+              type="button"
+              data-testid="replay-reset"
+              onClick={() => {
+                setIsPlaying(false);
+                setPlaybackIndex(0);
+                setElapsedReplayMs(0);
+              }}
+              className="crypt-btn-ghost crypt-btn-sm rounded-xl font-mono"
+            >
+              Reset
+            </button>
           </div>
         </div>
+      </div>
     );
   };
 
@@ -878,7 +909,7 @@ export function ReplayPlayer({
         className="space-y-5 font-mono pb-8"
       >
         {renderBanner()}
-        <div className="max-w-6xl mx-auto px-4 sm:px-6">
+        <div className="mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8">
           <div
             data-testid="replay-loading"
             className="crypt-panel rounded-2xl p-6 text-ash text-sm flex items-center gap-3"
@@ -900,7 +931,7 @@ export function ReplayPlayer({
         className="space-y-5 font-mono pb-8"
       >
         {renderBanner()}
-        <div className="max-w-6xl mx-auto px-4 sm:px-6">
+        <div className="mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8">
           <div
             data-testid="replay-error"
             className="crypt-notice crypt-notice--fail rounded-2xl p-6 text-[var(--state-fail-fg)] text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4"
@@ -940,7 +971,7 @@ export function ReplayPlayer({
         className="space-y-5 font-mono pb-8"
       >
         {renderBanner()}
-        <div className="max-w-6xl mx-auto px-4 sm:px-6">
+        <div className="mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8">
           <div
             data-testid="replay-empty"
             className="crypt-panel rounded-2xl p-10 text-ash text-sm text-center"
@@ -971,7 +1002,7 @@ export function ReplayPlayer({
       data-ui-state={uiState}
       data-ui-variant={uiVariant}
       data-reduced-motion={reducedMotion ? "true" : "false"}
-      className="space-y-6 font-mono pb-8"
+      className="space-y-5 font-mono"
     >
       {renderBanner()}
 
@@ -979,23 +1010,8 @@ export function ReplayPlayer({
         <section
           data-testid="replay-stage-panel"
           aria-label="Replay stage"
-          className="max-w-[1600px] mx-auto px-4 sm:px-6"
+          className="mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8"
         >
-          <div className="flex items-center justify-end mb-2">
-            <button
-              type="button"
-              data-testid="replay-play-intro"
-              onClick={() => {
-                setIsPlaying(false);
-                setIntroTrigger((n) => n + 1);
-              }}
-              className={`crypt-btn-ghost crypt-btn-sm rounded-lg text-xs border-[var(--border-hairline)] bg-[var(--bg-recessed)] text-[var(--fg-bone)] hover:border-[var(--kiro-purple)] ${
-                reducedMotion ? "transition-none" : "transition-colors"
-              }`}
-            >
-              Play 10s intro
-            </button>
-          </div>
           <ReplayStage
             events={stageEvents}
             cursor={stageCursor}
@@ -1017,10 +1033,10 @@ export function ReplayPlayer({
 
       {/* Requirement 39.4: at last event, surface ended state and next step above the event log */}
       {isAtEnd ? (
-        <div className="max-w-6xl mx-auto px-4 sm:px-6">
+        <div className="mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8">
           <div
             data-testid="replay-ended-state"
-            className={`crypt-panel-engraved rounded-2xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-[var(--state-risen-border)] ${
+            className={`w-full crypt-panel-engraved rounded-2xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-[var(--state-risen-border)] text-left ${
               reducedMotion ? "" : "crypt-enter"
             }`.trim()}
           >
@@ -1071,42 +1087,67 @@ export function ReplayPlayer({
         </div>
       ) : null}
 
-      <div className="max-w-[1600px] mx-auto px-4 sm:px-6">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-          {/* Left column: the unified transport deck (Timeline Scrubber + controls) */}
-          <div className="lg:col-span-5 flex flex-col">
-            {renderTransportDeck()}
-          </div>
+      <div className="mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8 pb-4">
+        <div className="flex flex-col crypt-panel-engraved rounded-2xl bg-[var(--bg-glass)] p-4 overflow-hidden h-[380px] sm:h-[420px]">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[var(--border-hairline)] shrink-0">
+            <div className="flex items-center gap-3">
+              <h2 className="text-xs uppercase tracking-wider text-[var(--fg-ash)]">
+                Event log
+              </h2>
+              <span
+                data-testid="replay-event-count"
+                className="text-xs text-ash tabular-nums"
+              >
+                {stageCursor} / {stageEvents.length}
+              </span>
+            </div>
 
-          {/* Right column: a bounded, scrollable Event log pinned to the left column height */}
-          <div className="lg:col-span-7 relative min-h-[300px] lg:min-h-0">
-            <div className="lg:absolute lg:inset-0 flex flex-col crypt-panel-engraved rounded-2xl bg-[var(--bg-glass)] p-4 overflow-hidden">
-              <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[var(--border-hairline)] shrink-0">
-                <h2 className="text-xs uppercase tracking-wider text-[var(--fg-ash)]">
-                  Event log
-                </h2>
-                <span
-                  data-testid="replay-event-count"
-                  className="text-xs text-ash tabular-nums"
-                >
-                  {stageCursor} / {stageEvents.length}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs uppercase tracking-wider text-dust">
+                  Chapters:
                 </span>
+                {chapterMarkers.map((marker) => (
+                  <button
+                    key={marker.label}
+                    type="button"
+                    onClick={() => {
+                      setIsPlaying(false);
+                      setPlaybackIndex(marker.index);
+                    }}
+                    className={`crypt-btn-ghost crypt-btn-sm rounded-lg text-xs border border-[var(--border-hairline)] bg-[var(--bg-recessed)] text-ash hover:text-[var(--fg-bone)] hover:border-[var(--kiro-purple)] ${
+                      reducedMotion ? "transition-none" : "transition-colors"
+                    }`}
+                  >
+                    {marker.label}
+                  </button>
+                ))}
               </div>
               <div
-                ref={eventLogRef}
-                onMouseEnter={() => setLogHovered(true)}
-                onMouseLeave={() => setLogHovered(false)}
-                onFocusCapture={() => setLogFocused(true)}
-                onBlurCapture={(e) => {
-                  // Only drop the focus interaction when focus truly leaves the log; a
-                  // blur that moves focus to another control inside the log must keep it.
-                  const next = e.relatedTarget as Node | null;
-                  if (next && eventLogRef.current?.contains?.(next)) return;
-                  setLogFocused(false);
-                }}
-                className="flex-1 min-h-0 overflow-y-auto space-y-2.5 pt-2.5 pr-1"
+                data-testid="replay-shortcut-hints"
+                className="hidden md:flex items-center gap-1.5 text-xs text-dust"
               >
-                {visibleItems.map((item, idx) => {
+                {shortcutsDisabled ? (
+                  <span>Shortcuts disabled</span>
+                ) : (
+                  <>
+                    <span className="crypt-kbd">Space</span>
+                    <span>play</span>
+                    <span className="crypt-kbd">←/→</span>
+                    <span>step</span>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="relative flex-1 min-h-0">
+            <div
+              ref={eventLogRef}
+              data-testid="replay-event-log"
+              className="h-full overflow-y-auto space-y-2.5 pt-2.5 pb-8 pr-1"
+            >
+              {visibleItems.map((item, idx) => {
           if (item.type === "gap") {
             const isCurrentGapCursor = idx === visibleItems.length - 1;
             const gapLabel =
@@ -1157,7 +1198,9 @@ export function ReplayPlayer({
                 handleSeekToEventSeq(ev.seq);
               }}
               className={`crypt-panel rounded-2xl p-4 sm:p-5 text-xs space-y-2.5 hover:border-[var(--border-engraved)] overflow-hidden cursor-pointer ${
-                isCurrentCursor ? "is-cursor" : ""
+                isCurrentCursor
+                  ? "is-cursor border-[var(--candle-flame)] bg-[var(--bg-slab-hover)]"
+                  : ""
               } ${
                 reducedMotion ? "transition-none" : "crypt-card-interactive transition-colors"
               }`}
@@ -1267,11 +1310,17 @@ export function ReplayPlayer({
             </div>
           );
                 })}
-              </div>
             </div>
+            <div
+              aria-hidden="true"
+              data-testid="replay-log-fade"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-[var(--bg-slab)] to-transparent"
+            />
           </div>
         </div>
       </div>
+
+      {renderTransportBar()}
     </div>
   );
 }

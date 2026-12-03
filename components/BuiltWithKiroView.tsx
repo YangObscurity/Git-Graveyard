@@ -35,7 +35,7 @@ export function BuiltWithKiroView({ bundle }: BuiltWithKiroViewProps) {
 
   return (
     <div
-      className="space-y-8 font-mono"
+      className="space-y-8"
       data-testid="built-with-kiro-view"
       data-ui-element="built-with-kiro-view"
       data-ui-state="populated"
@@ -50,11 +50,11 @@ export function BuiltWithKiroView({ bundle }: BuiltWithKiroViewProps) {
               <h1 className="font-serif-ritual text-3xl md:text-4xl font-bold tracking-tight text-bone">
                 Built with Kiro
               </h1>
-              <p className="text-xs md:text-sm text-parchment max-w-2xl">
+              <p className="text-[13px] md:text-sm text-parchment max-w-2xl">
                 Real build and runtime evidence, generated from files and recorded
                 runs. A section with no source file says None found.
               </p>
-              <p className="text-xs text-ash">{KIRO_ROLE_SENTENCE}</p>
+              <p className="text-[13px] text-ash">{KIRO_ROLE_SENTENCE}</p>
             </div>
           </div>
           <nav className="flex flex-wrap items-center gap-2 text-xs">
@@ -86,7 +86,7 @@ export function BuiltWithKiroView({ bundle }: BuiltWithKiroViewProps) {
           <h2 className="text-base font-bold text-bone">
             How Kiro built and runs this
           </h2>
-          <span className="crypt-kiro">
+          <span className="crypt-kiro font-mono">
             <StateGlyph family="kiro" variant="session" />
             <span>
               {build?.generatedFromSha
@@ -96,7 +96,7 @@ export function BuiltWithKiroView({ bundle }: BuiltWithKiroViewProps) {
           </span>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 text-[13px]">
           <div className="crypt-well rounded-xl p-4 space-y-1">
             <div className="flex items-center gap-1.5 text-ash font-semibold">
               <StateGlyph family="kiro" variant="spec" />
@@ -105,7 +105,7 @@ export function BuiltWithKiroView({ bundle }: BuiltWithKiroViewProps) {
             <div className="text-xl font-bold text-bone tabular-nums">
               {build?.specs.length ?? 0}
             </div>
-            <div className="text-xs text-dust">.kiro/specs</div>
+            <div className="text-xs font-mono text-dust">.kiro/specs</div>
           </div>
 
           <div className="crypt-well rounded-xl p-4 space-y-1">
@@ -116,7 +116,7 @@ export function BuiltWithKiroView({ bundle }: BuiltWithKiroViewProps) {
             <div className="text-xl font-bold text-bone tabular-nums">
               {build?.steering.length ?? 0}
             </div>
-            <div className="text-xs text-dust">.kiro/steering</div>
+            <div className="text-xs font-mono text-dust">.kiro/steering</div>
           </div>
 
           <div className="crypt-well rounded-xl p-4 space-y-1">
@@ -127,7 +127,7 @@ export function BuiltWithKiroView({ bundle }: BuiltWithKiroViewProps) {
             <div className="text-xl font-bold text-bone tabular-nums">
               {build?.hooks.length ?? 0}
             </div>
-            <div className="text-xs text-dust">.kiro/hooks</div>
+            <div className="text-xs font-mono text-dust">.kiro/hooks</div>
           </div>
 
           <div className="crypt-well rounded-xl p-4 space-y-1">
@@ -139,7 +139,7 @@ export function BuiltWithKiroView({ bundle }: BuiltWithKiroViewProps) {
               {sessionCount}
             </div>
             <div className="text-xs text-dust">
-              recorded runs &amp; public/kiro-evidence.json
+              recorded runs &amp; <span className="font-mono">public/kiro-evidence.json</span>
             </div>
           </div>
         </div>
@@ -148,7 +148,7 @@ export function BuiltWithKiroView({ bundle }: BuiltWithKiroViewProps) {
       {missingSections.length > 0 && (
         <p
           data-testid="built-with-kiro-missing-sources"
-          className="crypt-notice crypt-notice--wait rounded-2xl p-4 text-xs text-[var(--state-wait-fg)]"
+          className="crypt-notice crypt-notice--wait rounded-2xl p-4 text-[13px] text-[var(--state-wait-fg)]"
         >
           None found: {missingSections.join(", ")}.
         </p>
