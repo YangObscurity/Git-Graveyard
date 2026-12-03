@@ -5,6 +5,7 @@
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { isBonesetterWritablePath } from "../agents/bonesetter";
 import {
   CLAUDE_OPUS_5_5_MODEL_ID,
   MODEL_TIER_OPUS,
@@ -699,9 +700,9 @@ export function synthesizeDefaultPact(options: PactPlannerOptions): {
     packageManager === "poetry" ||
     /\b(?:pytest|unittest)\b/i.test(recordedTestCmd);
   const defaultManifestFile = isPython ? "requirements.txt" : "package.json";
-  const defaultSourceFile = isPython ? "setup.py" : "index.js";
+  const defaultSourceFile = isPython ? "main.py" : "index.js";
   const defaultAcceptCmd = isPython
-    ? recordedTestCmd && /\b(?:pytest|unittest|python)\b/i.test(recordedTestCmd)
+    ? recordedTestCmd && /\b(?:pytest|unittest|python3?)\b/i.test(recordedTestCmd)
       ? recordedTestCmd.replace(/^python(?=\s)/, "python3")
       : "python3 -m unittest"
     : "npm test";
@@ -710,21 +711,25 @@ export function synthesizeDefaultPact(options: PactPlannerOptions): {
 
   for (const f of rawFailures) {
     const id = `T${taskCounter++}`;
-    const ruleId = (f.ruleId as RuleId) ?? "M1";
+    const rawRule = typeof f.ruleId === "string" ? f.ruleId.trim() : "";
+    const ruleId = /^M[1-6]$/.test(rawRule) ? (rawRule as RuleId) : undefined;
+    const stage =
+      typeof f.stage === "string"
+        ? f.stage
+        : typeof f.step === "string"
+          ? f.step
+          : undefined;
     const rawFile =
-      (f.file as string | undefined) ?? (f.ref as string | undefined);
-    const file =
-      rawFile ?? (ruleId === "M1" ? defaultManifestFile : defaultSourceFile);
+      (typeof f.file === "string" && !f.file.startsWith("cmd:") ? f.file : undefined) ??
+      (typeof f.ref === "string" && !f.ref.startsWith("cmd:") ? f.ref : undefined);
+    const defaultForFailure =
+      stage === "install" || stage === "retry" ? defaultManifestFile : defaultSourceFile;
+    const file = rawFile ?? defaultForFailure;
     const desc =
       (f.description as string | undefined) ??
       (f.message as string | undefined) ??
-      `Fix ${ruleId} failure in ${file}`;
-    const isBonesetter =
-      ruleId === "M1" ||
-      file.endsWith("package.json") ||
-      file.endsWith("requirements.txt") ||
-      file.endsWith("pyproject.toml") ||
-      file.endsWith("setup.py");
+      `Fix ${ruleId ?? stage ?? "test"} failure in ${file}`;
+    const isBonesetter = isBonesetterWritablePath(file);
     const role: PactRole = isBonesetter ? "bonesetter" : "soul-stitcher";
     const depends = taskCounter > 2 ? [`T${taskCounter - 2}`] : [];
 
@@ -742,8 +747,8 @@ export function synthesizeDefaultPact(options: PactPlannerOptions): {
       hard: false,
       hardFlag: false,
       hardRaw: "no",
-      ruleIds: [ruleId],
-      rules: [ruleId],
+      ruleIds: ruleId ? [ruleId] : [],
+      rules: ruleId ? [ruleId] : [],
       line: taskCounter,
     });
   }
