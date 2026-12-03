@@ -4515,3 +4515,43 @@ describe("teardownBoxes: real DockerCloudSandboxBackend list failure propagation
 });
 
 
+describe("DockerCloudSandboxBackend: host worktree cwd mapping", () => {
+  it("maps the bound host worktree cwd onto /workspace and passes others through", async () => {
+    const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), "gg-cwd-map-"));
+    try {
+      const client = new FakeCloudClient();
+      const backend = makeBackend(client, allProbesPass());
+      // A sandbox bound to hostDir mirrors the host directory at /workspace.
+      const box = await backend.create({
+        idempotencyKey: "cwd-map",
+        image: PINNED_IMAGE,
+        workspace: { mode: "bind", hostPath: hostDir, mountAt: "/workspace" },
+      });
+
+      // The host worktree root maps onto the sandbox mount root.
+      await box.run({ argv: ["node", "--version"], cwd: hostDir });
+      assert.equal(client.execCalls.at(-1)?.options?.cwd, "/workspace");
+
+      // A host subdirectory maps onto the matching sandbox subpath.
+      await box.run({
+        argv: ["npm", "test"],
+        cwd: path.join(hostDir, "packages", "app"),
+      });
+      assert.equal(
+        client.execCalls.at(-1)?.options?.cwd,
+        "/workspace/packages/app"
+      );
+
+      // A cwd already inside /workspace is forwarded unchanged.
+      await box.run({ argv: ["ls"], cwd: "/workspace/sub" });
+      assert.equal(client.execCalls.at(-1)?.options?.cwd, "/workspace/sub");
+
+      // A cwd outside the bound host worktree is forwarded unchanged.
+      await box.run({ argv: ["pwd"], cwd: "/tmp" });
+      assert.equal(client.execCalls.at(-1)?.options?.cwd, "/tmp");
+    } finally {
+      fs.rmSync(hostDir, { recursive: true, force: true });
+    }
+  });
+});
+
