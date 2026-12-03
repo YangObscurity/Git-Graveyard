@@ -29,6 +29,7 @@ import { getRequiredBrokerSettings } from "../supervisor/fixtures";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { CLAUDE_SONNET_5_5_MODEL_ID } from "../../lib/supervisor/model-allowlist";
+import { RunOrchestrator } from "../../lib/orchestrator/run-orchestrator";
 
 /**
  * Minimal injectable child process for exercising a headless turn through a
@@ -592,6 +593,50 @@ describe("RuntimeHost and Shared Singletons", () => {
       assert.equal(data.question, "Proceed?");
       assert.deepEqual(data.options, ["go", "stop"]);
     } finally {
+      await host.shutdown({ closeStores: true });
+    }
+  });
+
+  it("12. RunOrchestrator respects process.env.RUNS_DIR when options.runsDir is omitted", async () => {
+    const eventStore = new EventStore(":memory:");
+    const runStore = new RunStore(":memory:");
+    const logStore = new LogStore({ inMemory: true });
+
+    const host = createRuntimeHost({
+      eventStore,
+      runStore,
+      logStore,
+      skipReconcile: true,
+    });
+
+    const tmpRunsDir = makeTmpDir("orchestrator-runs-dir-");
+    const explicitDir = makeTmpDir("orchestrator-explicit-dir-");
+    const origEnv = process.env.RUNS_DIR;
+
+    try {
+      process.env.RUNS_DIR = tmpRunsDir;
+      const orchestrator = new RunOrchestrator({ host });
+      assert.equal(orchestrator.runsDir, path.resolve(tmpRunsDir));
+
+      const explicit = new RunOrchestrator({
+        host,
+        runsDir: explicitDir,
+      });
+      assert.equal(explicit.runsDir, path.resolve(explicitDir));
+
+      delete process.env.RUNS_DIR;
+      const fallback = new RunOrchestrator({ host });
+      assert.equal(fallback.runsDir, path.resolve("output"));
+
+      process.env.RUNS_DIR = "   ";
+      const blankFallback = new RunOrchestrator({ host });
+      assert.equal(blankFallback.runsDir, path.resolve("output"));
+    } finally {
+      if (origEnv !== undefined) {
+        process.env.RUNS_DIR = origEnv;
+      } else {
+        delete process.env.RUNS_DIR;
+      }
       await host.shutdown({ closeStores: true });
     }
   });
