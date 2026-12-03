@@ -208,7 +208,7 @@ describe("RunOrchestrator defaultFinalCheckRunner: Python & empty repos", () => 
       "-r",
       "requirements-dev.txt",
     ]);
-    assert.deepEqual(calls[1].argv, ["python", "-m", "pytest"]);
+    assert.deepEqual(calls[1].argv, ["python3", "-m", "pytest"]);
     for (const call of calls) {
       assert.deepEqual(call.env, BOX_COMMAND_ENV);
     }
@@ -281,7 +281,7 @@ describe("RunOrchestrator defaultFinalCheckRunner: Python & empty repos", () => 
     const calls: RecordedCall[] = [];
     const specs: SandboxSpec[] = [];
     const backend = createFakeSandboxBackend(calls, specs, (argv) =>
-      argv[0] === "python" ? 5 : 0
+      argv[0] === "python3" ? 5 : 0
     );
     const { orchestrator, runStore } = setupOrchestrator(
       tmp,
@@ -302,7 +302,7 @@ describe("RunOrchestrator defaultFinalCheckRunner: Python & empty repos", () => 
 
     assert.equal(calls.length, 2);
     assert.deepEqual(calls[1].argv, [
-      "python",
+      "python3",
       "-m",
       "unittest",
       "discover",

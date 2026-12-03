@@ -583,6 +583,27 @@ export function assertArgvArray(payload: unknown): asserts payload is string[] {
 }
 
 /**
+ * Rewrites a leading bare `"python"` executable to `"python3"` when running
+ * on the default Docker Cloud `shell` kit (i.e. no explicit custom `image` is
+ * set). Production's `shell` kit is Debian with `python3` only, so an exec of
+ * `python` is rejected with HTTP 400 `invalidArgument`.
+ *
+ * Leaves `python3`, `python2`, `python3.x`, explicit paths like
+ * `/usr/bin/python`, other executables like `pip`, and any command targeting an
+ * explicit custom `image` untouched.
+ */
+export function normalizeKitArgv(
+  argv: readonly string[],
+  image?: string
+): string[] {
+  const hasExplicitImage = typeof image === "string" && image.trim().length > 0;
+  if (!hasExplicitImage && argv[0] === "python") {
+    return ["python3", ...argv.slice(1)];
+  }
+  return [...argv];
+}
+
+/**
  * A Docker Cloud sandbox. Commands run strictly as argv arrays; root/uid 0 is
  * rejected. When probe P16 reports unseparated stderr, the merged stream is
  * exposed via separateStderr: false.
@@ -631,12 +652,16 @@ export class DockerCloudSandbox implements Sandbox {
     await this.beforeExec?.(this.id);
 
     const cwd = this.mapCwd ? this.mapCwd(this.id, req.cwd) : req.cwd;
-    const outcome = await this.client.exec(this.id, argv, {
-      cwd,
-      env: req.env,
-      timeoutMs: req.timeoutMs,
-      maxOutputBytes: req.maxOutputBytes,
-    });
+    const outcome = await this.client.exec(
+      this.id,
+      normalizeKitArgv(argv, this.spec.image),
+      {
+        cwd,
+        env: req.env,
+        timeoutMs: req.timeoutMs,
+        maxOutputBytes: req.maxOutputBytes,
+      }
+    );
 
     const chunks: ExecChunk[] = outcome.chunks.map((c) => ({
       seq: c.seq,
@@ -677,12 +702,16 @@ export class DockerCloudSandbox implements Sandbox {
     await this.beforeExec?.(this.id);
 
     const cwd = this.mapCwd ? this.mapCwd(this.id, req.cwd) : req.cwd;
-    const outcome = await this.client.exec(this.id, argv, {
-      cwd,
-      env: req.env,
-      timeoutMs: req.timeoutMs,
-      maxOutputBytes: req.maxOutputBytes,
-    });
+    const outcome = await this.client.exec(
+      this.id,
+      normalizeKitArgv(argv, this.spec.image),
+      {
+        cwd,
+        env: req.env,
+        timeoutMs: req.timeoutMs,
+        maxOutputBytes: req.maxOutputBytes,
+      }
+    );
 
     const result: ExecResult & { separateStderr: boolean } = {
       logRef: outcome.logRef,
