@@ -385,3 +385,79 @@ describe("WP-UXD-D C02: ExhumeView makes the certificate the card", () => {
   });
 });
 
+describe("WP-PR86-FIX2: install banner favors the final retry failure", () => {
+  it("shows the retry failure excerpt in install-failure-primary when both install and retry fail", () => {
+    const html = render(
+      <DeathCertificateView
+        certificate={makeCert({
+          healthy: false,
+          install: {
+            step: "install",
+            command: "npm ci",
+            status: "failed",
+            exitCode: 1,
+            errorExcerpt:
+              "npm ERR! code ENOTFOUND\ngetaddrinfo ENOTFOUND registry.npmjs.org",
+          },
+          retry: {
+            step: "retry",
+            command: "npm install",
+            status: "failed",
+            exitCode: 1,
+            errorExcerpt:
+              "EACCES: permission denied, open '/usr/lib/node_modules/.cache'",
+          },
+          build: { step: "build", command: "npm run build", status: "not run" },
+          test: { step: "test", command: "npm test", status: "not run" },
+          failureClasses: ["install_failed", "install_retry_failed"],
+          failures: [
+            {
+              step: "install",
+              class: "install_failed",
+              message: "ENOTFOUND registry.npmjs.org",
+              excerpt:
+                "npm ERR! code ENOTFOUND\ngetaddrinfo ENOTFOUND registry.npmjs.org",
+            },
+            {
+              step: "retry",
+              class: "install_retry_failed",
+              message: "EACCES permission denied",
+              excerpt:
+                "EACCES: permission denied, open '/usr/lib/node_modules/.cache'",
+            },
+          ],
+        })}
+        runId="run-1"
+      />
+    );
+
+    const bannerIdx = html.indexOf('data-testid="install-failure-primary"');
+    assert.ok(bannerIdx >= 0, "the install-failure banner renders");
+    const bannerOpenStart = html.lastIndexOf("<div", bannerIdx);
+    assert.ok(bannerOpenStart >= 0);
+    let depth = 0;
+    let bannerCloseIdx = -1;
+    const divRe = /<\/?div\b/g;
+    divRe.lastIndex = bannerOpenStart;
+    let divMatch: RegExpExecArray | null;
+    while ((divMatch = divRe.exec(html)) !== null) {
+      if (divMatch[0] === "<div") depth += 1;
+      else depth -= 1;
+      if (depth === 0) {
+        bannerCloseIdx = divMatch.index;
+        break;
+      }
+    }
+    assert.ok(bannerCloseIdx > bannerIdx);
+    const bannerHtml = html.slice(bannerOpenStart, bannerCloseIdx);
+    assert.ok(
+      bannerHtml.includes("EACCES: permission denied"),
+      "the final retry failure excerpt is shown in the primary banner"
+    );
+    assert.ok(
+      !bannerHtml.includes("ENOTFOUND registry.npmjs.org"),
+      "the first install failure excerpt is not shown as the primary excerpt"
+    );
+  });
+});
+

@@ -197,7 +197,8 @@ export function DeathCertificateView({
   const failureClassChips = failureClasses.map((fc) => (
     <StatusPill key={fc} testId="failure-class-chip" tone="crimson" label={fc} />
   ));
-  const primaryFailure = failures[0];
+  const primaryFailure =
+    failures.find((f) => f.step === finalInstallRow?.step) ?? failures[0];
   const primaryErrorText =
     primaryFailure?.excerpt ||
     finalInstallRow?.errorExcerpt ||

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { StateGlyph } from "./ui/StateGlyph";
 import { StatusPill, type StatusPillProps } from "./ui/StatusPill";
 
@@ -43,6 +43,12 @@ export function CommandRow({ row, onViewOutput }: CommandRowProps) {
   // The inline error summary is clamped to its first lines; the full text stays
   // available behind "View output".
   const [errorOpen, setErrorOpen] = useState(false);
+  // On narrow viewports a short-looking summary can still overflow its clamp
+  // (e.g. a single 150-char CJK line with no newlines). Measure the clamped span
+  // so we can surface the expand toggle even when the text isn't "long" by
+  // character count.
+  const summaryRef = useRef<HTMLSpanElement | null>(null);
+  const [summaryOverflows, setSummaryOverflows] = useState(false);
 
   const statusLower = String(row.status || "").toLowerCase();
   const isRunning = statusLower === "running";
@@ -148,6 +154,24 @@ export function CommandRow({ row, onViewOutput }: CommandRowProps) {
     plainErrorMessage && (/\r?\n/.test(plainErrorMessage) || plainErrorMessage.length > 160)
   );
 
+  // Measure the clamped summary span. When the user has already expanded it we
+  // skip measuring (the toggle stays visible); otherwise we detect overflow that
+  // character-count heuristics miss and reveal the "Show full output" toggle.
+  useEffect(() => {
+    if (errorOpen || !plainErrorMessage) return;
+    const el = summaryRef.current;
+    if (!el) return;
+    const checkOverflow = () =>
+      setSummaryOverflows(el.scrollHeight > el.clientHeight + 1);
+    checkOverflow();
+    if (typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver(checkOverflow);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    return;
+  }, [plainErrorMessage, errorOpen]);
+
   return (
     <div
       data-testid="command-row"
@@ -246,10 +270,10 @@ export function CommandRow({ row, onViewOutput }: CommandRowProps) {
           <StateGlyph family="fail" />
           <div className="min-w-0">
             <span className="font-semibold block mb-0.5">Execution Finding:</span>
-            <span className={errorOpen ? "" : "line-clamp-3"}>
+            <span ref={summaryRef} className={errorOpen ? "" : "line-clamp-3"}>
               {plainErrorMessage}
             </span>
-            {errorIsLong && (
+            {(errorOpen || errorIsLong || summaryOverflows) && (
               <button
                 type="button"
                 onClick={() => setErrorOpen((value) => !value)}

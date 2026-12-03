@@ -128,9 +128,19 @@ describe("WP-UXD-F: ReplayPlayer shared grid, sticky transport bar, ended banner
     assert.ok(mapHtml.includes("flex flex-wrap items-center gap-2 min-w-0 max-w-full"));
 
     const stageHtml = render(
-      <ReplayStage events={REPLAY_STAGE_MULTI_TASK_EVENTS} reducedMotion />
+      <ReplayStage
+        events={REPLAY_STAGE_MULTI_TASK_EVENTS}
+        reducedMotion
+        defaultPinnedSkeletonId="skel-very-long-id"
+      />
     );
-    assert.ok(stageHtml.includes("flex flex-wrap items-center gap-2 min-w-0 max-w-full"));
+    const pinIndicatorTag = stageHtml.match(
+      /<div[^>]*data-testid="replay-stage-pin-indicator"[^>]*>/
+    );
+    assert.ok(pinIndicatorTag, "ReplayStage renders its own pin indicator");
+    assert.ok(pinIndicatorTag[0].includes("flex-wrap"));
+    assert.ok(pinIndicatorTag[0].includes("min-w-0"));
+    assert.ok(pinIndicatorTag[0].includes("max-w-full"));
   });
 });
 

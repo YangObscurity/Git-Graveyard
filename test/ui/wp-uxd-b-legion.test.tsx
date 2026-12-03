@@ -411,7 +411,10 @@ describe("WP-UXD-B E10: NecromancerChannel scroll fade mask & N-new pill", () =>
     const prevDoc = Object.getOwnPropertyDescriptor(globalThis, "document");
     const prevWin = Object.getOwnPropertyDescriptor(globalThis, "window");
     const prevHtmlEl = Object.getOwnPropertyDescriptor(globalThis, "HTMLElement");
-    const prevAct = (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT;
+    const prevActDesc = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "IS_REACT_ACT_ENVIRONMENT"
+    );
 
     Object.defineProperty(globalThis, "document", { configurable: true, value: fakeDoc });
     Object.defineProperty(globalThis, "window", { configurable: true, value: fakeWin });
@@ -478,10 +481,19 @@ describe("WP-UXD-B E10: NecromancerChannel scroll fade mask & N-new pill", () =>
       await React.act(async () => {
         root.unmount();
       });
-      if (prevDoc) Object.defineProperty(globalThis, "document", prevDoc);
-      if (prevWin) Object.defineProperty(globalThis, "window", prevWin);
-      if (prevHtmlEl) Object.defineProperty(globalThis, "HTMLElement", prevHtmlEl);
-      (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = prevAct;
+      const restorations: Array<[string, PropertyDescriptor | undefined]> = [
+        ["document", prevDoc],
+        ["window", prevWin],
+        ["HTMLElement", prevHtmlEl],
+        ["IS_REACT_ACT_ENVIRONMENT", prevActDesc],
+      ];
+      for (const [key, desc] of restorations) {
+        if (desc) {
+          Object.defineProperty(globalThis, key, desc);
+        } else {
+          delete (globalThis as Record<string, unknown>)[key];
+        }
+      }
     }
   });
 });

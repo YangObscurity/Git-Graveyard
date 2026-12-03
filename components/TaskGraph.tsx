@@ -293,6 +293,10 @@ export function TaskGraph({ tasks, selectedTaskId, onSelectTask }: TaskGraphProp
   const [hoveredTaskId, setHoveredTaskId] = useState<string | null>(null);
   const [containerWidth, setContainerWidth] = useState<number>(DEFAULT_CONTAINER_WIDTH);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  // The empty-graph placeholder has no scrollable container to observe. Track
+  // whether tasks exist so the ResizeObserver attaches once they arrive (a
+  // TaskGraph can mount with tasks=[] and receive them on a later render).
+  const hasTasks = tasks.length > 0;
 
   useEffect(() => {
     const el = containerRef.current;
@@ -305,7 +309,7 @@ export function TaskGraph({ tasks, selectedTaskId, onSelectTask }: TaskGraphProp
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [hasTasks]);
 
   const hasEdges = hasAnyDependencyEdge(tasks);
   const { positioned, width, height, nodeWidth } = layout(tasks, containerWidth);

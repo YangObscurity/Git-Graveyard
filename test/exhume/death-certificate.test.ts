@@ -428,18 +428,78 @@ describe("death-certificate: table formatting and persistence", () => {
       "SSLError with 'Max retries exceeded' must not be classified as network_timeout"
     );
 
-    const netRes = classifyFailures([
+    const econnrefusedRes = classifyFailures([
       {
         step: "install",
-        command: "npm ci",
+        command: "npm ci --ignore-scripts",
         status: "failed",
         exitCode: 1,
-        errorExcerpt: "Error: connect ECONNREFUSED 127.0.0.1:443\nRead timed out\nTemporary failure in name resolution",
+        errorExcerpt: "Error: connect ECONNREFUSED registry.npmjs.org:443",
       },
     ]);
     assert.ok(
-      netRes.failureClasses.includes("network_timeout"),
-      "genuine ECONNREFUSED / Read timed out / Temporary failure in name resolution still classifies as network_timeout"
+      econnrefusedRes.failureClasses.includes("network_timeout"),
+      "Node ECONNREFUSED against registry.npmjs.org classifies as network_timeout"
+    );
+
+    const readTimeoutRes = classifyFailures([
+      {
+        step: "install",
+        command: "pip install numpy",
+        status: "failed",
+        exitCode: 1,
+        errorExcerpt:
+          "HTTPSConnectionPool(host='pypi.org', port=443): Read timed out.",
+      },
+    ]);
+    assert.ok(
+      readTimeoutRes.failureClasses.includes("network_timeout"),
+      "Python Read timed out against pypi.org classifies as network_timeout"
+    );
+
+    const nameResolutionRes = classifyFailures([
+      {
+        step: "install",
+        command: "pip install numpy",
+        status: "failed",
+        exitCode: 1,
+        errorExcerpt:
+          "Temporary failure in name resolution while contacting registry.npmjs.org",
+      },
+    ]);
+    assert.ok(
+      nameResolutionRes.failureClasses.includes("network_timeout"),
+      "Temporary failure in name resolution classifies as network_timeout"
+    );
+
+    const connectionRefusedRes = classifyFailures([
+      {
+        step: "install",
+        command: "pip install numpy",
+        status: "failed",
+        exitCode: 1,
+        errorExcerpt:
+          "HTTPSConnectionPool(host='pypi.org', port=443): Max retries exceeded with url: /simple/numpy/ (Caused by NewConnectionError('<urllib3.connection.HTTPSConnection>: Failed to establish a new connection: [Errno 111] Connection refused'))",
+      },
+    ]);
+    assert.ok(
+      connectionRefusedRes.failureClasses.includes("network_timeout"),
+      "urllib3 NewConnectionError 'Connection refused' classifies as network_timeout"
+    );
+
+    const connectionResetRes = classifyFailures([
+      {
+        step: "install",
+        command: "pip install numpy",
+        status: "failed",
+        exitCode: 1,
+        errorExcerpt:
+          "HTTPSConnectionPool(host='pypi.org', port=443): Max retries exceeded with url: /simple/numpy/ (Caused by ProtocolError('Connection aborted.', ConnectionResetError(104, 'Connection reset by peer')))",
+      },
+    ]);
+    assert.ok(
+      connectionResetRes.failureClasses.includes("network_timeout"),
+      "urllib3 ConnectionResetError 'Connection reset by peer' classifies as network_timeout"
     );
   });
 });
