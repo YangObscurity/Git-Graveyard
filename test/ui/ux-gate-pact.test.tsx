@@ -335,12 +335,14 @@ describe("SignalRuleGroups collapse state", () => {
     assert.ok(html.includes("crypt-chevron"));
   });
 
-  it("keeps empty rule rows without a collapse toggle", () => {
+  it("keeps empty rule groups without a collapse toggle, summarised once", () => {
     const html = render(
       <SignalRuleGroups chipsByRule={{ M1: [] }} ruleIds={["M1"]} />
     );
-    assert.ok(html.includes('data-testid="rule-group-M1"'));
+    assert.ok(html.includes('data-testid="rule-groups-empty"'));
+    assert.ok(html.includes("M1: no signals detected"));
     assert.ok(!html.includes('data-testid="rule-group-toggle-M1"'));
+    assert.ok(!html.includes('data-testid="rule-group-M1"'));
   });
 });
 
