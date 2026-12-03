@@ -25,7 +25,11 @@ export interface SyncTransport {
   /** Reads a file's bytes from the sandbox at the given relative path. */
   readSandboxFile(path: string): Promise<Uint8Array | string>;
   /** Writes bytes to the sandbox at the given relative path. */
-  writeSandboxFile(path: string, data: Uint8Array | string): Promise<void>;
+  writeSandboxFile(
+    path: string,
+    data: Uint8Array | string,
+    options?: { mode?: number }
+  ): Promise<void>;
   /** Lists sandbox file entries (relative paths) under an optional root. */
   listSandboxFiles(root?: string): Promise<SyncFileEntry[]>;
 }
@@ -84,7 +88,17 @@ export async function syncIn(
     try {
       validateSyncFileOrThrow(entry);
       const data = await worktree.readFile(relPath);
-      await transport.writeSandboxFile(relPath, data);
+      const mode =
+        typeof entry === "object" &&
+        entry !== null &&
+        typeof entry.mode === "number"
+          ? entry.mode & 0o777
+          : undefined;
+      if (mode !== undefined) {
+        await transport.writeSandboxFile(relPath, data, { mode });
+      } else {
+        await transport.writeSandboxFile(relPath, data);
+      }
       transferred.push(relPath);
     } catch (err) {
       if (err instanceof SandboxSyncValidationError) {

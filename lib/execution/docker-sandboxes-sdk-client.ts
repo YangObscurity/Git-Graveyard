@@ -791,7 +791,8 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
   async writeFile(
     id: string,
     relPath: string,
-    data: Uint8Array | string
+    data: Uint8Array | string,
+    options?: { mode?: number }
   ): Promise<void> {
     const sandbox = await this.requireSandbox(id);
     const workspaceRoot = await this.resolveWorkspaceRootFor(id, sandbox);
@@ -810,7 +811,13 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
         // Best effort: the write itself surfaces any real failure.
       }
     }
-    await sandbox.files.write(target, data);
+    const mode =
+      typeof options?.mode === "number" ? options.mode & 0o777 : undefined;
+    if (mode !== undefined) {
+      await sandbox.files.write(target, data, { mode });
+    } else {
+      await sandbox.files.write(target, data);
+    }
   }
 
   async removeFile(id: string, relPath: string): Promise<void> {

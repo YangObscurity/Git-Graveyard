@@ -245,7 +245,12 @@ export class FsHostWorktree implements HostWorktree {
         continue;
       }
       if (!stat.isFile()) continue;
-      out.push({ path: childRel, size: stat.size, mtimeMs: stat.mtimeMs });
+      out.push({
+        path: childRel,
+        size: stat.size,
+        mtimeMs: stat.mtimeMs,
+        mode: stat.mode & 0o777,
+      });
     }
   }
 
@@ -517,7 +522,12 @@ export interface DockerCloudClient {
   /** Reads a file from the sandbox by relative path. */
   readFile(id: string, path: string): Promise<Uint8Array | string>;
   /** Writes a file into the sandbox by relative path. */
-  writeFile(id: string, path: string, data: Uint8Array | string): Promise<void>;
+  writeFile(
+    id: string,
+    path: string,
+    data: Uint8Array | string,
+    options?: { mode?: number }
+  ): Promise<void>;
   /** Removes a file from the sandbox by relative path, if supported. */
   removeFile?(id: string, path: string): Promise<void>;
   /** Lists sandbox file entries under an optional root. */
@@ -742,7 +752,7 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
    */
   private readonly syncedFileStates = new Map<
     string,
-    Map<string, { size: number; mtimeMs: number; hash: string }>
+    Map<string, { size: number; mtimeMs: number; hash: string; mode?: number }>
   >();
   /**
    * Paths whose upload/removal may not have completed when a sync step failed or
@@ -858,8 +868,16 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
     return {
       readSandboxFile: (relPath: string) =>
         this.options.client.readFile(id, relPath),
-      writeSandboxFile: (relPath: string, data: Uint8Array | string) =>
-        this.options.client.writeFile(id, relPath, data),
+      writeSandboxFile: (
+        relPath: string,
+        data: Uint8Array | string,
+        options?: { mode?: number }
+      ) =>
+        options?.mode !== undefined
+          ? this.options.client.writeFile(id, relPath, data, {
+              mode: options.mode,
+            })
+          : this.options.client.writeFile(id, relPath, data),
       listSandboxFiles: (root?: string) =>
         this.options.client.listFiles(id, root),
     };
@@ -1001,7 +1019,7 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
 
       const nextStates = new Map<
         string,
-        { size: number; mtimeMs: number; hash: string }
+        { size: number; mtimeMs: number; hash: string; mode?: number }
       >();
 
       const removed: string[] = [];
@@ -1063,11 +1081,20 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
             .createHash("sha256")
             .update(Buffer.from(bytes))
             .digest("hex");
-          nextStates.set(relPath, { size, mtimeMs, hash });
+          const mode =
+            typeof entry.mode === "number" ? entry.mode & 0o777 : undefined;
+          nextStates.set(relPath, { size, mtimeMs, hash, mode });
           const recorded = previous.get(relPath);
           // A path left dirty by a failed earlier step is always re-offered,
-          // even when its hash did not change since that attempt.
-          if (!recorded || recorded.hash !== hash || dirty.has(relPath)) {
+          // even when its hash did not change since that attempt. A POSIX mode
+          // change (e.g. a host `chmod +x`) also forces a re-upload even when
+          // the bytes are byte-for-byte identical.
+          if (
+            !recorded ||
+            recorded.hash !== hash ||
+            recorded.mode !== mode ||
+            dirty.has(relPath)
+          ) {
             touchedPaths.add(relPath);
             const single: HostWorktree = {
               root: host.root,
