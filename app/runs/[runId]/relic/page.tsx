@@ -1,4 +1,5 @@
 import React from "react";
+import { PageShell } from "@/components/ui/PageShell";
 import { RitualStageTransition } from "@/components/ui/RitualStageTransition";
 import { LegionRunHeader } from "@/components/LegionRunHeader";
 import { ReliquaryView } from "@/components/ReliquaryView";
@@ -30,12 +31,12 @@ export default async function RelicPage({ params }: RelicPageProps) {
 
   return (
     <RitualStageTransition>
-    <main className="crypt-page min-h-[calc(100vh-4rem)] bg-transparent text-bone p-4 sm:p-6 md:p-8">
-      <div className="max-w-6xl mx-auto space-y-8">
+    <main className="crypt-page min-h-[calc(100vh-4rem)] bg-transparent text-bone py-5 md:py-6">
+      <PageShell className="space-y-6">
         <LegionRunHeader runId={runId} phase="done" followRun />
         {/* The outcome always comes from the recorded run, never from the URL. */}
         <ReliquaryView runId={runId} servedArtifacts={servedArtifacts} />
-      </div>
+      </PageShell>
     </main>
     </RitualStageTransition>
   );

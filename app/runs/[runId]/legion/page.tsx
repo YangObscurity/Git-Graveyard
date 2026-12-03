@@ -1,4 +1,5 @@
 import React from "react";
+import { PageShell } from "@/components/ui/PageShell";
 import { RitualStageTransition } from "@/components/ui/RitualStageTransition";
 import { LegionDashboard } from "@/components/LegionDashboard";
 
@@ -20,10 +21,10 @@ export default async function LegionPage({
 
   return (
     <RitualStageTransition>
-    <main className="crypt-page min-h-[calc(100vh-4rem)] bg-transparent text-[var(--fg-bone)] p-4 sm:p-6 md:p-8">
-      <div className="max-w-7xl mx-auto space-y-6">
+    <main className="crypt-page min-h-[calc(100vh-4rem)] bg-transparent text-[var(--fg-bone)] py-5 md:py-6">
+      <PageShell className="space-y-6">
         <LegionDashboard runId={runId} isAdmin={isAdmin} />
-      </div>
+      </PageShell>
     </main>
     </RitualStageTransition>
   );

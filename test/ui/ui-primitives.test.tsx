@@ -164,6 +164,6 @@ describe("RecentRuns", () => {
     assert.ok(html.includes('dateTime="2026-11-17T16:45:20.614Z"'));
     assert.ok(html.includes("Nov 17, 2026 · 16:45 UTC"));
     assert.ok(html.includes('data-mascot-role="scribe"'));
-    assert.ok(html.includes("Recorded run"));
+    assert.ok(!html.includes('data-testid="recorded-run-label"'));
   });
 });

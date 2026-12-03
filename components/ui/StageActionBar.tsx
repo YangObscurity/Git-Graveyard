@@ -38,10 +38,15 @@ const TONE_BADGE: Record<StageActionBarTone, string> = {
     "text-[var(--state-idle-fg)] border-[var(--border-engraved)] bg-[rgba(241,236,226,0.06)]",
 };
 
+function stripStepPrefix(stepLabel: string): string {
+  return stepLabel
+    .replace(/^\s*Step\s+\d+\s+of\s+\d+(?:\s*[·\-–—:]\s*)?/i, "")
+    .trim();
+}
+
 /**
  * A calm, single-row guidance bar pinned to the top of a post-start pipeline
- * stage. It answers three questions at a glance: which step is this, what is
- * happening right now, and what the user should do next.
+ * stage. It summarizes the current stage state and what the user should do next.
  */
 export function StageActionBar({
   stepLabel,
@@ -51,19 +56,23 @@ export function StageActionBar({
   secondaryAction,
   testId,
 }: StageActionBarProps) {
+  const stageBadge = stripStepPrefix(stepLabel);
+
   return (
     <div
       data-testid={testId}
       data-ui-element="stage-action-bar"
       data-ui-variant={tone}
-      className={`crypt-panel-engraved rounded-2xl border-l-4 ${TONE_ACCENT[tone]} px-4 py-3.5 sm:px-5 sm:py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3`}
+      className={`crypt-panel-engraved rounded-2xl border-l-4 ${TONE_ACCENT[tone]} px-4 py-2.5 sm:px-5 sm:py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3`}
     >
       <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 min-w-0">
-        <span
-          className={`inline-flex items-center px-2.5 py-1 rounded-full border text-xs font-bold whitespace-nowrap shrink-0 ${TONE_BADGE[tone]}`}
-        >
-          {stepLabel}
-        </span>
+        {stageBadge ? (
+          <span
+            className={`inline-flex items-center px-2.5 py-1 rounded-full border text-xs font-bold whitespace-nowrap shrink-0 ${TONE_BADGE[tone]}`}
+          >
+            {stageBadge}
+          </span>
+        ) : null}
         <span className="text-xs sm:text-sm text-[var(--fg-parchment)] leading-relaxed">
           {statusText}
         </span>
