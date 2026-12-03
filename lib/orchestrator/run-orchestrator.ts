@@ -514,7 +514,13 @@ export class RunOrchestrator extends EventEmitter {
     super();
     this.options = { ...options };
     this.host = options.host ?? getRuntimeHost();
-    this.runsDir = options.runsDir ?? path.resolve("output");
+    const configuredRunsDir =
+      (typeof options.runsDir === "string" && options.runsDir.trim()) ||
+      process.env.RUNS_DIR?.trim() ||
+      "";
+    this.runsDir = configuredRunsDir
+      ? path.resolve(configuredRunsDir)
+      : path.resolve("output");
     this.maxConcurrentRuns =
       typeof options.maxConcurrentRuns === "number" &&
       options.maxConcurrentRuns > 0
