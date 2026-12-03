@@ -5,7 +5,10 @@
 import test, { describe, it, afterEach } from "node:test";
 import * as assert from "node:assert/strict";
 import {
+  DEFAULT_HOST_SYNC_CONCURRENCY,
+  DEFAULT_HOST_SYNC_TIMEOUT_MS,
   DEFAULT_SANDBOX_ENV,
+  MAX_HOST_SYNC_CONCURRENCY,
   DockerCloudSandboxBackend,
   FsHostWorktree,
   normalizeKitArgv,
@@ -4483,8 +4486,10 @@ describe("DockerCloudSandboxBackend: post-timeout background sync", () => {
         client,
         probes: allProbesPass(),
         networkPolicy: buildRunNetworkPolicy("run-post-timeout"),
-        // A tiny timeout so the test finishes in ~25ms rather than 60s.
+        // A tiny timeout and sequential concurrency so a.ts stalls past 25ms
+        // before b.ts is reached in the background.
         syncTimeoutMs: 25,
+        syncConcurrency: 1,
       });
 
       const box = await backend.create({
@@ -5398,6 +5403,254 @@ describe("DockerCloudSandboxBackend.get() attach preserves custom-image python a
     await kitBox!.exec({ argv: ["python", "-V"] });
     const kitCall = client.execCalls.find((c) => c.id === kitCreated.id);
     assert.deepEqual(kitCall?.argv, ["python3", "-V"]);
+  });
+});
+
+describe("DockerCloudSandboxBackend: bounded concurrent host worktree sync", () => {
+  it("uploads nested and root files concurrently within MAX_HOST_SYNC_CONCURRENCY without concurrent mkdir races", async () => {
+    assert.equal(DEFAULT_HOST_SYNC_TIMEOUT_MS, 180_000);
+    assert.equal(DEFAULT_HOST_SYNC_CONCURRENCY, 8);
+    assert.equal(MAX_HOST_SYNC_CONCURRENCY, 32);
+
+    const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), "gg-sync-conc-"));
+    try {
+      const totalRootFiles = 36;
+      for (let i = 0; i < totalRootFiles; i += 1) {
+        fs.writeFileSync(path.join(hostDir, `file-${i}.txt`), `payload-${i}`);
+      }
+      fs.mkdirSync(path.join(hostDir, "pkg", "sub"), { recursive: true });
+      for (let i = 0; i < 8; i += 1) {
+        fs.writeFileSync(path.join(hostDir, "pkg", `mod-${i}.py`), `mod-${i}`);
+      }
+      for (let i = 0; i < 4; i += 1) {
+        fs.writeFileSync(path.join(hostDir, "pkg", "sub", `leaf-${i}.py`), `leaf-${i}`);
+      }
+
+      class MeasuringClient extends FakeCloudClient {
+        inFlight = 0;
+        maxInFlight = 0;
+        createdDirs = new Set<string>();
+        inFlightFirstMkdirs = new Set<string>();
+        concurrentMkdirCollision: string | null = null;
+
+        override async writeFile(
+          id: string,
+          p: string,
+          data: Uint8Array | string,
+          options?: { mode?: number }
+        ): Promise<void> {
+          this.inFlight += 1;
+          this.maxInFlight = Math.max(this.maxInFlight, this.inFlight);
+          const parent = path.posix.dirname(p.replace(/\\/g, "/"));
+          let claimedFirstDir = false;
+          if (parent && parent !== "." && !this.createdDirs.has(parent)) {
+            if (this.inFlightFirstMkdirs.has(parent)) {
+              this.concurrentMkdirCollision = parent;
+            }
+            this.inFlightFirstMkdirs.add(parent);
+            claimedFirstDir = true;
+          }
+          await new Promise((r) => setTimeout(r, 15));
+          try {
+            const res = await super.writeFile(id, p, data, options);
+            if (parent && parent !== ".") {
+              this.createdDirs.add(parent);
+            }
+            return res;
+          } finally {
+            if (claimedFirstDir) {
+              this.inFlightFirstMkdirs.delete(parent);
+            }
+            this.inFlight -= 1;
+          }
+        }
+      }
+
+      const client = new MeasuringClient();
+      const backend = new DockerCloudSandboxBackend({
+        client,
+        probes: allProbesPass(),
+        networkPolicy: buildRunNetworkPolicy("run-concurrent-sync"),
+        syncConcurrency: 500,
+      });
+
+      // Oversized syncConcurrency must be clamped to MAX_HOST_SYNC_CONCURRENCY (32),
+      // while still uploading all 48 nested/root files concurrently without
+      // concurrent same-directory collisions before the first file lands.
+      const box = await backend.create({
+        idempotencyKey: "concurrent-sync",
+        image: PINNED_IMAGE,
+        workspace: { mode: "bind", hostPath: hostDir, mountAt: "/workspace" },
+      });
+
+      assert.equal(client.concurrentMkdirCollision, null);
+      assert.ok(
+        client.maxInFlight > DEFAULT_HOST_SYNC_CONCURRENCY,
+        `expected clamped upload concurrency > ${DEFAULT_HOST_SYNC_CONCURRENCY}, saw maxInFlight=${client.maxInFlight}`
+      );
+      assert.ok(
+        client.maxInFlight <= MAX_HOST_SYNC_CONCURRENCY,
+        `expected maxInFlight <= ${MAX_HOST_SYNC_CONCURRENCY}, got ${client.maxInFlight}`
+      );
+
+      // Default (omitted) syncConcurrency must also run concurrently while
+      // staying bounded within DEFAULT_HOST_SYNC_CONCURRENCY (8).
+      const defaultClient = new MeasuringClient();
+      const defaultBackend = new DockerCloudSandboxBackend({
+        client: defaultClient,
+        probes: allProbesPass(),
+        networkPolicy: buildRunNetworkPolicy("run-concurrent-default"),
+      });
+      await defaultBackend.create({
+        idempotencyKey: "concurrent-sync-default",
+        image: PINNED_IMAGE,
+        workspace: { mode: "bind", hostPath: hostDir, mountAt: "/workspace" },
+      });
+      assert.equal(defaultClient.concurrentMkdirCollision, null);
+      assert.ok(
+        defaultClient.maxInFlight > 1,
+        `expected default concurrent uploads, saw maxInFlight=${defaultClient.maxInFlight}`
+      );
+      assert.ok(
+        defaultClient.maxInFlight <= DEFAULT_HOST_SYNC_CONCURRENCY,
+        `expected default maxInFlight <= ${DEFAULT_HOST_SYNC_CONCURRENCY}, got ${defaultClient.maxInFlight}`
+      );
+      const uploaded = client.files.get(box.id)!;
+      for (let i = 0; i < totalRootFiles; i += 1) {
+        assert.equal(
+          Buffer.from(uploaded.get(`file-${i}.txt`) ?? []).toString(),
+          `payload-${i}`
+        );
+      }
+      for (let i = 0; i < 8; i += 1) {
+        assert.equal(
+          Buffer.from(uploaded.get(`pkg/mod-${i}.py`) ?? []).toString(),
+          `mod-${i}`
+        );
+      }
+      for (let i = 0; i < 4; i += 1) {
+        assert.equal(
+          Buffer.from(uploaded.get(`pkg/sub/leaf-${i}.py`) ?? []).toString(),
+          `leaf-${i}`
+        );
+      }
+    } finally {
+      fs.rmSync(hostDir, { recursive: true, force: true });
+    }
+  });
+
+  it("stops unclaimed worker pulls on upload error, waits for in-flight uploads, and retries cleanly", async () => {
+    const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), "gg-sync-conc-err-"));
+    try {
+      const totalFiles = 12;
+      for (let i = 0; i < totalFiles; i += 1) {
+        fs.writeFileSync(path.join(hostDir, `f${i}.txt`), `v1-${i}`);
+      }
+
+      const deferred = (): { promise: Promise<void>; resolve: () => void } => {
+        let resolve!: () => void;
+        const promise = new Promise<void>((res) => {
+          resolve = res;
+        });
+        return { promise, resolve };
+      };
+
+      class FlakyDeferredClient extends FakeCloudClient {
+        failOnCallIndex: number | null = null;
+        failedPath: string | null = null;
+        deferReads = false;
+        startedPaths: string[] = [];
+        failGate = deferred();
+        peerGate = deferred();
+
+        override async writeFile(
+          id: string,
+          p: string,
+          data: Uint8Array | string,
+          options?: { mode?: number }
+        ): Promise<void> {
+          this.startedPaths.push(p);
+          if (this.deferReads) {
+            if (
+              this.failOnCallIndex !== null &&
+              this.startedPaths.length === this.failOnCallIndex
+            ) {
+              this.failedPath = p;
+              await this.failGate.promise;
+              throw new Error(`simulated upload failure on ${p}`);
+            }
+            await this.peerGate.promise;
+          }
+          return super.writeFile(id, p, data, options);
+        }
+      }
+
+      const client = new FlakyDeferredClient();
+      const backend = new DockerCloudSandboxBackend({
+        client,
+        probes: allProbesPass(),
+        networkPolicy: buildRunNetworkPolicy("run-conc-err"),
+        syncConcurrency: 3,
+      });
+
+      const box = await backend.create({
+        idempotencyKey: "conc-err",
+        image: PINNED_IMAGE,
+        workspace: { mode: "bind", hostPath: hostDir, mountAt: "/workspace" },
+      });
+
+      // Modify all 12 files, reset write tracking, and block the first 3
+      // concurrent uploads so we can verify both unclaimed-pull halting and
+      // waiting for in-flight peer uploads before rejecting.
+      for (let i = 0; i < totalFiles; i += 1) {
+        fs.writeFileSync(path.join(hostDir, `f${i}.txt`), `v2-${i}`);
+      }
+      client.startedPaths.length = 0;
+      client.writtenPaths.length = 0;
+      client.failOnCallIndex = 2;
+      client.deferReads = true;
+
+      let settled = false;
+      const runPromise = box.run({ argv: ["true"] });
+      void runPromise.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        }
+      );
+
+      // Wait until all 3 workers enter writeFile.
+      const deadline = Date.now() + 2_000;
+      while (client.startedPaths.length < 3 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      assert.equal(client.startedPaths.length, 3);
+      assert.ok(client.failedPath !== null);
+
+      // Fail the 2nd upload while the other 2 in-flight uploads remain blocked.
+      client.failGate.resolve();
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(client.startedPaths.length, 3, "no unclaimed worker should pull after error");
+      assert.equal(settled, false, "box.run must wait for remaining in-flight uploads before rejecting");
+
+      // Release remaining in-flight uploads; rejection now settles cleanly.
+      client.peerGate.resolve();
+      await assert.rejects(runPromise, /simulated upload failure on /);
+      assert.ok(client.writtenPaths.length < totalFiles);
+
+      // Heal the failure and run again; every touched/uncommitted file must converge.
+      client.failOnCallIndex = null;
+      client.deferReads = false;
+      await box.run({ argv: ["true"] });
+      const uploaded = client.files.get(box.id)!;
+      for (let i = 0; i < totalFiles; i += 1) {
+        assert.equal(Buffer.from(uploaded.get(`f${i}.txt`) ?? []).toString(), `v2-${i}`);
+      }
+    } finally {
+      fs.rmSync(hostDir, { recursive: true, force: true });
+    }
   });
 });
 
