@@ -1898,6 +1898,59 @@ describe("DockerSandboxesSdkClient: resources casing and timeout mapping", () =>
       (err: unknown) => err === boom
     );
   });
+
+  it("rethrows an invalidArgument error naming the command and working dir, preserving cause", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "invalid-arg",
+      network: { default: "deny", allow: [] },
+    });
+
+    const sandbox = sdk.sandboxes.get(id)!;
+    const rejection = new Error("invalidArgument");
+    sandbox.run = async () => {
+      throw rejection;
+    };
+
+    await assert.rejects(
+      () => client.exec(id, ["python", "-m", "pytest"]),
+      (err: unknown) => {
+        assert.ok(err instanceof Error);
+        const wrapped = err as Error;
+        assert.match(wrapped.message, /"python"/);
+        assert.match(wrapped.message, /invalidArgument/);
+        assert.match(wrapped.message, /"\/home\/agent\/workspace"/);
+        assert.equal(wrapped.cause, rejection);
+        // Not converted into a fake exit code: it stays a rejection.
+        return true;
+      }
+    );
+  });
+
+  it("treats a string err.code of invalidArgument as an invalid-argument rejection", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "invalid-code",
+      network: { default: "deny", allow: [] },
+    });
+
+    const sandbox = sdk.sandboxes.get(id)!;
+    const rejection = new Error("request failed") as Error & { code?: string };
+    rejection.code = "invalidArgument";
+    sandbox.run = async () => {
+      throw rejection;
+    };
+
+    await assert.rejects(
+      () => client.exec(id, ["python", "-m", "pytest"]),
+      (err: unknown) =>
+        err instanceof Error &&
+        /invalidArgument/.test(err.message) &&
+        (err as Error).cause === rejection
+    );
+  });
 });
 
 describe("DockerSandboxesSdkClient: exec timeout and truncation", () => {

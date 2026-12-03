@@ -247,6 +247,24 @@ function isNotFoundError(err: unknown): boolean {
   return /not\s*found/i.test((err as Error).message ?? "");
 }
 
+/**
+ * True when an SDK/transport error signals that Docker Cloud rejected the
+ * request as an invalid argument (HTTP 400 / `invalidArgument`). This is how a
+ * run naming an executable absent from the sandbox (Debian ships `python3`, not
+ * `python`) or an invalid working directory surfaces. Matched case-insensitively
+ * on `err.message`, and on a string `err.code` when present.
+ */
+function isInvalidArgumentError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const rec = err as Record<string, unknown>;
+  const message = typeof rec.message === "string" ? rec.message : "";
+  if (/invalidargument/i.test(message)) return true;
+  if (typeof rec.code === "string" && /invalidargument/i.test(rec.code)) {
+    return true;
+  }
+  return false;
+}
+
 /** Resolves a workspace-relative path to its absolute sandbox path. */
 function resolveWorkspacePath(
   relPath: string,
@@ -738,6 +756,14 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
           stderrTail: "",
           logRef: `${id}:exec`,
         };
+      }
+      if (isInvalidArgumentError(err)) {
+        const workDir = runOptions.workingDir ?? "";
+        throw new Error(
+          `Docker Cloud rejected the command "${argv[0]}" (invalidArgument). ` +
+            `The executable may not exist in this sandbox (the default shell kit has python3, not python) or the working directory "${workDir}" is invalid.`,
+          { cause: err }
+        );
       }
       throw err;
     }
