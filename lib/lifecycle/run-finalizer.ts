@@ -243,7 +243,7 @@ export async function resolveRunBoxIds(
 
   // 4. If no explicit boxes found, use standard conventions: runbox-<runId> and auditbox-<runId>
   // Skip synthetic local container names on cloud-sandbox backends, whose IDs come from list({ runId }) or explicit handles.
-  const backendKind = (backend as { kind?: string } | null | undefined)?.kind;
+  const backendKind = backend?.kind;
   if (ids.size === 0 && backendKind !== "docker-cloud-sandbox") {
     ids.add(`runbox-${runId}`);
     ids.add(`auditbox-${runId}`);
@@ -272,8 +272,11 @@ export async function resolveRunBoxIds(
           }
         }
       }
-    } catch (_err) {
-      // Best-effort list discovery
+    } catch (err) {
+      if (backendKind === "docker-cloud-sandbox") {
+        throw err;
+      }
+      // Best-effort list discovery for non-cloud backends
     }
   }
 

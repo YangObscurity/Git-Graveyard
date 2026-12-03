@@ -4447,4 +4447,46 @@ describe("teardownBoxes: cloud-sandbox backends skip synthetic local names", () 
   });
 });
 
+describe("teardownBoxes: real DockerCloudSandboxBackend list failure propagation", () => {
+  it("rejects instead of silently returning [] when the cloud backend's listSandboxes throws", async () => {
+    class FailingListClient extends FakeCloudClient {
+      override async listSandboxes(): Promise<
+        Array<{ id: string; labels?: Record<string, string> }>
+      > {
+        throw new Error("cloud list unavailable");
+      }
+    }
+    const client = new FailingListClient();
+    const backend = new DockerCloudSandboxBackend({
+      client,
+      probes: allProbesPass(),
+      networkPolicy: buildRunNetworkPolicy("run-list-err"),
+    });
+
+    await assert.rejects(
+      () => teardownBoxes(backend, "run-list-err"),
+      (err: unknown) =>
+        err instanceof Error && /cloud list unavailable/.test(err.message)
+    );
+    // The failing list must not fall through to any synthetic teardown.
+    assert.deepEqual(client.destroyed, []);
+  });
+
+  it("resolves to [] without destroying synthetic names when listSandboxes is empty", async () => {
+    const client = new FakeCloudClient();
+    const backend = new DockerCloudSandboxBackend({
+      client,
+      probes: allProbesPass(),
+      networkPolicy: buildRunNetworkPolicy("run-empty"),
+    });
+
+    const result = await teardownBoxes(backend, "run-empty");
+
+    assert.deepEqual(result, []);
+    assert.ok(!client.destroyed.includes("runbox-run-empty"));
+    assert.ok(!client.destroyed.includes("auditbox-run-empty"));
+    assert.deepEqual(client.destroyed, []);
+  });
+});
+
 
