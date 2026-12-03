@@ -265,24 +265,24 @@ test.describe("UX Transitions, Interactive Controls & Reduced Motion", () => {
 
     await page.goto("/replay/live-gulp-plumber-t40");
     const stagePanel = page.getByTestId("replay-stage-panel");
-    const timeline = stagePanel.getByTestId("replay-timeline");
+    // ReplayStage no longer renders a duplicate timeline or event panel inside
+    // the stage panel, so the stage and the lower deck share one cursor.
+    await expect(stagePanel.getByTestId("replay-timeline")).toHaveCount(0);
+    await expect(page.getByTestId("event-panel")).toHaveCount(0);
     await expect(page.getByTestId("replay-event-66")).toBeVisible();
     await expect(page.getByTestId("replay-event-66")).toHaveAttribute("data-cursor", "true");
-    await expect(timeline).toContainText("66 of 66");
+    await expect(page.getByTestId("replay-event-count")).toContainText("66 / 66");
 
-    // Clicking an earlier event row jumps the shared cursor and updates EventPanel
+    // Clicking an earlier event row jumps the shared cursor.
     const event10 = page.getByTestId("replay-event-10");
     await event10.getByTestId("event-summary").click();
     await expect(event10).toHaveAttribute("data-cursor", "true");
     await expect(page.getByTestId("replay-event-11")).toHaveCount(0);
-    await expect(timeline).toContainText("10 of 66");
-    await expect(page.getByTestId("event-panel")).toContainText("#10");
-    await expect(page.getByTestId("event-panel-header")).toBeVisible();
-    await expect(page.getByTestId("event-panel-header")).not.toHaveText("");
+    await expect(page.getByTestId("replay-event-count")).toContainText("10 / 66");
 
     // Return cursor to end so all stage plots & roster members are present
     await page.getByTestId("replay-jump-end").click();
-    await expect(timeline).toContainText("66 of 66");
+    await expect(page.getByTestId("replay-event-count")).toContainText("66 / 66");
     await expect(page.getByTestId("replay-event-66")).toHaveAttribute("data-cursor", "true");
 
     // Pin Altar via crypt-altar-pin-btn and unpin with Escape
@@ -480,7 +480,7 @@ test.describe("UX Transitions, Interactive Controls & Reduced Motion", () => {
     const event10 = page.getByTestId("replay-event-10");
     await event10.getByTestId("event-summary").click();
     await expect(event10).toHaveAttribute("data-cursor", "true");
-    await expect(page.getByTestId("replay-timeline")).toContainText("10 of 66");
+    await expect(page.getByTestId("replay-event-count")).toContainText("10 / 66");
 
     const necromancerRow = page.getByTestId("roster-row-necromancer");
     await necromancerRow.click();

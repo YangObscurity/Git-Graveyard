@@ -66,8 +66,8 @@ const POPOVER_EXIT_MS = 150;
  * Hover-leave grace window (ms). The tooltip is portaled to <body> and clamped
  * to the viewport, so it no longer sits in the same hover wrapper as the term.
  * A short grace lets the pointer travel from the term into the tooltip without
- * the popover snapping shut, and is skipped entirely under reduced motion so
- * the dismissal stays deterministic for unit tests.
+ * the popover snapping shut; the timeout re-checks the live hover/focus refs, so
+ * re-entering either the term or the tooltip cancels the dismissal.
  */
 const HOVER_LEAVE_GRACE_MS = 100;
 
@@ -248,7 +248,7 @@ export function GlossedTerm({
     const margin = 8;
     const viewportWidth = window.innerWidth;
     const viewportHeight = window.innerHeight;
-    const clampedMax = Math.max(160, Math.min(320, viewportWidth - 16));
+    const clampedMax = Math.max(0, Math.min(320, viewportWidth - 16));
     // Default: 6px below the anchor. Flip above only when the below placement
     // would overflow the viewport bottom AND there is room above the anchor.
     let top = a.bottom + 6;
@@ -326,26 +326,18 @@ export function GlossedTerm({
     }
   }
 
-  // Close once the pointer leaves, honouring focus and an explicit dismissal. A
-  // 100ms grace is used only when motion is allowed, so the pointer can cross the
-  // small gap between the term and the fixed-position tooltip; under reduced
-  // motion the dismissal is immediate and deterministic.
+  // Close once the pointer leaves, honouring focus and an explicit dismissal. The
+  // 100ms grace always applies (even under reduced motion) so the pointer can
+  // cross the small gap between the term and the fixed-position tooltip; the
+  // timeout re-checks the live refs so re-entry cancels the dismissal.
   function scheduleHoverClose() {
     if (explicitlyClosedRef.current || hasFocusRef.current) return;
     clearCloseTimer();
-    const matchMediaMatches =
-      typeof window !== "undefined" &&
-      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
-    const appReducedMotion =
-      typeof document !== "undefined" &&
-      document.documentElement.getAttribute("data-ui-reduced-motion") === "true";
-    if (prefersReducedMotion(matchMediaMatches, appReducedMotion)) {
-      openedDuringGestureRef.current = false;
-      setOpen(false);
-      return;
-    }
     closeTimerRef.current = setTimeout(() => {
       closeTimerRef.current = null;
+      if (explicitlyClosedRef.current || hasFocusRef.current || isHoveredRef.current) {
+        return;
+      }
       openedDuringGestureRef.current = false;
       setOpen(false);
     }, HOVER_LEAVE_GRACE_MS);
@@ -363,8 +355,13 @@ export function GlossedTerm({
   }
 
   function handleMouseLeave(event: React.MouseEvent<HTMLElement>) {
-    const next = event.relatedTarget as Node | null;
-    if (next && anchorRef.current?.contains(next)) return;
+    const next = event.relatedTarget;
+    if (
+      next instanceof Node &&
+      (anchorRef.current?.contains(next) || tipRef.current?.contains(next))
+    ) {
+      return;
+    }
     setIsHovered(false);
     scheduleHoverClose();
   }
@@ -378,12 +375,15 @@ export function GlossedTerm({
     setOpen(true);
   }
 
-  function handleTooltipMouseLeave() {
+  function handleTooltipMouseLeave(event: React.MouseEvent<HTMLElement>) {
+    const next = event.relatedTarget;
+    if (next instanceof Node && anchorRef.current?.contains(next)) return;
     setIsHovered(false);
     scheduleHoverClose();
   }
 
   function handleFocus() {
+    clearCloseTimer();
     if (!openRef.current) openedDuringGestureRef.current = true;
     explicitlyClosedRef.current = false;
     setHasFocus(true);
@@ -423,6 +423,14 @@ export function GlossedTerm({
     }
   }
 
+  // Portal capability is resolved after mount so SSR (where `document` is
+  // undefined) and the first client render always agree, avoiding a hydration
+  // mismatch when a `defaultOpen` popover is present.
+  const [canPortal, setCanPortal] = React.useState(false);
+  React.useEffect(() => {
+    setCanPortal(Boolean(document.body));
+  }, []);
+
   if (!isFirstAppearance) {
     // A repeat occurrence normally renders as bare text (no wrapper <span>) so a
     // repeated term never adds a second <span>: the first appearance already owns
@@ -437,7 +445,6 @@ export function GlossedTerm({
   // so it is never clipped by an ancestor's `overflow-hidden` and is clamped into
   // the viewport. During SSR (`document` undefined) it renders inline so
   // renderToStaticMarkup keeps emitting the full tooltip markup.
-  const canPortal = typeof document !== "undefined" && Boolean(document.body);
 
   // The wrapper carries NO bridge padding: toggling the popover never changes its
   // line-box height, so adjacent text and icons never jump vertically.

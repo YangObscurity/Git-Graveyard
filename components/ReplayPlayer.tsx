@@ -1089,7 +1089,7 @@ export function ReplayPlayer({
                   data-testid="replay-event-count"
                   className="text-xs text-ash tabular-nums"
                 >
-                  {visibleItems.length} / {timeline.length}
+                  {stageCursor} / {stageEvents.length}
                 </span>
               </div>
               <div

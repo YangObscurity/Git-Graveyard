@@ -56,7 +56,7 @@ describe("LegionRunHeader: not reported meters", () => {
 });
 
 describe("LegionRunHeader: unified metric cards & collapsible timeline", () => {
-  it("renders all five metric cards in the identical stacked min-h-[76px] layout", () => {
+  it("renders all five metric cards in the identical stacked h-[92px] layout", () => {
     const html = render({
       budgetPercent: 40,
       toolCallsUsed: 3,
@@ -81,16 +81,16 @@ describe("LegionRunHeader: unified metric cards & collapsible timeline", () => {
     assert.equal(
       (
         html.match(
-          /crypt-well rounded-xl p-3 flex flex-col justify-between gap-2 min-h-\[76px\]/g
+          /crypt-well rounded-xl p-3 flex flex-col justify-between gap-1.5 h-\[92px\]/g
         ) ?? []
       ).length,
       5,
       "all five cards share the identical unified class string"
     );
     assert.equal(
-      (html.match(/min-h-\[76px\]/g) ?? []).length,
+      (html.match(/h-\[92px\]/g) ?? []).length,
       5,
-      "all five metric cards carry min-h-[76px]"
+      "all five metric cards carry h-[92px]"
     );
 
     // Label on top, value on a `block` bottom row (tabular, bold).
@@ -117,7 +117,7 @@ describe("LegionRunHeader: unified metric cards & collapsible timeline", () => {
     assert.ok(html.includes(">5<"), "Tool Calls shows the bare usage value");
     assert.ok(html.includes(">3m<"), "Wall Clock shows the bare minutes value");
     assert.ok(
-      (html.match(/min-h-\[76px\]/g) ?? []).length >= 3,
+      (html.match(/h-\[92px\]/g) ?? []).length >= 3,
       "capless meters still use the unified card height"
     );
     assert.ok(html.includes("Credits Meter"));

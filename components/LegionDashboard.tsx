@@ -25,7 +25,7 @@ import { describeOutcome, routes } from "@/lib/ui/run-routes";
 import { useRunStream } from "@/lib/ui/use-run-stream";
 import { ReplayStage } from "@/components/replay/ReplayStage";
 import { Timeline } from "@/components/replay/Timeline";
-import { type ReplayPacing, type ReplaySpeed } from "@/lib/ui/replay-clock";
+import { nextDelayMs, type ReplayPacing, type ReplaySpeed } from "@/lib/ui/replay-clock";
 import { LegionWaitingRoomCard } from "./LegionWaitingRoomCard";
 import { LegionSkeletonCard, type SkeletonData } from "./LegionSkeletonCard";
 import { LegionApprovalCard } from "./LegionApprovalCard";
@@ -179,14 +179,52 @@ export function LegionDashboard({
     setIsFollowingLive(next >= streamEvents.length);
   };
   const handleToggleStagePlay = () => {
-    setIsFollowingLive(false);
-    setStagePlaying((p) => !p);
+    const nextPlaying = !stagePlaying;
+    if (nextPlaying) {
+      setIsFollowingLive(false);
+      if (effectiveStageCursor >= streamEvents.length && streamEvents.length > 0) {
+        setStageCursor(0);
+      }
+      setStagePlaying(true);
+    } else {
+      setStagePlaying(false);
+    }
   };
   const handleJumpLive = () => {
     setStagePlaying(false);
     setIsFollowingLive(true);
     setStageCursor(streamEvents.length);
   };
+
+  // Drive the shared stage cursor while the header Play control is active on a
+  // live run. The timer advances one event at a time using the same replay clock
+  // as autoplay elsewhere; it must not route through handleStageCursorChange or
+  // playback would stop after a single step.
+  useEffect(() => {
+    if (isReplayOrStatic || !stagePlaying) return;
+    if (effectiveStageCursor >= streamEvents.length) {
+      setStagePlaying(false);
+      return;
+    }
+    const delay = Math.max(
+      16,
+      nextDelayMs(streamEvents, effectiveStageCursor, {
+        pacing: stagePacing,
+        speed: stageSpeed,
+      })
+    );
+    const timer = setTimeout(() => {
+      setStageCursor((prev) => Math.min(streamEvents.length, prev + 1));
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [
+    isReplayOrStatic,
+    stagePlaying,
+    effectiveStageCursor,
+    streamEvents,
+    stagePacing,
+    stageSpeed,
+  ]);
 
   // Baseline the snapshot seq after the first loaded snapshot so only live
   // Skeletons raised at seq > mountLastSeqRef animate in.
@@ -1086,11 +1124,11 @@ export function LegionDashboard({
       {hasLiveStage ? (
         <section data-testid="legion-stage" aria-label="Live run stage">
           <ReplayStage
-            key={isDone ? "done" : "live"}
             events={streamEvents}
             live={!isReplayOrStatic}
             hideTimeline={!isReplayOrStatic}
             afterPanesSlot={interactiveWorkspace}
+            isFollowingLive={!isReplayOrStatic ? isFollowingLive : undefined}
             cursor={!isReplayOrStatic ? effectiveStageCursor : undefined}
             onCursorChange={!isReplayOrStatic ? handleStageCursorChange : undefined}
             playing={!isReplayOrStatic ? stagePlaying : undefined}

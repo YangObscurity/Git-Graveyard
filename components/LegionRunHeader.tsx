@@ -582,11 +582,11 @@ function LegionRunHeaderView({
           recorded a value for it; otherwise it is omitted (never an empty box)
           and the one quiet usage line below explains what was not tracked. */}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3 text-xs">
-        <div className="crypt-well rounded-xl p-3 flex flex-col justify-between gap-2 min-h-[76px]">
+        <div className="crypt-well rounded-xl p-3 flex flex-col justify-between gap-1.5 h-[92px]">
           <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider block">
             Run Clock
           </span>
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             <span className="font-mono text-[var(--fg-bone)] text-sm font-bold tabular-nums block">
               {formatClock(elapsedSeconds)}
             </span>
@@ -595,13 +595,13 @@ function LegionRunHeaderView({
 
         {overallBudgetPercent !== null ? (
           <div
-            className="crypt-well rounded-xl p-3 flex flex-col justify-between gap-2 min-h-[76px]"
+            className="crypt-well rounded-xl p-3 flex flex-col justify-between gap-1.5 h-[92px]"
             data-testid="legion-budget-meter"
           >
             <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider block">
               Budget Meter
             </span>
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <span className="font-mono text-[var(--fg-bone)] text-sm font-bold tabular-nums block">
                 {Math.round(overallBudgetPercent)}%
               </span>
@@ -621,11 +621,11 @@ function LegionRunHeaderView({
         ) : null}
 
         {showToolCallsMeter ? (
-          <div className="crypt-well rounded-xl p-3 flex flex-col justify-between gap-2 min-h-[76px]">
+          <div className="crypt-well rounded-xl p-3 flex flex-col justify-between gap-1.5 h-[92px]">
             <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider block">
               Tool Calls Meter
             </span>
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               {toolCallsCap ? (
                 <span className="font-mono text-[var(--fg-bone)] text-sm font-bold tabular-nums block">
                   {toolCallsUsed} / {toolCallsCap}
@@ -653,11 +653,11 @@ function LegionRunHeaderView({
         ) : null}
 
         {showWallClockMeter ? (
-          <div className="crypt-well rounded-xl p-3 flex flex-col justify-between gap-2 min-h-[76px]">
+          <div className="crypt-well rounded-xl p-3 flex flex-col justify-between gap-1.5 h-[92px]">
             <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider block">
               Wall Clock Meter
             </span>
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               {wallClockCapMinutes ? (
                 <span className="font-mono text-[var(--fg-bone)] text-sm font-bold tabular-nums block">
                   {wallClockMinutes}m / {wallClockCapMinutes}m
@@ -685,11 +685,11 @@ function LegionRunHeaderView({
         ) : null}
 
         {showCreditsMeter ? (
-          <div className="crypt-well rounded-xl p-3 flex flex-col justify-between gap-2 min-h-[76px]">
+          <div className="crypt-well rounded-xl p-3 flex flex-col justify-between gap-1.5 h-[92px]">
             <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider block">
               Credits Meter
             </span>
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               {hasCreditsUsage ? (
                 <span className="font-mono text-[var(--fg-bone)] text-sm font-bold tabular-nums block">
                   {creditsText}

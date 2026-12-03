@@ -7,15 +7,18 @@ test.describe("Replay stage (T40 recorded run)", () => {
     await expect(stage).toBeVisible();
     await expect(stage.getByText("T1", { exact: true }).first()).toBeVisible();
     await expect(stage.getByText("Merged", { exact: true }).first()).toBeVisible();
-    await expect(stage.getByTestId("replay-timeline")).toContainText("66 of 66");
+    // ReplayStage no longer renders a duplicate timeline inside the stage panel;
+    // the lower deck owns the single transport.
+    await expect(stage.getByTestId("replay-timeline")).toHaveCount(0);
+    await expect(page.getByTestId("replay-event-count")).toContainText("66 / 66");
 
     // The legacy reset control and the stage timeline drive the same cursor.
     await page.getByTestId("replay-reset").click();
-    await expect(stage.getByTestId("replay-timeline")).toContainText("0 of 66");
+    await expect(page.getByTestId("replay-event-count")).toContainText("0 / 66");
     await expect(page.getByTestId("replay-event-1")).toHaveCount(0);
 
-    await stage.getByTestId("timeline-next").click();
-    await expect(stage.getByTestId("replay-timeline")).toContainText("1 of 66");
+    await page.getByTestId("replay-step-forward").click();
+    await expect(page.getByTestId("replay-event-count")).toContainText("1 / 66");
     await expect(page.getByTestId("replay-event-1")).toBeVisible();
   });
 

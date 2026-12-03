@@ -43,6 +43,12 @@ export interface ReplayStageProps {
   playing?: boolean;
   onPlayingChange?: (nextPlaying: boolean) => void;
   /**
+   * Optional controlled "following live" flag. When provided the parent owns the
+   * follow state, so the stage never yanks a controlled cursor to `total` on its
+   * own as new events stream in.
+   */
+  isFollowingLive?: boolean;
+  /**
    * Optional controlled pacing and speed so Timeline controls stay wired to
    * parent playback timers (e.g., ReplayPlayer).
    */
@@ -103,6 +109,7 @@ export function ReplayStage({
   onCursorChange,
   playing: controlledPlaying,
   onPlayingChange,
+  isFollowingLive: controlledIsFollowingLive,
   pacing: controlledPacing,
   onPacingChange,
   speed: controlledSpeed,
@@ -203,9 +210,13 @@ export function ReplayStage({
       setSpeed(saved);
     }
   }, [setSpeed]);
-  const [isFollowingLive, setIsFollowingLive] = useState<boolean>(
+  const [internalIsFollowingLive, setInternalIsFollowingLive] = useState<boolean>(
     Boolean(live && !autoplayIntro && initialCursor === undefined)
   );
+  const isFollowingLive =
+    controlledIsFollowingLive !== undefined
+      ? controlledIsFollowingLive
+      : internalIsFollowingLive;
   const consumedIntroTriggerRef = useRef<number>(0);
   const [hoveredSkeletonId, setHoveredSkeletonId] = useState<string | null>(
     defaultHoveredSkeletonId
@@ -416,13 +427,13 @@ export function ReplayStage({
       return;
     }
 
-    if (isFollowingLive && total > prevEventsLengthRef.current) {
+    if (!isControlled && isFollowingLive && total > prevEventsLengthRef.current) {
       setCursor(total);
     } else if (cursor > total) {
       setCursor(total);
     }
     prevEventsLengthRef.current = total;
-  }, [total, isFollowingLive, cursor]);
+  }, [total, isControlled, isFollowingLive, cursor]);
 
   // Trigger intro once per distinct positive introTrigger value (waiting until events exist)
   useEffect(() => {
@@ -434,7 +445,7 @@ export function ReplayStage({
       return;
     }
     consumedIntroTriggerRef.current = introTrigger;
-    setIsFollowingLive(false);
+    setInternalIsFollowingLive(false);
     setCursor(0);
     if (preIntroSpeedRef.current === null) {
       preIntroSpeedRef.current = speedRef.current;
@@ -620,14 +631,14 @@ export function ReplayStage({
       setPlaying(false);
       setCursor(clamped);
       if (clamped < total) {
-        setIsFollowingLive(false);
+        setInternalIsFollowingLive(false);
       }
     },
     [total, setCursor, setPlaying]
   );
 
   const handleTogglePlay = useCallback(() => {
-    setIsFollowingLive(false);
+    setInternalIsFollowingLive(false);
     if (introActive) {
       setIntroActive(false);
       setInternalPlaying(false);
@@ -644,7 +655,7 @@ export function ReplayStage({
   const handleJumpLive = useCallback(() => {
     setIntroActive(false);
     setPlaying(false);
-    setIsFollowingLive(true);
+    setInternalIsFollowingLive(true);
     setCursor(total);
   }, [total]);
 

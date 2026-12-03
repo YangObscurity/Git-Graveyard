@@ -404,6 +404,7 @@ interface GlossFakeEvent {
   key?: string;
   target: unknown;
   currentTarget: unknown;
+  relatedTarget?: unknown;
   defaultPrevented: boolean;
   propagationStopped: boolean;
   preventDefault(): void;
@@ -695,13 +696,14 @@ function createGlossDomEnv() {
   function makeEvent(
     type: string,
     target: unknown,
-    opts: { key?: string } = {}
+    opts: { key?: string; relatedTarget?: unknown } = {}
   ): GlossFakeEvent {
     return {
       type,
       key: opts.key,
       target,
       currentTarget: target,
+      relatedTarget: opts.relatedTarget,
       defaultPrevented: false,
       propagationStopped: false,
       preventDefault() {
@@ -713,7 +715,16 @@ function createGlossDomEnv() {
     };
   }
 
-  return { doc, win, makeEvent };
+  // GlossedTerm's hover handlers use `relatedTarget instanceof Node` to decide
+  // whether the pointer merely moved within the term/tooltip pair. Provide the
+  // fake node class as the process-global `Node` so that check resolves here the
+  // same way it does against the browser's real Node.
+  Object.defineProperty(globalThis, "Node", {
+    configurable: true,
+    value: FakeNode,
+  });
+
+  return { doc, win, makeEvent, FakeNode };
 }
 
 describe("GlossedTerm mounted interaction (React 19 createRoot)", () => {
@@ -1024,4 +1035,242 @@ describe("GlossedTerm mounted interaction (React 19 createRoot)", () => {
       }
     }
   });
+  it("keeps hover when the pointer crosses from the term into the portaled tooltip and back onto the anchor", async () => {
+    const { doc, win, makeEvent } = createGlossDomEnv();
+    const prevWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+    const prevDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+    const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    const prevActEnv = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "IS_REACT_ACT_ENVIRONMENT"
+    );
+
+    Object.defineProperty(globalThis, "window", { configurable: true, value: win });
+    Object.defineProperty(globalThis, "document", { configurable: true, value: doc });
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: { userAgent: "node" },
+    });
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", {
+      configurable: true,
+      value: true,
+    });
+
+    let root: ReturnType<typeof import("react-dom/client").createRoot> | null = null;
+    let mounted = false;
+
+    try {
+      const { createRoot } = await import("react-dom/client");
+      const container = doc.createElement("div");
+      doc.body.appendChild(container);
+      root = createRoot(container as unknown as HTMLElement);
+      doc.documentElement.setAttribute("data-ui-reduced-motion", "true");
+
+      await React.act(async () => {
+        root!.render(<GlossedTerm term="Grimoire" defaultOpen />);
+      });
+      mounted = true;
+
+      const term = container.findByAttribute("data-glossed-term", "Grimoire");
+      assert.ok(term, "the glossed term must render");
+      const tip = doc.body.findByAttribute("role", "tooltip");
+      assert.ok(tip, "the open tooltip portals into document.body");
+
+      // Leaving the term but landing inside the tooltip must hold hover open.
+      await React.act(async () => {
+        term.dispatchEvent(makeEvent("mouseout", term, { relatedTarget: tip }));
+      });
+      assert.equal(
+        term.getAttribute("aria-expanded"),
+        "true",
+        "moving from the term into the tooltip must not close the popover"
+      );
+      assert.ok(
+        doc.body.findByAttribute("role", "tooltip"),
+        "the portaled tooltip stays mounted while the pointer is inside it"
+      );
+
+      // Leaving the tooltip but landing back on the anchor must also hold hover.
+      await React.act(async () => {
+        tip.dispatchEvent(makeEvent("mouseout", tip, { relatedTarget: term }));
+      });
+      assert.equal(
+        term.getAttribute("aria-expanded"),
+        "true",
+        "moving back from the tooltip onto the anchor must keep the popover open"
+      );
+      assert.ok(
+        doc.body.findByAttribute("role", "tooltip"),
+        "the tooltip stays mounted after the pointer returns to the anchor"
+      );
+    } finally {
+      if (mounted && root) {
+        await React.act(async () => {
+          root!.unmount();
+        });
+      }
+      if (prevWindow) Object.defineProperty(globalThis, "window", prevWindow);
+      else Reflect.deleteProperty(globalThis, "window");
+      if (prevDocument) Object.defineProperty(globalThis, "document", prevDocument);
+      else Reflect.deleteProperty(globalThis, "document");
+      if (prevNavigator) Object.defineProperty(globalThis, "navigator", prevNavigator);
+      else Reflect.deleteProperty(globalThis, "navigator");
+      if (prevActEnv) {
+        Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", prevActEnv);
+      } else {
+        Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+      }
+    }
+  });
+
+  it("keeps a focused popover open when focus arrives during the hover-leave grace window", async () => {
+    const { doc, win, makeEvent } = createGlossDomEnv();
+    const prevWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+    const prevDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+    const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    const prevActEnv = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "IS_REACT_ACT_ENVIRONMENT"
+    );
+
+    Object.defineProperty(globalThis, "window", { configurable: true, value: win });
+    Object.defineProperty(globalThis, "document", { configurable: true, value: doc });
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: { userAgent: "node" },
+    });
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", {
+      configurable: true,
+      value: true,
+    });
+
+    let root: ReturnType<typeof import("react-dom/client").createRoot> | null = null;
+    let mounted = false;
+
+    try {
+      const { createRoot } = await import("react-dom/client");
+      const container = doc.createElement("div");
+      doc.body.appendChild(container);
+      root = createRoot(container as unknown as HTMLElement);
+      doc.documentElement.setAttribute("data-ui-reduced-motion", "true");
+
+      await React.act(async () => {
+        root!.render(<GlossedTerm term="Necromancer" />);
+      });
+      mounted = true;
+
+      const term = container.findByAttribute("data-glossed-term", "Necromancer");
+      assert.ok(term, "the glossed term must render");
+
+      // Hover opens the popover, then the pointer leaves and starts the grace timer.
+      await React.act(async () => {
+        term.dispatchEvent(makeEvent("mouseover", term));
+      });
+      assert.equal(term.getAttribute("aria-expanded"), "true", "hover opens the popover");
+      await React.act(async () => {
+        term.dispatchEvent(makeEvent("mouseout", term));
+      });
+
+      // Focus lands inside the grace window and must cancel the pending dismissal,
+      // keeping the popover open well past the grace timeout.
+      await React.act(async () => {
+        term.dispatchEvent(makeEvent("focusin", term));
+      });
+      await React.act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 160));
+      });
+
+      assert.equal(
+        term.getAttribute("aria-expanded"),
+        "true",
+        "focus during the hover-leave grace window cancels the dismissal"
+      );
+      assert.ok(
+        doc.body.findByAttribute("role", "tooltip"),
+        "the popover stays mounted after focus lands within the grace window"
+      );
+    } finally {
+      if (mounted && root) {
+        await React.act(async () => {
+          root!.unmount();
+        });
+      }
+      if (prevWindow) Object.defineProperty(globalThis, "window", prevWindow);
+      else Reflect.deleteProperty(globalThis, "window");
+      if (prevDocument) Object.defineProperty(globalThis, "document", prevDocument);
+      else Reflect.deleteProperty(globalThis, "document");
+      if (prevNavigator) Object.defineProperty(globalThis, "navigator", prevNavigator);
+      else Reflect.deleteProperty(globalThis, "navigator");
+      if (prevActEnv) {
+        Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", prevActEnv);
+      } else {
+        Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+      }
+    }
+  });
+
+  it("clamps the portaled tooltip to a sub-176px viewport without forcing a 160px minimum width", async () => {
+    const { doc, win } = createGlossDomEnv();
+    const prevWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+    const prevDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+    const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    const prevActEnv = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "IS_REACT_ACT_ENVIRONMENT"
+    );
+
+    win.innerWidth = 120;
+    Object.defineProperty(globalThis, "window", { configurable: true, value: win });
+    Object.defineProperty(globalThis, "document", { configurable: true, value: doc });
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: { userAgent: "node" },
+    });
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", {
+      configurable: true,
+      value: true,
+    });
+
+    let root: ReturnType<typeof import("react-dom/client").createRoot> | null = null;
+    let mounted = false;
+
+    try {
+      const { createRoot } = await import("react-dom/client");
+      const container = doc.createElement("div");
+      doc.body.appendChild(container);
+      root = createRoot(container as unknown as HTMLElement);
+
+      await React.act(async () => {
+        root!.render(<GlossedTerm term="Grimoire" defaultOpen />);
+      });
+      mounted = true;
+
+      const tip = doc.body.findByAttribute("role", "tooltip");
+      assert.ok(tip, "the open tooltip portals into document.body");
+      assert.equal(
+        tip!.style.maxWidth,
+        "104px",
+        "max width clamps to viewportWidth - 16 (120 - 16 = 104) instead of a 160px floor"
+      );
+      assert.equal(tip!.style.left, "8px", "left still clamps to the 8px margin");
+    } finally {
+      if (mounted && root) {
+        await React.act(async () => {
+          root!.unmount();
+        });
+      }
+      if (prevWindow) Object.defineProperty(globalThis, "window", prevWindow);
+      else Reflect.deleteProperty(globalThis, "window");
+      if (prevDocument) Object.defineProperty(globalThis, "document", prevDocument);
+      else Reflect.deleteProperty(globalThis, "document");
+      if (prevNavigator) Object.defineProperty(globalThis, "navigator", prevNavigator);
+      else Reflect.deleteProperty(globalThis, "navigator");
+      if (prevActEnv) {
+        Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", prevActEnv);
+      } else {
+        Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+      }
+    }
+  });
+
 });

@@ -630,6 +630,24 @@ describe("LegionDashboard live wiring (WP-UI-POLISH-B)", () => {
     );
     assert.ok(!html.includes("timeline-slot-body"), "the collapsed slot body stays hidden");
   });
+
+  it("drives live stage playback with nextDelayMs and never remounts the workspace when the run concludes (source contract)", () => {
+    const src = readSource("components/LegionDashboard.tsx");
+    assert.ok(
+      src.includes("nextDelayMs"),
+      "the live stage playback timer uses the shared replay clock"
+    );
+    assert.ok(
+      src.includes(
+        "setStageCursor((prev) => Math.min(streamEvents.length, prev + 1))"
+      ),
+      "the live play timer advances the stage cursor without stopping playback"
+    );
+    assert.ok(
+      !src.includes('key={isDone ? "done" : "live"}'),
+      "concluding a live run must not remount the workspace through a stage key"
+    );
+  });
 });
 
 describe("ReplayStage, CryptMap, ChannelGraph & Roster: click-to-pin & Escape clear", () => {
@@ -2758,4 +2776,52 @@ describe("Mounted React 19 DOM behavior (createRoot + React.act)", () => {
       "ViewTransition stage cross-fade must enforce zero delay (no 120ms)"
     );
   });
+  it("keeps a controlled cursor put when isFollowingLive is false and the event list grows", async () => {
+    await withMountedEnv(async ({ container, createRoot }) => {
+      const root = createRoot(container as unknown as HTMLElement);
+      const baseEvents = REPLAY_STAGE_MULTI_TASK_EVENTS.slice(0, 3);
+      const grownEvents = REPLAY_STAGE_MULTI_TASK_EVENTS.slice(0, 5);
+      try {
+        await React.act(async () => {
+          root.render(
+            <ReplayStage
+              events={baseEvents}
+              cursor={0}
+              onCursorChange={() => {}}
+              isFollowingLive={false}
+            />
+          );
+        });
+        const readout = container.findByTestId("timeline-readout");
+        assert.ok(readout, "the timeline readout renders");
+        assert.ok(
+          readout!.textContent.includes(`0 of ${baseEvents.length}`),
+          "the controlled cursor starts at 0"
+        );
+
+        // New events stream in; a controlled cursor must never be yanked to the
+        // live tail by the stage's own auto-follow.
+        await React.act(async () => {
+          root.render(
+            <ReplayStage
+              events={grownEvents}
+              cursor={0}
+              onCursorChange={() => {}}
+              isFollowingLive={false}
+            />
+          );
+        });
+        const readoutAfter = container.findByTestId("timeline-readout");
+        assert.ok(
+          readoutAfter!.textContent.includes(`0 of ${grownEvents.length}`),
+          "a controlled cursor with isFollowingLive={false} must not jump to the newest event"
+        );
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+
 });

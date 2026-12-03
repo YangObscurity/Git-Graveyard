@@ -72,7 +72,7 @@ describe("Roster component", () => {
     );
   });
 
-  it("locks the title and status rows to fixed min-heights so Pinned/state toggles never change row height", () => {
+  it("adds min-height classes on title and status rows across Pinned/state toggles", () => {
     const map = buildCryptMap(
       REPLAY_STAGE_MULTI_TASK_EVENTS,
       REPLAY_STAGE_MULTI_TASK_EVENTS.length
