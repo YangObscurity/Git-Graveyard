@@ -499,12 +499,7 @@ export function AdminDashboard({
           <div className="p-1.5 rounded-2xl border border-[var(--spectral-violet-border)] bg-[var(--kiro-purple-soft)]">
             <Mascot role="necromancer" size={36} />
           </div>
-          <div>
-            <div className="text-xs uppercase tracking-[0.2em] text-[var(--fg-ash)] font-semibold">
-              ADMIN
-            </div>
-            <h1 className="font-serif-ritual text-2xl md:text-3xl font-bold text-bone">Admin sign-in</h1>
-          </div>
+          <h1 className="font-serif-ritual text-2xl md:text-3xl font-bold text-bone">Admin sign-in</h1>
         </div>
         <p className="text-sm text-ash">
           Sign in to manage this Git-Graveyard deployment.
@@ -566,7 +561,7 @@ export function AdminDashboard({
           ) : null}
         </form>
         <p className="text-xs text-dust">
-          The token is verified on the server and is never stored in the page.
+          Verified on the server; never stored in the page.
         </p>
       </div>
     );
