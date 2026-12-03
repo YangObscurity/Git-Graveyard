@@ -5,6 +5,7 @@
 import test, { describe, it, afterEach } from "node:test";
 import * as assert from "node:assert/strict";
 import {
+  DEFAULT_SANDBOX_ENV,
   DockerCloudSandboxBackend,
   FsHostWorktree,
   isSensitiveSyncEntry,
@@ -646,6 +647,49 @@ describe("SandboxSpec security rejection and default-deny network", () => {
     // The spec handed to the cloud client carries the resolved default-deny network.
     const sent = client.created[0] as SandboxSpec & { network?: { default?: string } };
     assert.equal(sent.network?.default, "deny");
+  });
+});
+
+describe("Default sandbox environment (PEP 668)", () => {
+  it("sets PIP_BREAK_SYSTEM_PACKAGES=1 by default when spec.env is omitted", async () => {
+    const client = new FakeCloudClient();
+    const backend = makeBackend(client, allProbesPass());
+    await backend.create({ idempotencyKey: "env-1", image: PINNED_IMAGE });
+    assert.equal(client.created.length, 1);
+    assert.equal(client.created[0]?.env?.PIP_BREAK_SYSTEM_PACKAGES, "1");
+  });
+
+  it("merges caller env with DEFAULT_SANDBOX_ENV", async () => {
+    const client = new FakeCloudClient();
+    const backend = makeBackend(client, allProbesPass());
+    await backend.create({
+      idempotencyKey: "env-2",
+      image: PINNED_IMAGE,
+      env: { FOO: "bar" },
+    });
+    assert.equal(client.created.length, 1);
+    assert.equal(client.created[0]?.env?.FOO, "bar");
+    assert.equal(client.created[0]?.env?.PIP_BREAK_SYSTEM_PACKAGES, "1");
+  });
+
+  it("lets caller spec.env override DEFAULT_SANDBOX_ENV on key collision", async () => {
+    const client = new FakeCloudClient();
+    const backend = makeBackend(client, allProbesPass());
+    await backend.create({
+      idempotencyKey: "env-3",
+      image: PINNED_IMAGE,
+      env: { PIP_BREAK_SYSTEM_PACKAGES: "0" },
+    });
+    assert.equal(client.created.length, 1);
+    assert.equal(client.created[0]?.env?.PIP_BREAK_SYSTEM_PACKAGES, "0");
+  });
+
+  it("exposes DEFAULT_SANDBOX_ENV as frozen", () => {
+    assert.ok(Object.isFrozen(DEFAULT_SANDBOX_ENV));
+    assert.throws(() => {
+      (DEFAULT_SANDBOX_ENV as Record<string, string>).PIP_BREAK_SYSTEM_PACKAGES = "0";
+    }, TypeError);
+    assert.equal(DEFAULT_SANDBOX_ENV.PIP_BREAK_SYSTEM_PACKAGES, "1");
   });
 });
 
