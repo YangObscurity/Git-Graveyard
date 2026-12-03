@@ -25,17 +25,40 @@ function countLabel(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 
-function EmptyRuleRow({ ruleId }: { ruleId: string }) {
-  return (
-    <div
-      data-testid={`rule-group-${ruleId}`}
-      data-signal-count={0}
-      className="px-3.5 py-2 rounded-[var(--radius-well)] border border-dashed border-[var(--border-hairline)] bg-[var(--bg-crypt)] text-xs text-[var(--fg-ash)] flex items-center gap-2"
-    >
-      <StateGlyph family="idle" variant="dash" />
-      <span>No signals detected for Rule {ruleId}.</span>
-    </div>
-  );
+/**
+ * Compresses a list of rule ids into compact ranges for the single empty-state
+ * line, e.g. ["M2","M3","M4","M5","M6"] -> "M2–M6". Ids compress only when they
+ * share a prefix and run consecutively; anything else is listed as-is.
+ */
+export function compressRuleIds(ids: readonly string[]): string {
+  if (ids.length === 0) return "";
+  const parsed = ids.map((id) => {
+    const match = /^(.*?)(\d+)$/.exec(id);
+    return match
+      ? { prefix: match[1], n: Number(match[2]), id }
+      : { prefix: id, n: Number.NaN, id };
+  });
+
+  const parts: string[] = [];
+  let i = 0;
+  while (i < parsed.length) {
+    const start = parsed[i];
+    let j = i;
+    if (!Number.isNaN(start.n)) {
+      while (
+        j + 1 < parsed.length &&
+        parsed[j + 1].prefix === start.prefix &&
+        parsed[j + 1].n === parsed[j].n + 1
+      ) {
+        j++;
+      }
+    }
+    parts.push(
+      j > i ? `${start.prefix}${start.n}–${parsed[j].prefix}${parsed[j].n}` : start.id
+    );
+    i = j + 1;
+  }
+  return parts.join(", ");
 }
 
 interface FileRowProps {
@@ -157,7 +180,8 @@ function RuleSection({ group, sha, onOpenReceipt }: RuleSectionProps) {
 /**
  * Signal_Chips grouped by rule (Requirement 5.3), then by file. Every
  * `file:line` receipt is rendered as its own copyable chip (Requirements 5.4
- * and 5.6); rules without signals collapse to one short line.
+ * and 5.6). Rules without signals collapse to a single muted summary line so
+ * the empty state is stated once instead of once per rule.
  */
 export function SignalRuleGroups({
   chipsByRule,
@@ -166,19 +190,27 @@ export function SignalRuleGroups({
   onOpenReceipt,
 }: SignalRuleGroupsProps) {
   const groups = groupSignalsByRule(chipsByRule, ruleIds);
+  const populated = groups.filter((group) => group.count > 0);
+  const empty = groups.filter((group) => group.count === 0);
+
   return (
     <div className="space-y-2" data-testid="grouped-signal-chips">
-      {groups.map((group) =>
-        group.count === 0 ? (
-          <EmptyRuleRow key={group.ruleId} ruleId={group.ruleId} />
-        ) : (
-          <RuleSection
-            key={group.ruleId}
-            group={group}
-            sha={sha}
-            onOpenReceipt={onOpenReceipt}
-          />
-        )
+      {populated.map((group) => (
+        <RuleSection
+          key={group.ruleId}
+          group={group}
+          sha={sha}
+          onOpenReceipt={onOpenReceipt}
+        />
+      ))}
+      {empty.length > 0 && (
+        <p
+          data-testid="rule-groups-empty"
+          className="px-1 text-xs text-[var(--fg-ash)]"
+        >
+          {compressRuleIds(empty.map((group) => group.ruleId))}: no signals
+          detected
+        </p>
       )}
     </div>
   );

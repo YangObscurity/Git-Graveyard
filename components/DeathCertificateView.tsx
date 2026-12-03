@@ -69,6 +69,58 @@ export interface DeathCertificateViewProps {
   onStopHere?: () => void;
 }
 
+/**
+ * A long mono error/output block clamped to ~6.5rem with a bottom fade, plus a
+ * "Show full output" control. Keeps the first error lines visible without
+ * flushing a wall of text into the certificate.
+ */
+function ClampedReceipt({ lines }: { lines: string[] }) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <div className="space-y-1.5">
+      <div className="crypt-well p-3 pb-4">
+        <div
+          data-open={expanded ? "true" : "false"}
+          className={`crypt-receipt text-xs ${
+            expanded
+              ? ""
+              : "max-h-[6.5rem] overflow-hidden [mask-image:linear-gradient(to_bottom,black_72%,transparent)] [-webkit-mask-image:linear-gradient(to_bottom,black_72%,transparent)]"
+          }`}
+        >
+          {lines.map((line, lineIdx) => {
+            const isHit =
+              /Error:|ReferenceError|TypeError|SyntaxError|FAIL|AssertionError/i.test(
+                line
+              ) || lineIdx === 0;
+            return (
+              <React.Fragment key={lineIdx}>
+                <span className="crypt-receipt__no tabular-nums">
+                  {lineIdx + 1}
+                </span>
+                <span
+                  className={`crypt-receipt__line ${
+                    isHit ? "crypt-receipt__line--hit" : ""
+                  }`}
+                >
+                  {line || " "}
+                </span>
+              </React.Fragment>
+            );
+          })}
+        </div>
+      </div>
+      <button
+        type="button"
+        onClick={() => setExpanded((value) => !value)}
+        aria-expanded={expanded}
+        className="crypt-btn-ghost crypt-btn-sm text-xs"
+      >
+        {expanded ? "Hide full output" : "Show full output"}
+      </button>
+    </div>
+  );
+}
+
 export function DeathCertificateView({
   certificate,
   runId,
@@ -87,6 +139,7 @@ export function DeathCertificateView({
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState<string | null>(null);
   const [downloadNotice, setDownloadNotice] = useState<string | null>(null);
+  const [digestCopied, setDigestCopied] = useState(false);
   const downloadNoticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [selectedFailureReceipt, setSelectedFailureReceipt] =
     useState<SignalChipData | null>(null);
@@ -138,6 +191,21 @@ export function DeathCertificateView({
   const finalInstallRow = retryRow ?? installRow;
   const installFailed =
     String(finalInstallRow?.status || "").toLowerCase() === "failed";
+
+  // The install failure is the single failure statement. Its chips and first
+  // error lines live in that one banner instead of repeating in a second block.
+  const failureClassChips = failureClasses.map((fc) => (
+    <StatusPill key={fc} testId="failure-class-chip" tone="crimson" label={fc} />
+  ));
+  const primaryFailure = failures[0];
+  const primaryErrorText =
+    primaryFailure?.excerpt ||
+    finalInstallRow?.errorExcerpt ||
+    finalInstallRow?.reason ||
+    "";
+  const primaryErrorLines = primaryErrorText
+    ? primaryErrorText.split(/\r?\n/)
+    : [];
 
   function displayStatusForRow(r: BaselineCommandRow): {
     label: string;
@@ -264,12 +332,28 @@ export function DeathCertificateView({
     }
   }
 
+  async function handleCopyDigest() {
+    const digest = certificate.sha256;
+    if (!digest) return;
+    if (typeof navigator === "undefined" || !navigator.clipboard) {
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(digest);
+      setDigestCopied(true);
+      setTimeout(() => setDigestCopied(false), 2000);
+    } catch {
+      // Clipboard access denied; the digest is still readable in full.
+    }
+  }
+
   return (
     <div
+      id="death-certificate-view"
       data-testid="death-certificate-view"
       data-ui-element="death-certificate"
       data-ui-state={uiState}
-      className="crypt-sheet font-mono text-xs"
+      className="crypt-sheet font-mono text-xs scroll-mt-20"
     >
       {/* Header and metadata */}
       <div className="crypt-sheet__head">
@@ -304,17 +388,35 @@ export function DeathCertificateView({
           <span className="crypt-stamp is-pressing" aria-hidden="true">
             <SealBadge variant={isHealthy ? "check" : "shield"} size={44} />
           </span>
-          <div className="crypt-well px-3 py-2 text-left sm:text-right">
+          <div className="crypt-well px-3 py-2 text-left sm:text-right max-w-full">
             <span className="text-xs text-[var(--fg-ash)] block">
               Certificate Digest (SHA-256)
             </span>
-            <span
-              data-testid="death-certificate-sha256"
-              className="text-xs text-[var(--fg-bone)] font-mono"
-              title={certificate.sha256}
-            >
-              {certificate.sha256 ? `${certificate.sha256.slice(0, 16)}...` : "-"}
-            </span>
+            {certificate.sha256 ? (
+              <button
+                type="button"
+                data-testid="death-certificate-sha256"
+                onClick={handleCopyDigest}
+                title={`Copy ${certificate.sha256} to clipboard`}
+                aria-label={`Copy certificate digest ${certificate.sha256} to clipboard`}
+                className="group inline-flex items-start gap-2 text-left text-xs text-[var(--fg-bone)] font-mono break-all cursor-pointer rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+              >
+                <span className="break-all">{certificate.sha256}</span>
+                <span
+                  aria-hidden="true"
+                  className="shrink-0 text-[var(--fg-ash)] group-hover:text-[var(--state-risen-fg)]"
+                >
+                  {digestCopied ? "Copied" : "Copy"}
+                </span>
+              </button>
+            ) : (
+              <span
+                data-testid="death-certificate-sha256"
+                className="text-xs text-[var(--fg-bone)] font-mono"
+              >
+                -
+              </span>
+            )}
           </div>
         </div>
       </div>
@@ -370,14 +472,16 @@ export function DeathCertificateView({
           </div>
         </div>
 
-        {/* Install failure is the primary finding; build and test never ran. */}
+        {/* Install failure is the primary finding; build and test never ran.
+            One banner carries the whole failure story: chips, first error lines
+            (clamped, with the full output behind a disclosure) and one receipt. */}
         {installFailed && (
           <div
             data-testid="install-failure-primary"
-            className="crypt-notice crypt-notice--fail text-[var(--fg-parchment)]"
+            className="crypt-notice crypt-notice--fail text-[var(--fg-parchment)] pb-4"
           >
             <StateGlyph family="fail" />
-            <div className="space-y-1.5 min-w-0">
+            <div className="space-y-2 min-w-0 flex-1">
               <div className="font-semibold text-sm text-[var(--fg-bone)]">
                 Install failed. This is the primary finding.
               </div>
@@ -385,10 +489,23 @@ export function DeathCertificateView({
                 Because install failed, the build and test steps were not run.
                 They are marked &ldquo;Not run&rdquo; below.
               </p>
-              {finalInstallRow?.reason && (
-                <p className="text-xs text-[var(--fg-parchment)]">
-                  {finalInstallRow.reason}
-                </p>
+
+              {failureClassChips.length > 0 && (
+                <div className="flex flex-wrap gap-2">{failureClassChips}</div>
+              )}
+
+              {primaryErrorLines.length > 0 && (
+                <ClampedReceipt lines={primaryErrorLines} />
+              )}
+
+              {primaryFailure && (primaryFailure.ref || primaryFailure.excerpt) && (
+                <button
+                  type="button"
+                  onClick={() => openFailureReceipt(primaryFailure)}
+                  className="crypt-btn-ghost crypt-btn-sm text-xs"
+                >
+                  View receipt
+                </button>
               )}
             </div>
           </div>
@@ -479,8 +596,9 @@ export function DeathCertificateView({
           </div>
         </div>
 
-        {/* Failure Classification Section */}
-        {!isHealthy && failureClasses.length > 0 && (
+        {/* Failure Classification Section (non-install failures; the install
+            failure folds its chips into the single banner above). */}
+        {!isHealthy && !installFailed && failureClasses.length > 0 && (
           <div className="crypt-notice crypt-notice--fail flex-col space-y-3 text-[var(--fg-parchment)]">
             <div className="flex items-center gap-2">
               <StateGlyph family="fail" />
@@ -488,16 +606,9 @@ export function DeathCertificateView({
                 Diagnosed Failure Classes ({failureClasses.length})
               </h4>
             </div>
-            <div className="flex flex-wrap gap-2">
-              {failureClasses.map((fc) => (
-                <StatusPill
-                  key={fc}
-                  testId="failure-class-chip"
-                  tone="crimson"
-                  label={fc}
-                />
-              ))}
-            </div>
+            {failureClassChips.length > 0 && (
+              <div className="flex flex-wrap gap-2">{failureClassChips}</div>
+            )}
             {failures.length > 0 && (
               <div className="w-full space-y-3 pt-2 border-t border-[var(--crimson-seal-border)]">
                 {failures.map((f, i) => {
@@ -531,30 +642,7 @@ export function DeathCertificateView({
                         )}
                       </div>
                       {excerptLines.length > 0 && (
-                        <div className="crypt-well p-3 overflow-x-auto max-h-40 overflow-y-auto">
-                          <div className="crypt-receipt text-xs">
-                            {excerptLines.map((line, lineIdx) => {
-                              const isHit =
-                                /Error:|ReferenceError|TypeError|SyntaxError|FAIL|AssertionError/i.test(
-                                  line
-                                ) || lineIdx === 0;
-                              return (
-                                <React.Fragment key={lineIdx}>
-                                  <span className="crypt-receipt__no tabular-nums">
-                                    {lineIdx + 1}
-                                  </span>
-                                  <span
-                                    className={`crypt-receipt__line ${
-                                      isHit ? "crypt-receipt__line--hit" : ""
-                                    }`}
-                                  >
-                                    {line || " "}
-                                  </span>
-                                </React.Fragment>
-                              );
-                            })}
-                          </div>
-                        </div>
+                        <ClampedReceipt lines={excerptLines} />
                       )}
                     </div>
                   );

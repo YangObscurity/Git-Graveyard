@@ -75,12 +75,13 @@ describe("SignalRuleGroups", () => {
     assert.ok(html.includes('<span class="sr-only">M3 index.js</span>:3'));
   });
 
-  it("collapses rules without signals into one short line with honest wording", () => {
-    for (const ruleId of ["M1", "M2", "M4", "M5", "M6"]) {
-      assert.ok(html.includes(`data-testid="rule-group-${ruleId}"`));
-      assert.ok(html.includes(`No signals detected for Rule ${ruleId}.`));
-    }
+  it("collapses rules without signals into one muted line, with honest wording", () => {
+    // Every rule with signals keeps its full panel; the empty rules fold into
+    // a single summary line instead of one dashed row each.
+    assert.ok(html.includes('data-testid="rule-groups-empty"'));
+    assert.ok(html.includes("M1–M2, M4–M6: no signals detected"));
     assert.ok(!html.includes("No signals detected for Rule M3."));
+    assert.ok(!html.includes('data-testid="rule-group-toggle-M1"'));
     // Only the rule with signals gets a full panel.
     assert.equal(allMatches(html, /class="(crypt-panel )/g).length, 1);
   });
