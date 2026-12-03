@@ -644,7 +644,9 @@ export class Scheduler {
       if (
         (candidate.state === "failed" ||
           candidate.state === "blocked" ||
-          candidate.state === "rejected") &&
+          candidate.state === "rejected" ||
+          candidate.state === "ready" ||
+          candidate.state === "pending") &&
         mergedSupersedesSet.has(candidate.id)
       ) {
         return true;

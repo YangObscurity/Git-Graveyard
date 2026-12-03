@@ -324,7 +324,7 @@ export function buildPlannerPrompt(options: PactPlannerOptions): string {
       ? (dc as any).test.command
       : "";
   const acceptExample = isPython
-    ? "python3 -m unittest or python3 -m pytest"
+    ? "python3 -m unittest"
     : "npm test";
 
   return `# Role: Planner Skeleton
@@ -680,6 +680,31 @@ export function synthesizeDefaultPact(options: PactPlannerOptions): {
 } {
   const dc = options.deathCertificate;
   const rawFailures = (dc?.failures ?? []) as readonly Record<string, unknown>[];
+  const primaryLanguage =
+    typeof (dc as any)?.primaryLanguage === "string"
+      ? (dc as any).primaryLanguage.trim().toLowerCase()
+      : "unknown";
+  const packageManager =
+    typeof (dc as any)?.packageManager === "string"
+      ? (dc as any).packageManager.trim().toLowerCase()
+      : "unknown";
+  const recordedTestCmd =
+    typeof (dc as any)?.test?.command === "string" &&
+    (dc as any).test.command !== "not recorded"
+      ? (dc as any).test.command
+      : "";
+  const isPython =
+    primaryLanguage === "python" ||
+    packageManager === "pip" ||
+    packageManager === "poetry" ||
+    /\b(?:pytest|unittest)\b/i.test(recordedTestCmd);
+  const defaultManifestFile = isPython ? "requirements.txt" : "package.json";
+  const defaultSourceFile = isPython ? "setup.py" : "index.js";
+  const defaultAcceptCmd = isPython
+    ? recordedTestCmd && /\b(?:pytest|unittest|python)\b/i.test(recordedTestCmd)
+      ? recordedTestCmd.replace(/^python(?=\s)/, "python3")
+      : "python3 -m unittest"
+    : "npm test";
   const tasks: PactTask[] = [];
   let taskCounter = 1;
 
@@ -688,7 +713,8 @@ export function synthesizeDefaultPact(options: PactPlannerOptions): {
     const ruleId = (f.ruleId as RuleId) ?? "M1";
     const rawFile =
       (f.file as string | undefined) ?? (f.ref as string | undefined);
-    const file = rawFile ?? (ruleId === "M1" ? "package.json" : "index.js");
+    const file =
+      rawFile ?? (ruleId === "M1" ? defaultManifestFile : defaultSourceFile);
     const desc =
       (f.description as string | undefined) ??
       (f.message as string | undefined) ??
@@ -697,7 +723,8 @@ export function synthesizeDefaultPact(options: PactPlannerOptions): {
       ruleId === "M1" ||
       file.endsWith("package.json") ||
       file.endsWith("requirements.txt") ||
-      file.endsWith("pyproject.toml");
+      file.endsWith("pyproject.toml") ||
+      file.endsWith("setup.py");
     const role: PactRole = isBonesetter ? "bonesetter" : "soul-stitcher";
     const depends = taskCounter > 2 ? [`T${taskCounter - 2}`] : [];
 
@@ -710,8 +737,8 @@ export function synthesizeDefaultPact(options: PactPlannerOptions): {
       dependsOn: depends,
       files: [file],
       filesInScope: [file],
-      acceptanceCommand: "npm test",
-      accept: "npm test",
+      acceptanceCommand: defaultAcceptCmd,
+      accept: defaultAcceptCmd,
       hard: false,
       hardFlag: false,
       hardRaw: "no",
@@ -729,10 +756,10 @@ export function synthesizeDefaultPact(options: PactPlannerOptions): {
       dependencies: [],
       depends: [],
       dependsOn: [],
-      files: ["package.json"],
-      filesInScope: ["package.json"],
-      acceptanceCommand: "npm test",
-      accept: "npm test",
+      files: [defaultManifestFile],
+      filesInScope: [defaultManifestFile],
+      acceptanceCommand: defaultAcceptCmd,
+      accept: defaultAcceptCmd,
       hard: false,
       hardFlag: false,
       hardRaw: "no",
@@ -752,10 +779,10 @@ export function synthesizeDefaultPact(options: PactPlannerOptions): {
     dependencies: [prevId],
     depends: [prevId],
     dependsOn: [prevId],
-    files: ["package.json"],
-    filesInScope: ["package.json"],
-    acceptanceCommand: "npm test",
-    accept: "npm test",
+    files: [defaultManifestFile],
+    filesInScope: [defaultManifestFile],
+    acceptanceCommand: defaultAcceptCmd,
+    accept: defaultAcceptCmd,
     hard: false,
     hardFlag: false,
     hardRaw: "no",
@@ -772,10 +799,10 @@ export function synthesizeDefaultPact(options: PactPlannerOptions): {
     dependencies: [gateId],
     depends: [gateId],
     dependsOn: [gateId],
-    files: ["package.json"],
-    filesInScope: ["package.json"],
-    acceptanceCommand: "npm test",
-    accept: "npm test",
+    files: [defaultManifestFile],
+    filesInScope: [defaultManifestFile],
+    acceptanceCommand: defaultAcceptCmd,
+    accept: defaultAcceptCmd,
     hard: false,
     hardFlag: false,
     hardRaw: "no",
@@ -794,8 +821,8 @@ export function synthesizeDefaultPact(options: PactPlannerOptions): {
     dependsOn: [wardenId],
     files: ["spec/report.md"],
     filesInScope: ["spec/report.md"],
-    acceptanceCommand: "npm test",
-    accept: "npm test",
+    acceptanceCommand: defaultAcceptCmd,
+    accept: defaultAcceptCmd,
     hard: false,
     hardFlag: false,
     hardRaw: "no",

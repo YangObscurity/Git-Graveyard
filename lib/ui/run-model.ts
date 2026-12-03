@@ -670,11 +670,13 @@ function applyOne(draft: Draft, event: RunEvent) {
     }
 
     case "exhume.certificate": {
+      const primaryLanguage = str(data.primaryLanguage);
+      const packageManager = str(data.packageManager);
       draft.certificate = {
         baseSha: str(data.baseSha) ?? null,
         healthy: data.healthy === true,
-        primaryLanguage: str(data.primaryLanguage) ?? null,
-        packageManager: str(data.packageManager) ?? null,
+        ...(primaryLanguage !== undefined ? { primaryLanguage } : {}),
+        ...(packageManager !== undefined ? { packageManager } : {}),
         failureClasses: strList(data.failureClasses) ?? [],
         sha256: str(data.sha256) ?? null,
         recordedAt: ts ?? null,

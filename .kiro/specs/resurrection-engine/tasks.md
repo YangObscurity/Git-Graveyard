@@ -16,7 +16,7 @@ Implementation plan for the resurrection engine (design Revision 4). It follows 
   - **Wave 6 (`WP-25B`, `WP-29`)**: A11y components, global CSS focus/contrast/reduced-motion, 9-page `@axe-core/playwright` E2E (`e2e/accessibility.spec.ts`) (Tasks `25.4`–`25.6`, Checkpoint 27); offline Promotion Gate schema/engine, audit scripts (`lib/audit/*`, `scripts/audit/*`), `/api/admin/promotion-audit` wiring, & offline unit tests (`test/audit/promotion-gate.test.ts`) for Tasks `29.1`–`29.4` (pure code & offline tests only; no live audit sign-off or credential rotation here).
 - **Wave 7 (Owner Live Verification with `kiro-cli` Claude 5.5 + Docker Sandbox)**:
   - **Task 18 Checkpoint (`[x]`)**: 3 live recorded runs committed under `output/recorded-runs/` (`live-gulp-plumber-t40`, `live-gnomon-haiku55`, `live-pyfin-replan5-haiku55`) with `scripts/calibrate-e11.ts`, `npm run test:props`, and `npm run test:golden` verified.
-  - **Tasks 20 / 23 / 28 (`[x]`)**: Bonesetter + Soul-stitcher live runs, Scribe/ReportCheck & container failure recovery handlers, and Topology P-B `DockerCloudSandboxBackend` verified.
+  - **Tasks 20 / 23 / 28 Code Complete (`20.1`–`20.4`, `23.1`–`23.5`, `28.1`–`28.4` all `[x]`); Parent Owner Live Gates (`[ ]`)**: Parent items `20.`, `23.`, and `28.` remain `[ ]` until dedicated Owner live stress/OOM-TTL/production-sandbox audit receipts are committed alongside the reserved post-hackathon tasks.
   - **Reserved / Post-Hackathon (`[ ]` Tasks `29.2`–`29.4` live execution & `30`)**: Live G1/G3 Security Access Audit sign-offs in `01_evidence/`, live `XR-01..XR-03` checks, and dev-to-prod credential rotation; Increment 5 Stretch (`F25`–`F27`) remains excluded by Owner decision.
 
 ## Tasks
@@ -636,7 +636,7 @@ Implementation plan for the resurrection engine (design Revision 4). It follows 
     - Implement fast-check property test in test/props/deterministic-output.test.ts verifying byte-identical Grimoire bundle and signal artifacts across identical inputs and frozen registry responses
     - **Validates: Requirements 10.8, 10.10**
 
-- [x] 20. [Teammate — Code & Mocked/Worktree Tests; Owner — Live Multi-Skeleton Sandbox Verification] Bonesetter, parallel Soul-stitchers and the headless fallback
+- [ ] 20. [Teammate — Code & Mocked/Worktree Tests; Owner — Live Multi-Skeleton Sandbox Verification] Bonesetter, parallel Soul-stitchers and the headless fallback
   - [x] 20.1 Implement Bonesetter agent template and lifecycle manager
     - Create committed Bonesetter agent template in lib/agents/templates/bonesetter.md with read-workspace preset and allow rules restricted to package manifests and lockfiles
     - Enforce agent tool restrictions denying shell, web, subagent, and configure fs_read and fs_write denials for .env, credentials, .git, and .kiro
@@ -721,7 +721,7 @@ Implementation plan for the resurrection engine (design Revision 4). It follows 
     - Append admin.redaction for every redaction and admin.publish only after the Admin has reviewed the run and applied any redaction; record a hide so that History and the Reliquary show "Removed by the owner".
     - _Requirements: 28.3, 30.18, 31.1, 31.14, 32.3, 33.4, 39.10, 39.11_
 
-- [x] 23. [Teammate — Code & Mocked Recovery Tests; Owner — Live Container OOM/TTL Verification] Scribe report check and failure handling
+- [ ] 23. [Teammate — Code & Mocked Recovery Tests; Owner — Live Container OOM/TTL Verification] Scribe report check and failure handling
   - [x] 23.1 Implement Scribe agent template, lifecycle orchestration, and report drafting
     - Create committed Scribe agent template in lib/agents/templates/scribe.md configuring Claude Haiku 5.5, edit-workspace preset, and write tool restricted to report/**
     - Implement ScribeService in lib/scribe/scribe-service.ts raising the Scribe upon final_check completion
@@ -866,7 +866,7 @@ Implementation plan for the resurrection engine (design Revision 4). It follows 
 
 - [x] 27. [Teammate — Offline Verification (test:props, test:golden, test:e2e)] Checkpoint - Full judge journey verified across all v1 screens, honest metrics, and Kiro evidence. Run npm run test:props, npm run test:golden, and npm run test:e2e, ask the user if questions arise.
 
-- [x] 28. [Owner — Docker Cloud Sandbox & Host Daemon; Teammate — Pure Sync Validator Logic (28.2)] DockerCloudSandboxBackend (topology P-B) and always-on host configuration
+- [ ] 28. [Owner — Docker Cloud Sandbox & Host Daemon; Teammate — Pure Sync Validator Logic (28.2)] DockerCloudSandboxBackend (topology P-B) and always-on host configuration
   - [x] 28.1 Implement DockerCloudSandboxBackend core under Topology P-B
     - Write lib/execution/docker-cloud-sandbox-backend.ts conforming to ExecutionBackend interface selected when EXECUTION_BACKEND=docker-cloud-sandbox in lib/execution/backend-factory.ts
     - Enforce Topology P-B where kiro-cli runs on the production host and Necromancer operates outside every cloud sandbox, enforcing Topology P-B whenever probe P10 or P11 lacks a recorded pass

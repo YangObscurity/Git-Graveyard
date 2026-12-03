@@ -1850,11 +1850,12 @@ export class TaskDispatcher {
         const acceptCmdStr = task.acceptanceCommand ?? task.accept ?? "";
         const isPythonTask =
           /\b(?:python3?|pytest|unittest|pip3?|poetry)\b/i.test(acceptCmdStr) ||
-          (task.files ?? []).some((f) =>
-            /\.(?:py|pyw)$|^(?:setup\.(?:py|cfg)|pyproject\.toml|Pipfile|requirements.*\.txt)$/i.test(
-              f
-            )
-          );
+          (!/\b(?:npm|npx|yarn|pnpm|node)\b/i.test(acceptCmdStr) &&
+            (task.files ?? []).some((f) =>
+              /\.(?:py|pyw)$|^(?:setup\.(?:py|cfg)|pyproject\.toml|Pipfile|requirements.*\.txt)$/i.test(
+                f
+              )
+            ));
         const sandboxExamples = isPythonTask
           ? '["pip", "install", "-r", "requirements.txt"], ["pip", "install", "-e", "."], ["python3", "-m", "unittest"], ["python3", "-m", "pytest"], ["python3", "--version"], or ["ls"]. Each task starts in a fresh container, so install declared dependencies first if needed before running tests.'
           : '["npm", "install", "--ignore-scripts"], ["npm", "test"], ["npm", "run", "build"], ["node", "--version"], or ["ls"].';
