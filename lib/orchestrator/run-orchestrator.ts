@@ -4650,6 +4650,26 @@ export class RunOrchestrator extends EventEmitter {
   }
 
   private resolveBoxImage(backend: any): string {
+    // Cloud sandboxes provision their own image (or accept a caller-chosen
+    // `imageRef`); pre-filling a local `node:22-bookworm` image or the
+    // InstaBox-specific `INSTABOX_DOCKER_IMAGE` override would leak host
+    // defaults into a remote, kit-managed environment.
+    if (backend?.kind === "docker-cloud-sandbox") {
+      const explicit =
+        (typeof this.options.boxImage === "string" &&
+          this.options.boxImage.trim()) ||
+        process.env.DOCKER_SANDBOX_IMAGE?.trim() ||
+        "";
+      // An empty value launches the default `shell` kit. A non-empty explicit
+      // image MUST be digest-pinned so a mutable tag can never be silently
+      // swapped underneath a cloud sandbox.
+      if (explicit.length > 0 && !/@sha256:[0-9a-f]{64}$/i.test(explicit)) {
+        throw new Error(
+          `Cloud sandbox image '${explicit}' must be digest-pinned (@sha256:<64hex>)`
+        );
+      }
+      return explicit;
+    }
     const raw =
       (typeof this.options.boxImage === "string" && this.options.boxImage.trim()) ||
       process.env.INSTABOX_DOCKER_IMAGE ||

@@ -52,12 +52,16 @@ import {
   DockerSandboxesSdkClient,
   createDockerSandboxesClientFromEnv,
   DEFAULT_CLOUD_EXEC_TIMEOUT_MS,
+  SANDBOX_WORKSPACE_ROOT,
+  resolveWorkingDir,
   type SdkFileEntry,
   type SdkListPage,
   type SdkRunResult,
   type SdkSandbox,
   type SandboxesSdk,
 } from "../../lib/execution/docker-sandboxes-sdk-client";
+import { RunOrchestrator } from "../../lib/orchestrator/run-orchestrator";
+import { TaskDispatcher } from "../../lib/scheduler/dispatcher";
 import { TimeoutError } from "@docker/sandboxes";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
@@ -1294,11 +1298,34 @@ class MockSdkSandbox implements SdkSandbox {
   readonly name: string;
   readonly labels: Record<string, string>;
   readonly runs: RecordedRun[] = [];
+  /**
+   * Scripted stdout for the `WORKSPACE_DIR` startup probe. When set, the probe
+   * argv short-circuits to this value with exit code 0; otherwise the default
+   * `ok` output is returned (which is not an absolute path, so the caller keeps
+   * its default workspace root).
+   */
+  workspaceDirProbe: string | null = null;
+  /**
+   * Number of initial `WORKSPACE_DIR` probes that should fail before the probe
+   * starts succeeding. Models a transient probe failure (e.g. a flaky
+   * transport) during lazy re-attach.
+   */
+  workspaceDirProbeFailures = 0;
+  /**
+   * When true, a scripted probe failure rejects (a transport/throw error);
+   * otherwise the probe returns a non-zero exit code.
+   */
+  workspaceDirProbeThrows = false;
   private readonly stored = new Map<string, Uint8Array>();
 
   constructor(name: string, labels: Record<string, string>) {
     this.name = name;
     this.labels = labels;
+  }
+
+  /** Absolute paths currently persisted in this sandbox's filesystem. */
+  storedPaths(): string[] {
+    return [...this.stored.keys()];
   }
 
   get core(): { labels: Record<string, string> } {
@@ -1343,6 +1370,22 @@ class MockSdkSandbox implements SdkSandbox {
     call?: unknown
   ): Promise<SdkRunResult> {
     this.runs.push({ argv: [...argv], options, call });
+    if (
+      this.workspaceDirProbe !== null &&
+      argv[0] === "/bin/sh" &&
+      argv[1] === "-c" &&
+      typeof argv[2] === "string" &&
+      argv[2].includes("WORKSPACE_DIR")
+    ) {
+      if (this.workspaceDirProbeFailures > 0) {
+        this.workspaceDirProbeFailures -= 1;
+        if (this.workspaceDirProbeThrows) {
+          throw new Error("transient WORKSPACE_DIR probe failure");
+        }
+        return { exitCode: 1, stdout: "", stderr: "probe failed\n" };
+      }
+      return { exitCode: 0, stdout: this.workspaceDirProbe, stderr: "" };
+    }
     if (argv[0] === "fail") {
       return { exitCode: 2, stdout: "", stderr: "boom\n" };
     }
@@ -1356,6 +1399,12 @@ class MockSandboxesSdk implements SandboxesSdk {
   readonly created: Record<string, unknown>[] = [];
   readonly launched: Array<{ kit: string; input: Record<string, unknown> }> = [];
   private nextId = 1;
+  /**
+   * Scripted `WORKSPACE_DIR` startup-probe stdout applied to every sandbox this
+   * mock provisions. `null` (the default) leaves the probe answer to
+   * `MockSdkSandbox`'s default `ok` output.
+   */
+  workspaceDirProbe: string | null = null;
 
   private newSandbox(
     input: Record<string, unknown> | undefined
@@ -1364,6 +1413,7 @@ class MockSandboxesSdk implements SandboxesSdk {
     const labels =
       (input?.labels as Record<string, string> | undefined) ?? {};
     const sandbox = new MockSdkSandbox(id, { ...labels });
+    sandbox.workspaceDirProbe = this.workspaceDirProbe;
     this.sandboxes.set(id, sandbox);
     return sandbox;
   }
@@ -1462,11 +1512,11 @@ describe("DockerSandboxesSdkClient: env credentials and offline lifecycle", () =
       { cpus: 2, memoryMib: 1024 }
     );
 
-    // /workspace is ensured through safe argv execution.
+    // The writable workspace root is ensured through safe argv execution.
     const sandbox = sdk.sandboxes.get(id)!;
     assert.ok(
       sandbox.runs.some(
-        (r) => r.argv[0] === "mkdir" && r.argv.includes("/workspace")
+        (r) => r.argv[0] === "mkdir" && r.argv.includes(SANDBOX_WORKSPACE_ROOT)
       )
     );
 
@@ -1841,6 +1891,562 @@ describe("DockerSandboxesSdkClient: exec timeout and truncation", () => {
     });
     const outcome = await client.exec(id, ["echo", "hi"]);
     assert.equal(outcome.truncated, false);
+  });
+});
+
+describe("DockerSandboxesSdkClient: workspace root and cwd mapping", () => {
+  it("uses the writable /home/agent/workspace root", () => {
+    assert.equal(SANDBOX_WORKSPACE_ROOT, "/home/agent/workspace");
+  });
+
+  it("maps legacy /workspace cwds onto the real workspace root", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "cwd-map",
+      network: { default: "deny", allow: [] },
+    });
+    const sandbox = sdk.sandboxes.get(id)!;
+    const lastWorkingDir = (): string | undefined =>
+      sandbox.runs[sandbox.runs.length - 1].options?.workingDir;
+
+    // Omitted cwd -> default writable workspace root.
+    await client.exec(id, ["echo", "a"]);
+    assert.equal(lastWorkingDir(), "/home/agent/workspace");
+
+    // Exact /workspace -> writable workspace root.
+    await client.exec(id, ["echo", "b"], { cwd: "/workspace" });
+    assert.equal(lastWorkingDir(), "/home/agent/workspace");
+
+    // /workspace/sub -> writable workspace root + sub.
+    await client.exec(id, ["echo", "c"], { cwd: "/workspace/sub" });
+    assert.equal(lastWorkingDir(), "/home/agent/workspace/sub");
+
+    // An unrelated absolute path passes through unchanged.
+    await client.exec(id, ["echo", "d"], { cwd: "/tmp" });
+    assert.equal(lastWorkingDir(), "/tmp");
+  });
+
+  it("rejects a cwd that escapes the workspace root", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "cwd-escape",
+      network: { default: "deny", allow: [] },
+    });
+    await assert.rejects(
+      () => client.exec(id, ["echo", "x"], { cwd: "/workspace/../etc" }),
+      (err: unknown) => err instanceof SpecValidationError
+    );
+  });
+
+  it("resolveWorkingDir normalizes empty/blank and passthrough inputs", () => {
+    assert.equal(resolveWorkingDir(), SANDBOX_WORKSPACE_ROOT);
+    assert.equal(resolveWorkingDir("   "), SANDBOX_WORKSPACE_ROOT);
+    assert.equal(resolveWorkingDir("/workspace"), SANDBOX_WORKSPACE_ROOT);
+    assert.equal(resolveWorkingDir("/workspace/"), SANDBOX_WORKSPACE_ROOT);
+    assert.equal(
+      resolveWorkingDir("/workspace/sub"),
+      "/home/agent/workspace/sub"
+    );
+    assert.equal(resolveWorkingDir("/tmp"), "/tmp");
+  });
+
+  it("resolveWorkingDir allows a dot-dot-prefixed directory name (no false escape)", () => {
+    // `/workspace/..cache` normalizes to the relative member `..cache`, which is
+    // a legitimate directory name — not parent traversal.
+    assert.equal(
+      resolveWorkingDir("/workspace/..cache"),
+      "/home/agent/workspace/..cache"
+    );
+    assert.equal(
+      resolveWorkingDir("/workspace/..config"),
+      "/home/agent/workspace/..config"
+    );
+  });
+
+  it("resolveWorkingDir rejects a non-absolute path and real parent traversal", () => {
+    assert.throws(
+      () => resolveWorkingDir("../../etc"),
+      (err: unknown) =>
+        err instanceof SpecValidationError &&
+        /must be an absolute POSIX path/.test(err.message)
+    );
+    assert.throws(
+      () => resolveWorkingDir("/workspace/../etc"),
+      (err: unknown) =>
+        err instanceof SpecValidationError &&
+        /escapes workspace root/.test(err.message)
+    );
+  });
+
+  it("resolveWorkingDir does not double-prefix a cwd already under workspaceRoot", () => {
+    // A cwd that already targets the (custom) workspace root is normalized in
+    // place rather than joined again.
+    assert.equal(
+      resolveWorkingDir("/workspace/project/src", "/workspace/project"),
+      "/workspace/project/src"
+    );
+    assert.equal(
+      resolveWorkingDir("/workspace/project", "/workspace/project"),
+      "/workspace/project"
+    );
+    // Genuine traversal out of that custom root is still rejected.
+    assert.throws(
+      () => resolveWorkingDir("/workspace/project/../etc", "/workspace/project"),
+      (err: unknown) => err instanceof SpecValidationError
+    );
+  });
+
+  it("exec rejects a relative cwd with SpecValidationError", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "cwd-relative",
+      network: { default: "deny", allow: [] },
+    });
+    await assert.rejects(
+      () => client.exec(id, ["echo", "x"], { cwd: "../../etc" }),
+      (err: unknown) => err instanceof SpecValidationError
+    );
+  });
+
+  it("exec forwards argv unmodified (no workspace remapping)", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "argv-passthrough",
+      network: { default: "deny", allow: [] },
+    });
+    // argv is passed through verbatim: legacy `/workspace/...` prefixes are NOT
+    // rewritten (the prompt instructs the agent to use relative paths instead).
+    await client.exec(id, ["grep", "-F", "/workspace/", "README.md"]);
+    const sandbox = sdk.sandboxes.get(id)!;
+    const last = sandbox.runs[sandbox.runs.length - 1];
+    assert.deepEqual(last.argv, ["grep", "-F", "/workspace/", "README.md"]);
+  });
+});
+
+describe("DockerSandboxesSdkClient: inline imageRef resource defaults", () => {
+  it("fills default cpus/memoryMib for an inline imageRef when resources are omitted", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    await client.createSandbox({
+      idempotencyKey: "img-default",
+      image: "node:22-bookworm",
+      network: { default: "deny", allow: [] },
+    });
+    assert.equal(sdk.created.length, 1);
+    assert.equal(sdk.launched.length, 0);
+    const created = sdk.created[0] as {
+      imageRef?: string;
+      resources?: unknown;
+    };
+    assert.equal(created.imageRef, "node:22-bookworm");
+    assert.deepEqual(created.resources, { cpus: 2, memoryMib: 2048 });
+  });
+
+  it("preserves explicit resources for an inline imageRef", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    await client.createSandbox({
+      idempotencyKey: "img-explicit",
+      image: "node:22-bookworm",
+      resources: { cpus: 4, memoryMiB: 4096 },
+      network: { default: "deny", allow: [] },
+    });
+    const created = sdk.created[0] as { resources?: unknown };
+    assert.deepEqual(created.resources, { cpus: 4, memoryMib: 4096 });
+  });
+});
+
+describe("DockerSandboxesSdkClient: inline imageRef workspace root probing", () => {
+  it("adopts a probed WORKSPACE_DIR and uses it across every operation", async () => {
+    const sdk = new MockSandboxesSdk();
+    // The custom image reports its writable root via the startup probe.
+    sdk.workspaceDirProbe = "/app";
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "probe-root",
+      image: "example.com/custom/agent:1",
+      network: { default: "deny", allow: [] },
+    });
+    const sandbox = sdk.sandboxes.get(id)!;
+    const cache = (client as unknown as {
+      workspaceRootById: Map<string, string>;
+    }).workspaceRootById;
+
+    // The probe ran and the reported root was adopted verbatim.
+    assert.ok(
+      sandbox.runs.some(
+        (r) =>
+          r.argv[0] === "/bin/sh" &&
+          typeof r.argv[2] === "string" &&
+          r.argv[2].includes("WORKSPACE_DIR")
+      )
+    );
+    assert.equal(cache.get(id), "/app");
+    // The adopted root is created.
+    assert.ok(
+      sandbox.runs.some((r) => r.argv[0] === "mkdir" && r.argv.includes("/app"))
+    );
+
+    // writeFile resolves under /app.
+    await client.writeFile(id, "notes.txt", "hello");
+    assert.ok(sandbox.storedPaths().includes("/app/notes.txt"));
+
+    // readFile reads back from /app.
+    const bytes = await client.readFile(id, "notes.txt");
+    assert.equal(Buffer.from(bytes as Uint8Array).toString(), "hello");
+
+    // exec uses /app as the working dir and leaves argv untouched.
+    await client.exec(id, ["node", "/workspace/scripts/check.js"]);
+    const execRun = sandbox.runs[sandbox.runs.length - 1];
+    assert.equal(execRun.options?.workingDir, "/app");
+    assert.deepEqual(execRun.argv, ["node", "/workspace/scripts/check.js"]);
+
+    // listFiles lists paths relative to /app.
+    const listed = await client.listFiles(id);
+    assert.ok(listed.some((f) => f.path === "notes.txt"));
+
+    // removeFile targets /app (the mock has no filesystem remove(), so the `rm`
+    // fallback runs — the recorded argv is the observable proof).
+    await client.removeFile(id, "notes.txt");
+    const rmRun = sandbox.runs.find((r) => r.argv[0] === "rm");
+    assert.deepEqual(rmRun?.argv, ["rm", "-f", "/app/notes.txt"]);
+    assert.equal(rmRun?.options?.workingDir, "/app");
+
+    // destroySandbox clears the cached root.
+    await client.destroySandbox(id);
+    assert.equal(cache.has(id), false);
+  });
+
+  it("keeps the default root when the probe reports a non-absolute value", async () => {
+    const sdk = new MockSandboxesSdk();
+    sdk.workspaceDirProbe = "not-absolute";
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "probe-bad",
+      image: "example.com/custom/agent:2",
+      network: { default: "deny", allow: [] },
+    });
+    const cache = (client as unknown as {
+      workspaceRootById: Map<string, string>;
+    }).workspaceRootById;
+    assert.equal(cache.get(id), SANDBOX_WORKSPACE_ROOT);
+  });
+
+  it("probes strictly with ${WORKSPACE_DIR:-} and never falls back to $PWD", async () => {
+    const sdk = new MockSandboxesSdk();
+    // WORKSPACE_DIR is unset (empty stdout), so a `$PWD` fallback would have
+    // adopted the login dir. The strict probe must instead keep the default.
+    sdk.workspaceDirProbe = "";
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "probe-strict",
+      image: "example.com/custom/agent:4",
+      network: { default: "deny", allow: [] },
+    });
+    const sandbox = sdk.sandboxes.get(id)!;
+    const probeRun = sandbox.runs.find(
+      (r) =>
+        r.argv[0] === "/bin/sh" &&
+        r.argv[1] === "-c" &&
+        typeof r.argv[2] === "string" &&
+        r.argv[2].includes("WORKSPACE_DIR")
+    );
+    assert.ok(probeRun);
+    assert.equal(probeRun!.argv[2], 'printf "%s" "${WORKSPACE_DIR:-}"');
+    assert.ok(!probeRun!.argv[2].includes("$PWD"));
+    const cache = (client as unknown as {
+      workspaceRootById: Map<string, string>;
+    }).workspaceRootById;
+    assert.equal(cache.get(id), SANDBOX_WORKSPACE_ROOT);
+  });
+
+  it("re-attaches from a fresh client and re-probes WORKSPACE_DIR via the persisted label", async () => {
+    const sdk = new MockSandboxesSdk();
+    sdk.workspaceDirProbe = "/app";
+    const creator = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await creator.createSandbox({
+      idempotencyKey: "reattach",
+      image: "example.com/custom/agent:3",
+      network: { default: "deny", allow: [] },
+    });
+    const sandbox = sdk.sandboxes.get(id)!;
+    // The marker label is persisted on the sandbox itself...
+    assert.equal(sandbox.labels["gg.imageRef"], "1");
+    assert.equal(
+      (sdk.created[0].labels as Record<string, string>)["gg.imageRef"],
+      "1"
+    );
+
+    const countProbes = (): number =>
+      sandbox.runs.filter(
+        (r) =>
+          r.argv[0] === "/bin/sh" &&
+          typeof r.argv[2] === "string" &&
+          r.argv[2].includes("WORKSPACE_DIR")
+      ).length;
+    const probesBefore = countProbes();
+
+    // ...so a brand-new client with an empty cache knows to re-probe.
+    const fresh = new DockerSandboxesSdkClient({ sdk });
+    const freshCache = (fresh as unknown as {
+      workspaceRootById: Map<string, string>;
+    }).workspaceRootById;
+    assert.equal(freshCache.has(id), false);
+
+    // writeFile triggers a lazy re-probe and resolves the custom root.
+    await fresh.writeFile(id, "notes.txt", "hi");
+    assert.ok(sandbox.storedPaths().includes("/app/notes.txt"));
+    assert.equal(freshCache.get(id), "/app");
+
+    // readFile reads back from /app.
+    const bytes = await fresh.readFile(id, "notes.txt");
+    assert.equal(Buffer.from(bytes as Uint8Array).toString(), "hi");
+
+    // exec runs in /app.
+    await fresh.exec(id, ["ls"]);
+    const execRun = sandbox.runs[sandbox.runs.length - 1];
+    assert.equal(execRun.options?.workingDir, "/app");
+
+    // listFiles lists relative to /app.
+    const listed = await fresh.listFiles(id);
+    assert.ok(listed.some((f) => f.path === "notes.txt"));
+
+    // Exactly one re-probe happened on the fresh client (then cached).
+    assert.equal(countProbes(), probesBefore + 1);
+  });
+});
+
+describe("DockerSandboxesSdkClient: reserved label stripping and transient probe retry", () => {
+  const countWorkspaceProbes = (sandbox: MockSdkSandbox): number =>
+    sandbox.runs.filter(
+      (r) =>
+        r.argv[0] === "/bin/sh" &&
+        typeof r.argv[2] === "string" &&
+        r.argv[2].includes("WORKSPACE_DIR")
+    ).length;
+
+  it("strips a spoofed gg.imageRef label from a kit sandbox and never probes it", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "spoof-kit",
+      // A caller tries to spoof the reserved marker to force a probe on a kit
+      // sandbox that has no custom image root at all.
+      labels: { "gg.imageRef": "1", team: "alpha" },
+      network: { default: "deny", allow: [] },
+    });
+    const sandbox = sdk.sandboxes.get(id)!;
+    // The reserved marker is stripped from the sandbox's persisted labels...
+    assert.equal(sandbox.labels["gg.imageRef"], undefined);
+    // ...and from the create input labels (the unrelated label survives).
+    const sentLabels = (
+      sdk.launched[0].input as { labels?: Record<string, string> }
+    ).labels;
+    assert.equal(sentLabels?.["gg.imageRef"], undefined);
+    assert.equal(sentLabels?.team, "alpha");
+
+    // A fresh client re-attaching must NOT probe WORKSPACE_DIR: the stripped
+    // label means the sandbox keeps the default workspace root.
+    const fresh = new DockerSandboxesSdkClient({ sdk });
+    await fresh.writeFile(id, "notes.txt", "hi");
+    assert.equal(countWorkspaceProbes(sandbox), 0);
+    assert.ok(
+      sandbox.storedPaths().includes(`${SANDBOX_WORKSPACE_ROOT}/notes.txt`)
+    );
+  });
+
+  it("strips a spoofed gg.imageRef label from a managed-image sandbox and never probes it", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "spoof-managed",
+      image: "images/custom-1",
+      imageSource: "managed",
+      labels: { "gg.imageRef": "1" },
+      network: { default: "deny", allow: [] },
+    });
+    const sandbox = sdk.sandboxes.get(id)!;
+    assert.equal(sandbox.labels["gg.imageRef"], undefined);
+    const created = sdk.created[0] as { labels?: Record<string, string> };
+    assert.equal(created.labels?.["gg.imageRef"], undefined);
+
+    const fresh = new DockerSandboxesSdkClient({ sdk });
+    await fresh.exec(id, ["echo", "hi"]);
+    assert.equal(countWorkspaceProbes(sandbox), 0);
+  });
+
+
+  it("does not cache a transient (thrown) re-attach probe failure and retries cleanly", async () => {
+    const sdk = new MockSandboxesSdk();
+    sdk.workspaceDirProbe = "/app";
+    const creator = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await creator.createSandbox({
+      idempotencyKey: "retry-probe-throw",
+      image: "example.com/custom/agent:9",
+      network: { default: "deny", allow: [] },
+    });
+    const sandbox = sdk.sandboxes.get(id)!;
+    assert.equal(sandbox.labels["gg.imageRef"], "1");
+
+    const fresh = new DockerSandboxesSdkClient({ sdk });
+    const freshCache = (
+      fresh as unknown as { workspaceRootById: Map<string, string> }
+    ).workspaceRootById;
+    assert.equal(freshCache.has(id), false);
+
+    // Script the next probes to reject transiently (a flaky transport); each
+    // of the three operations below triggers its own failing probe.
+    sandbox.workspaceDirProbeThrows = true;
+    sandbox.workspaceDirProbeFailures = 3;
+
+    await assert.rejects(() => fresh.readFile(id, "notes.txt"));
+    // The failure must not have poisoned the cache with a fallback root...
+    assert.equal(freshCache.has(id), false);
+    await assert.rejects(() => fresh.writeFile(id, "notes.txt", "x"));
+    assert.equal(freshCache.has(id), false);
+    await assert.rejects(() => fresh.exec(id, ["ls"]));
+    assert.equal(freshCache.has(id), false);
+
+    // The transient error clears; the very next call re-probes and caches /app.
+    sandbox.workspaceDirProbeThrows = false;
+    sandbox.workspaceDirProbeFailures = 0;
+    const probesBefore = countWorkspaceProbes(sandbox);
+    await fresh.writeFile(id, "notes.txt", "hello");
+    assert.equal(countWorkspaceProbes(sandbox), probesBefore + 1);
+    assert.equal(freshCache.get(id), "/app");
+    assert.ok(sandbox.storedPaths().includes("/app/notes.txt"));
+
+    const bytes = await fresh.readFile(id, "notes.txt");
+    assert.equal(Buffer.from(bytes as Uint8Array).toString(), "hello");
+    // The root is now cached, so no further probes run for readFile.
+    assert.equal(countWorkspaceProbes(sandbox), probesBefore + 1);
+  });
+
+  it("does not cache a transient (non-zero exit) re-attach probe failure and retries cleanly", async () => {
+    const sdk = new MockSandboxesSdk();
+    sdk.workspaceDirProbe = "/app";
+    const creator = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await creator.createSandbox({
+      idempotencyKey: "retry-probe-exit",
+      image: "example.com/custom/agent:10",
+      network: { default: "deny", allow: [] },
+    });
+    const sandbox = sdk.sandboxes.get(id)!;
+
+    const fresh = new DockerSandboxesSdkClient({ sdk });
+    const freshCache = (
+      fresh as unknown as { workspaceRootById: Map<string, string> }
+    ).workspaceRootById;
+
+    // Script the next probe to fail with a non-zero exit code.
+    sandbox.workspaceDirProbeThrows = false;
+    sandbox.workspaceDirProbeFailures = 1;
+
+    await assert.rejects(() => fresh.exec(id, ["ls"]));
+    assert.equal(freshCache.has(id), false);
+
+    // The transient error clears; the next call re-probes and reads /app.
+    sandbox.workspaceDirProbeFailures = 0;
+    const probesBefore = countWorkspaceProbes(sandbox);
+    await fresh.writeFile(id, "notes.txt", "hello");
+    assert.equal(freshCache.get(id), "/app");
+    assert.equal(countWorkspaceProbes(sandbox), probesBefore + 1);
+    const bytes = await fresh.readFile(id, "notes.txt");
+    assert.equal(Buffer.from(bytes as Uint8Array).toString(), "hello");
+  });
+});
+
+
+describe("cloud sandbox image digest-pinning validation", () => {
+  const PINNED = PINNED_IMAGE;
+
+  const resolveOrchestrator = (
+    options: { boxImage?: string },
+    backend: unknown
+  ): string => {
+    const fn = (
+      RunOrchestrator.prototype as unknown as {
+        resolveBoxImage: (b: unknown) => string;
+      }
+    ).resolveBoxImage;
+    return fn.call({ options }, backend);
+  };
+
+  const resolveDispatcher = (
+    options: { boxImage?: string },
+    backend: unknown
+  ): string => {
+    const fn = (
+      TaskDispatcher.prototype as unknown as {
+        resolveBoxImage: () => string;
+      }
+    ).resolveBoxImage;
+    return fn.call({ host: { backend }, options });
+  };
+
+  const cloud = { kind: "docker-cloud-sandbox" };
+
+  it("returns '' for the default shell kit and rejects an unpinned explicit image", () => {
+    const prev = process.env.DOCKER_SANDBOX_IMAGE;
+    delete process.env.DOCKER_SANDBOX_IMAGE;
+    try {
+      // No explicit image -> "" so the default `shell` kit launches.
+      assert.equal(resolveOrchestrator({}, cloud), "");
+      assert.equal(resolveDispatcher({}, cloud), "");
+
+      // An unpinned tag is refused outright.
+      const unpinnedPattern = /must be digest-pinned/;
+      assert.throws(
+        () => resolveOrchestrator({ boxImage: "node:22-bookworm" }, cloud),
+        unpinnedPattern
+      );
+      assert.throws(
+        () => resolveDispatcher({ boxImage: "node:22-bookworm" }, cloud),
+        unpinnedPattern
+      );
+
+      // A digest-pinned reference passes through unchanged.
+      assert.equal(resolveOrchestrator({ boxImage: PINNED }, cloud), PINNED);
+      assert.equal(resolveDispatcher({ boxImage: PINNED }, cloud), PINNED);
+    } finally {
+      if (prev === undefined) delete process.env.DOCKER_SANDBOX_IMAGE;
+      else process.env.DOCKER_SANDBOX_IMAGE = prev;
+    }
+  });
+
+  it("validates DOCKER_SANDBOX_IMAGE the same way as options.boxImage", () => {
+    const prev = process.env.DOCKER_SANDBOX_IMAGE;
+    try {
+      process.env.DOCKER_SANDBOX_IMAGE = "node:22-bookworm";
+      assert.throws(
+        () => resolveOrchestrator({}, cloud),
+        /must be digest-pinned/
+      );
+      assert.throws(() => resolveDispatcher({}, cloud), /must be digest-pinned/);
+
+      process.env.DOCKER_SANDBOX_IMAGE = PINNED;
+      assert.equal(resolveOrchestrator({}, cloud), PINNED);
+      assert.equal(resolveDispatcher({}, cloud), PINNED);
+    } finally {
+      if (prev === undefined) delete process.env.DOCKER_SANDBOX_IMAGE;
+      else process.env.DOCKER_SANDBOX_IMAGE = prev;
+    }
+  });
+
+  it("leaves non-cloud backends unchanged", () => {
+    // A non-cloud backend keeps an unpinned tag verbatim and never throws.
+    assert.equal(
+      resolveOrchestrator({ boxImage: "node:22-bookworm" }, { kind: "local" }),
+      "node:22-bookworm"
+    );
+    assert.equal(
+      resolveDispatcher({ boxImage: "node:22-bookworm" }, { kind: "local" }),
+      "node:22-bookworm"
+    );
   });
 });
 
@@ -2221,7 +2827,7 @@ describe("DockerSandboxesSdkClient: non-root user cache lifecycle", () => {
     const sandbox = sdk.sandboxes.get(id)!;
     const rm = sandbox.runs.find((r) => r.argv[0] === "rm");
     assert.ok(rm);
-    assert.equal(rm!.options?.workingDir, "/workspace");
+    assert.equal(rm!.options?.workingDir, SANDBOX_WORKSPACE_ROOT);
     assert.equal(rm!.options?.user, "1000");
 
     await client.destroySandbox(id);
