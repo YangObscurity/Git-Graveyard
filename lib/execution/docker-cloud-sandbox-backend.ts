@@ -67,6 +67,17 @@ const HOST_SYNC_EXCLUDED_DIRS = new Set([
  */
 export const DEFAULT_HOST_SYNC_TIMEOUT_MS = 60_000;
 
+/**
+ * Default environment variables merged into every created cloud sandbox spec.
+ * Production uses the default Docker Cloud `shell` kit (Debian-managed Python
+ * 3.14 with PEP 668 `EXTERNALLY-MANAGED`, running as non-root `agent`). Setting
+ * `PIP_BREAK_SYSTEM_PACKAGES=1` lets `pip` install packages into the user site
+ * instead of failing every Python repository with `externally-managed-environment`.
+ */
+export const DEFAULT_SANDBOX_ENV: Readonly<Record<string, string>> = Object.freeze({
+  PIP_BREAK_SYSTEM_PACKAGES: "1",
+});
+
 /** Exact entry names that must never leave the host. */
 const SENSITIVE_SYNC_NAMES = new Set([
   ".ssh",
@@ -1231,9 +1242,14 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
       );
     }
 
-    // The client must receive the resolved default-deny network, not the raw
-    // spec, or egress would be unrestricted whenever spec.network was omitted.
-    const resolvedSpec: SandboxSpec = { ...spec, network };
+    // The client must receive the resolved default-deny network and default
+    // sandbox environment, not the raw spec, or egress would be unrestricted
+    // whenever spec.network was omitted and PEP 668 would block pip installs.
+    const resolvedSpec: SandboxSpec = {
+      ...spec,
+      network,
+      env: { ...DEFAULT_SANDBOX_ENV, ...(spec.env ?? {}) },
+    };
 
     // Store the in-flight promise before the first await so concurrent creates
     // with the same key share one sandbox instead of provisioning twice.
