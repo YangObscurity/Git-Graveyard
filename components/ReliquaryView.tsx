@@ -1051,10 +1051,13 @@ export function ReliquaryView({
   // recorded and nothing is still packing; otherwise it hands back to the live
   // run so the user follows progress instead of a premature "ready" claim.
   const artifactsReady = Boolean(outcome) && !packing;
+  const showDiffSection =
+    !noTasksMerged &&
+    (Boolean(diff && diff.trim().length > 0) || Boolean(hunks && hunks.length > 0));
 
   return (
     <div
-      className="space-y-8 font-mono"
+      className="space-y-10 font-mono"
       data-testid="reliquary-view"
       data-ui-element="reliquary-view"
       data-ui-state={reliquaryUiState}
@@ -1103,25 +1106,18 @@ export function ReliquaryView({
       )}
 
       {/* 1. Header & Outcome Banner */}
-      <section className="space-y-5" data-testid="reliquary-header-section">
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border-hairline)] pb-4">
-          <div className="space-y-1.5">
-            <h1 className="font-serif-ritual text-2xl md:text-3xl font-bold text-bone tracking-tight">
-              Run: {runId}
+      <section className="space-y-4" data-testid="reliquary-header-section">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-3">
+          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 min-w-0">
+            <h1 className="font-serif-ritual text-xl sm:text-2xl font-bold text-bone tracking-tight">
+              {hasRepoMetadata && owner && repo ? `Reliquary - ${owner}/${repo}` : "Reliquary"}
             </h1>
-            {hasRepoMetadata && owner && repo ? (
-              <div className="text-xs text-ash flex flex-wrap items-center gap-x-2 gap-y-1">
-                <span>
-                  Target: <span className="text-parchment font-semibold">{owner}/{repo}</span>
-                </span>
-                {baseSha !== "0000000" && (
-                  <span className="text-dust">base {baseSha.slice(0, 7)}</span>
-                )}
-                {headSha !== "0000000" && (
-                  <span className="text-dust">→ head {headSha.slice(0, 7)}</span>
-                )}
-              </div>
-            ) : null}
+            {hasRepoMetadata && (baseSha !== "0000000" || headSha !== "0000000") && (
+              <span className="text-xs text-dust tabular-nums">
+                {baseSha !== "0000000" ? baseSha.slice(0, 7) : ""}
+                {headSha !== "0000000" ? ` → ${headSha.slice(0, 7)}` : ""}
+              </span>
+            )}
           </div>
           {packing && (
             <StatusPill
@@ -1136,7 +1132,7 @@ export function ReliquaryView({
         {/* Outcome Banner (Requirements 38.1 & 38.2) - wait until loaded or explicit initialOutcome */}
         {outcome && (
           <div
-            className={`crypt-panel-engraved crypt-enter rounded-2xl p-6 sm:p-8 ${
+            className={`crypt-panel-engraved crypt-enter rounded-2xl px-5 py-4 min-h-[96px] flex flex-col justify-center ${
               isResurrectedTone
                 ? "border-[var(--state-risen-border)] shadow-[var(--shadow-slab)] bg-[radial-gradient(80%_120%_at_0%_50%,rgba(16,185,129,0.14),transparent_65%)]"
                 : isAmberTone
@@ -1145,10 +1141,10 @@ export function ReliquaryView({
             }`}
             data-testid="reliquary-outcome-banner"
           >
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-              <div className="flex items-center gap-5">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="flex items-center gap-4">
                 <div
-                  className={`crypt-well rounded-2xl p-3.5 shrink-0 border ${
+                  className={`crypt-well rounded-xl p-2.5 shrink-0 border ${
                     isResurrectedTone
                       ? "border-[var(--state-risen-border)] bg-[var(--state-risen-bg)]"
                       : isAmberTone
@@ -1158,12 +1154,12 @@ export function ReliquaryView({
                 >
                   <SealBadge
                     variant={isResurrectedTone && !isAmberTone ? "check" : "shield"}
-                    size={48}
+                    size={40}
                     stamp
                   />
                 </div>
-                <div className="space-y-2">
-                  <div className="flex flex-wrap items-center gap-2.5">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="text-xs uppercase tracking-wider text-ash font-semibold">
                       Outcome
                     </span>
@@ -1202,7 +1198,7 @@ export function ReliquaryView({
                     )}
                   </div>
                   <h2
-                    className="font-serif-ritual text-3xl sm:text-4xl md:text-5xl font-bold tracking-tight text-bone"
+                    className="font-serif-ritual text-2xl sm:text-3xl font-bold tracking-tight text-bone"
                     data-testid="outcome-text"
                   >
                     {outcomeBannerText}
@@ -1210,14 +1206,11 @@ export function ReliquaryView({
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2.5">
-                <span className="crypt-well rounded-xl px-3 py-1.5 text-xs text-[var(--state-risen-fg)] font-mono">
-                  graveyard/{runId}
-                </span>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <Link
                   href={`/replay/${encodeURIComponent(runId)}`}
                   transitionTypes={["ritual-forward"]}
-                  className="crypt-btn-primary px-4 py-2 text-xs rounded-xl inline-flex items-center gap-1.5"
+                  className="crypt-btn-primary crypt-btn-sm rounded-xl inline-flex items-center gap-1.5"
                 >
                   <StateGlyph family="risen" variant="play" className="text-white" />
                   <span>Replay Run</span>
@@ -1225,16 +1218,28 @@ export function ReliquaryView({
                 <Link
                   href="/history"
                   transitionTypes={["ritual-back"]}
-                  className="crypt-btn-ghost px-4 py-2 text-xs rounded-xl"
+                  className="crypt-btn-ghost crypt-btn-sm rounded-xl"
                 >
                   History
                 </Link>
               </div>
             </div>
 
+            {noTasksMerged && (
+              <div
+                data-testid="reliquary-no-tasks-merged"
+                className="mt-3 pt-3 border-t border-white/[0.08] flex items-center gap-2 text-xs text-[var(--state-wait-fg)]"
+              >
+                <StateGlyph family="wait" variant="hourglass" />
+                <span>
+                  No task merged during this run. There is no diff; only the Death Certificate and the run report are offered.
+                </span>
+              </div>
+            )}
+
             {/* Requirement 38.3: What works and what does not for partial outcome */}
             {isPartial && (
-              <div className="mt-6 pt-5 border-t border-[var(--arcane-amber-border)] space-y-3" data-testid="partial-breakdown">
+              <div className="mt-4 pt-4 border-t border-[var(--arcane-amber-border)] space-y-3" data-testid="partial-breakdown">
                 <div className="text-xs font-semibold uppercase tracking-wider text-[var(--state-wait-fg)]">
                   Partial Resurrection Breakdown
                 </div>
@@ -1266,6 +1271,18 @@ export function ReliquaryView({
                 </div>
               </div>
             )}
+          </div>
+        )}
+
+        {!outcome && noTasksMerged && (
+          <div
+            data-testid="reliquary-no-tasks-merged"
+            className="crypt-notice crypt-notice--wait rounded-2xl p-4 text-xs font-mono text-[var(--state-wait-fg)]"
+          >
+            <StateGlyph family="wait" variant="hourglass" />
+            <span>
+              No task merged during this run. There is no diff; only the Death Certificate and the run report are offered.
+            </span>
           </div>
         )}
 
@@ -1343,38 +1360,19 @@ export function ReliquaryView({
         <ReliquaryBeforeAfterTable rows={beforeAfterRows} />
       </section>
 
-      <hr aria-hidden="true" className="border-0 border-t border-[var(--border-hairline)] my-0" />
-
-      {/* 3. Diff Browser (Requirement 38.6 & 38.11) */}
-      <section className="space-y-3 crypt-reveal" data-testid="section-diff">
-        <h3 className="text-xs font-semibold text-bone uppercase tracking-[0.16em]">
-          02 · Diff Browser
-        </h3>
-        {noTasksMerged && (
-          <div
-            data-testid="reliquary-no-tasks-merged"
-            className="crypt-notice crypt-notice--wait rounded-2xl p-4 text-xs font-mono text-[var(--state-wait-fg)]"
-          >
-            <StateGlyph family="wait" variant="hourglass" />
-            <div className="space-y-1">
-              <div className="font-semibold text-bone">
-                No task merged during this run. There is no diff.
-              </div>
-              <div className="text-ash">
-                Only the Death Certificate and the run report are offered. The diff
-                download and the diff viewer are not available.
-              </div>
-            </div>
-          </div>
-        )}
-        <ReliquaryDiffViewer
-          diff={diff}
-          hunks={hunks}
-          noTasksMerged={noTasksMerged}
-        />
-      </section>
-
-      <hr aria-hidden="true" className="border-0 border-t border-[var(--border-hairline)] my-0" />
+      {/* 3. Diff Browser (Requirement 38.6 & 38.11) - hidden when empty */}
+      {showDiffSection && (
+        <section className="space-y-3 crypt-reveal" data-testid="section-diff">
+          <h3 className="text-xs font-semibold text-bone uppercase tracking-[0.16em]">
+            02 · Diff Browser
+          </h3>
+          <ReliquaryDiffViewer
+            diff={diff}
+            hunks={hunks}
+            noTasksMerged={noTasksMerged}
+          />
+        </section>
+      )}
 
       {/* 4. Task Ledger (Requirement 38.7) */}
       <section className="space-y-3 crypt-reveal" data-testid="section-task-ledger">
@@ -1383,8 +1381,6 @@ export function ReliquaryView({
         </h3>
         <ReliquaryTaskLedger tasks={tasks} />
       </section>
-
-      <hr aria-hidden="true" className="border-0 border-t border-[var(--border-hairline)] my-0" />
 
       {/* 5. Artifact Downloads (Requirements 38.8, 38.10, 38.11, 38.12) */}
       <section className="space-y-3 crypt-reveal" data-testid="section-downloads">
@@ -1404,7 +1400,7 @@ export function ReliquaryView({
           real repository metadata is available; placeholder fallbacks would
           produce broken clone/checkout commands. */}
       {hasRepoMetadata && owner && repo ? (
-        <div className="crypt-reveal">
+        <section className="crypt-reveal">
           <OpenInKiroHandoff
             owner={owner}
             repo={repo}
@@ -1412,18 +1408,16 @@ export function ReliquaryView({
             runId={runId}
             certificate={effectiveHandoffCertificate}
           />
-        </div>
+        </section>
       ) : (
         <p
           data-testid="open-in-kiro-unavailable"
-          className="kiro-panel rounded-2xl p-5 font-mono text-xs text-ash"
+          className="crypt-panel rounded-2xl p-4 font-mono text-xs text-ash"
         >
           Open in Kiro handoff instructions are unavailable until the run records
           its repository.
         </p>
       )}
-
-      <hr aria-hidden="true" className="border-0 border-t border-[var(--border-hairline)] my-0" />
 
       {/* Footer */}
       <footer className="pt-2 pb-4 text-center text-xs text-dust font-mono">

@@ -31,6 +31,7 @@ import { SignalRuleGroups } from "@/components/SignalRuleGroups";
 import { SignalChip } from "@/components/SignalChip";
 import { CommandRow, type CommandRowItem } from "@/components/CommandRow";
 import { PactDiff } from "@/components/PactDiff";
+import { PactBudgetSettings } from "@/components/PactBudgetSettings";
 import { PactEditor } from "@/components/PactEditor";
 import type { SignalChip as SignalChipType } from "@/lib/grimoire/autopsy";
 import type { PactTask } from "@/lib/pact/pact-parser";
@@ -728,6 +729,84 @@ describe("PactEditor new-task-id focus + done banner", () => {
       doneBanner[0].includes("crypt-enter"),
       "pact-run-done-notice must carry crypt-enter"
     );
+  });
+
+  it("places Planned Tasks before uncovered failures, collapses mandatory wards into chips, uses crypt-panel surface, and quiets Delete/Stop", () => {
+    const html = render(
+      <PactEditor
+        runId="run-ux-d01-d03"
+        initialData={{
+          pactVersion: 1,
+          phase: "pact_review",
+          status: "ready",
+          tasks: makeTasks(),
+          markdown: "# Tasks",
+          spec: { requirements: "", design: "", path: "spec/tasks.md" },
+          deathCertificate: {
+            schemaVersion: "v1",
+            baseSha: "1234567890abcdef1234567890abcdef12345678",
+            primaryLanguage: "node",
+            packageManager: "npm",
+            createdAt: "2026-01-01T00:00:00.000Z",
+            healthy: false,
+            rows: [],
+            runtimes: [],
+            install: { step: "install", command: "npm install", status: "passed", exitCode: 0 },
+            build: { step: "build", command: "npm run build", status: "passed", exitCode: 0 },
+            test: { step: "test", command: "npm test", status: "failed", exitCode: 1 },
+            failureClasses: ["uncovered_issue"],
+            failures: [
+              {
+                class: "uncovered_issue",
+                step: "build",
+                message: "Uncovered failure",
+                ruleId: "M5",
+              },
+            ],
+            sha256: "deadbeef",
+          },
+        }}
+      />
+    );
+
+    // D01: Planned tasks appear first inside pact-sheet, above uncovered-failures
+    const taskListIdx = html.indexOf('data-testid="pact-task-list"');
+    const uncoveredIdx = html.indexOf('data-testid="uncovered-failures"');
+    assert.ok(taskListIdx !== -1 && uncoveredIdx !== -1);
+    assert.ok(taskListIdx < uncoveredIdx, "pact-task-list must appear before uncovered-failures");
+
+    // D01: Locked requirements are collapsed into the header Mandatory Wards chips (not duplicated inside pact-sheet)
+    assert.ok(html.includes('data-testid="pact-locked-requirements-panel"'));
+    assert.ok(html.includes('data-testid="locked-req-warden_final_check"'));
+    assert.ok(html.includes('data-testid="locked-req-scribe_report"'));
+    assert.ok(html.includes('data-testid="locked-req-grimoire_gate"'));
+    assert.ok(!html.includes("Non-Removable Verification Requirements"));
+
+    // D01: Destructive buttons use ghost/outline styles, never solid crypt-btn-danger
+    assert.ok(!html.includes("crypt-btn-danger"));
+
+    // D03: pact-sheet uses neutral crypt-panel surface (not olive crypt-sheet or purple kiro-panel tablist)
+    const sheetMatch = html.match(/<section[^>]*data-testid="pact-sheet"[^>]*>/);
+    assert.ok(sheetMatch);
+    assert.ok(sheetMatch[0].includes("crypt-panel"));
+    assert.ok(!sheetMatch[0].includes("crypt-sheet"));
+    assert.ok(html.includes("Kiro spec file"));
+    assert.ok(!html.includes("kiro-panel p-1.5"));
+  });
+
+  it("PactBudgetSettings renders a single column of rows, merged footnote, and violet cap bar at 100%", () => {
+    const html = render(
+      <PactBudgetSettings
+        ceiling={{ maxMinutes: 60, maxParallel: 2, maxToolCalls: 100 }}
+        budget={{ maxMinutes: 60, maxParallel: 2, maxToolCalls: 100 }}
+        creditsReported={false}
+      />
+    );
+    assert.ok(!html.includes("md:grid-cols-2"));
+    assert.ok(html.includes('data-testid="budget-credits-note"'));
+    assert.ok(html.includes('data-testid="budget-terms-note"'));
+    assert.ok(html.includes("bg-[var(--kiro-purple)]"));
+    assert.ok(!html.includes("bg-rose-400"));
   });
 });
 

@@ -112,33 +112,39 @@ describe("T34 Wave 3B: UI Wiring and Elimination of Placeholders", () => {
       assert.ok(!html.includes(">modern</span>"));
     });
 
-    it("defaults unpopulated after cells to status 'not run' and exit: -", () => {
+    it("defaults unpopulated after cells to a muted dash without dead exit, time, or View output links", () => {
       const html = renderToStaticMarkup(
         React.createElement(ReliquaryBeforeAfterTable, {})
       );
 
-      // Verify 'not run' badge appears in the rendered markup
+      // Unpopulated 'not run' cells render as a muted dash with sr-only label
       assert.ok(html.includes("not run"));
-      assert.ok(html.includes("exit: <span class=\"font-mono text-neutral-200\">-</span>"));
-      assert.ok(html.includes("time: <span class=\"font-mono text-neutral-200\">-</span>"));
+      assert.ok(html.includes("—"));
+      assert.ok(!html.includes("time:"));
+      assert.ok(!html.includes("View output"));
     });
 
-    it("retains all 7 verification step rows, exit:, time:, and View output labels", () => {
-      const html = renderToStaticMarkup(
+    it("retains all 7 verification step rows and renders exit:, time:, and View output when present", () => {
+      const emptyHtml = renderToStaticMarkup(
         React.createElement(ReliquaryBeforeAfterTable, {})
       );
 
-      assert.ok(html.includes("Install"));
-      assert.ok(html.includes("Build"));
-      assert.ok(html.includes("Tests (repository&#x27;s own)") || html.includes("Tests (repository's own)"));
-      assert.ok(html.includes("Grimoire signals"));
-      assert.ok(html.includes("Lockfile"));
-      assert.ok(html.includes("Runtime used"));
-      assert.ok(html.includes("Tests added by skeletons"));
+      assert.ok(emptyHtml.includes("Install"));
+      assert.ok(emptyHtml.includes("Build"));
+      assert.ok(emptyHtml.includes("Tests (repository&#x27;s own)") || emptyHtml.includes("Tests (repository's own)"));
+      assert.ok(emptyHtml.includes("Grimoire signals"));
+      assert.ok(emptyHtml.includes("Lockfile"));
+      assert.ok(emptyHtml.includes("Runtime used"));
+      assert.ok(emptyHtml.includes("Tests added by skeletons"));
 
-      assert.ok(html.includes("exit:"));
-      assert.ok(html.includes("time:"));
-      assert.ok(html.includes("View output"));
+      const populatedHtml = renderToStaticMarkup(
+        React.createElement(ReliquaryBeforeAfterTable, {
+          installBefore: { status: "failed", exitCode: 1, duration: 250, output: "boom" },
+        })
+      );
+      assert.ok(populatedHtml.includes("exit:"));
+      assert.ok(populatedHtml.includes("time:"));
+      assert.ok(populatedHtml.includes("View output"));
     });
   });
 

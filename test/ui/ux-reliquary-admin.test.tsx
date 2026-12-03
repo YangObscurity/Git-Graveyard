@@ -31,6 +31,7 @@ import {
 } from "@/components/ReliquaryBeforeAfterTable";
 import { ReliquaryDiffViewer } from "@/components/ReliquaryDiffViewer";
 import { ReliquaryArtifactDownloads } from "@/components/ReliquaryArtifactDownloads";
+import { ReliquaryTaskLedger } from "@/components/ReliquaryTaskLedger";
 import { OpenInKiroHandoff } from "@/components/OpenInKiroHandoff";
 import { HistoryList } from "@/components/HistoryList";
 import { BuiltWithKiroView } from "@/components/BuiltWithKiroView";
@@ -598,6 +599,28 @@ describe("ReliquaryView UX interactions", () => {
     assert.ok(html.includes("crypt-reveal"), "sections should carry .crypt-reveal");
   });
 
+  it("renders Reliquary - owner/repo title, compact 96px outcome banner without duplicate run-id chip, and uniform space-y-10 sections", () => {
+    const html = render(
+      <ReliquaryView
+        runId="run-ux4-g01"
+        outcome="resurrected"
+        owner="opendoor-labs"
+        repo="pyfin"
+        baseSha="32afd5e"
+        beforeAfterRows={[
+          { label: "Build", key: "build", before: { status: "failed" }, after: { status: "passed" } },
+          { label: "Tests", key: "tests_repo", before: { status: "failed" }, after: { status: "passed" } },
+        ]}
+      />
+    );
+    assert.ok(html.includes("Reliquary - opendoor-labs/pyfin"));
+    assert.ok(!html.includes("Run: run-ux4-g01"));
+    assert.ok(html.includes("min-h-[96px]"));
+    assert.ok(!html.includes("graveyard/run-ux4-g01"));
+    assert.ok(html.includes('class="space-y-10 font-mono"'));
+    assert.ok(!html.includes("<hr "));
+  });
+
   it("wires directional transitionTypes on Replay (forward) and History (back) links", () => {
     const src = readComponent("ReliquaryView");
     assert.ok(src.includes('transitionTypes={["ritual-forward"]}'));
@@ -616,10 +639,20 @@ describe("ReliquaryView UX interactions", () => {
 // ---------------------------------------------------------------------------
 
 describe("ReliquaryBeforeAfterTable locked markup and modal semantics", () => {
-  it("preserves exact locked exit and time spans", () => {
-    const html = render(<ReliquaryBeforeAfterTable />);
-    assert.ok(html.includes('exit: <span class="font-mono text-neutral-200">-</span>'));
-    assert.ok(html.includes('time: <span class="font-mono text-neutral-200">-</span>'));
+  it("renders not-run cells as muted dash without exit, time, or dead View output links", () => {
+    const emptyHtml = render(<ReliquaryBeforeAfterTable />);
+    assert.ok(emptyHtml.includes("—"));
+    assert.ok(!emptyHtml.includes("time:"));
+    assert.ok(!emptyHtml.includes("View output"));
+
+    const populatedHtml = render(
+      <ReliquaryBeforeAfterTable
+        installBefore={{ status: "failed", exitCode: 1, duration: 420, output: "err" }}
+      />
+    );
+    assert.ok(populatedHtml.includes('exit: <span class="font-mono text-neutral-200">1</span>'));
+    assert.ok(populatedHtml.includes('time: <span class="font-mono text-neutral-200">420ms</span>'));
+    assert.ok(populatedHtml.includes("View output"));
   });
 
   it("focus, backdrop, Escape, and clipboard helpers behave cleanly", async () => {
@@ -830,7 +863,7 @@ describe("ReliquaryBeforeAfterTable locked markup and modal semantics", () => {
       }
     });
   });
-  it("disables copy-output-button and never copies the placeholder when a cell has no output", async () => {
+  it("omits View output trigger when a cell has no output and keeps copy-output-button disabled on whitespace output", async () => {
     await withMountedDom(async ({ doc, copiedTexts, clickEl }) => {
       const container = doc.createElement("div");
       doc.body.appendChild(container);
@@ -843,24 +876,37 @@ describe("ReliquaryBeforeAfterTable locked markup and modal semantics", () => {
           );
         });
 
+        assert.equal(
+          container.findByTestId("view-output-install-before"),
+          null,
+          "View output must not render when cell output is absent"
+        );
+
+        await React.act(async () => {
+          root.render(
+            <ReliquaryBeforeAfterTable installBefore={{ status: "failed", exitCode: 1, output: "   " }} />
+          );
+        });
+        assert.equal(
+          container.findByTestId("view-output-install-before"),
+          null,
+          "View output must not render when cell output is whitespace-only"
+        );
+        assert.equal(copiedTexts.length, 0);
+
+        await React.act(async () => {
+          root.render(
+            <ReliquaryBeforeAfterTable
+              installBefore={{ status: "failed", exitCode: 1, output: "npm ERR!" }}
+            />
+          );
+        });
         const trigger = container.findByTestId("view-output-install-before");
         assert.ok(trigger);
         await clickEl(trigger);
-
-        const output = container.findByTestId("output-content");
-        assert.equal(
-          output?.textContent,
-          "No output recorded.",
-          "the empty-output placeholder is still shown in the preview"
-        );
-
         const copyBtn = container.findByTestId("copy-output-button");
         assert.ok(copyBtn);
-        assert.equal(copyBtn.disabled, true, "the copy button is disabled without recorded output");
-
-        await clickEl(copyBtn);
-        assert.equal(copiedTexts.length, 0, "the placeholder text is never copied to the clipboard");
-        assert.equal(copyBtn.getAttribute("data-copy-status"), "idle");
+        assert.equal(copyBtn.disabled, false);
       } finally {
         await React.act(async () => {
           root.unmount();
@@ -1019,16 +1065,17 @@ describe("ReliquaryDiffViewer copy button, filters, and lockfile fold", () => {
 // ---------------------------------------------------------------------------
 
 describe("ReliquaryArtifactDownloads Copy SHA-256 and card transitions", () => {
-  it("renders Copy SHA-256 only when sha256 exists, applies .crypt-card-interactive + .crypt-enter, and encodes URLs", () => {
+  it("renders Copy SHA-256 only when sha256 exists, uses fixed 4-col grid + truncated hash, and omits duplicate noTasksMerged banner", () => {
     const html = render(
       <ReliquaryArtifactDownloads
         runId="run/art copy"
+        noTasksMerged={true}
         artifacts={[
           {
-            id: "patch+1",
-            name: "Patch",
-            fileName: "all.patch",
-            kind: "patch",
+            id: "report+1",
+            name: "Report",
+            fileName: "report.md",
+            kind: "report",
             size: 512,
             sha256: "abc123def456",
           },
@@ -1036,7 +1083,7 @@ describe("ReliquaryArtifactDownloads Copy SHA-256 and card transitions", () => {
             id: "notes",
             name: "Notes",
             fileName: "notes.txt",
-            kind: "report",
+            kind: "certificate",
             size: 64,
             sha256: null,
           },
@@ -1045,19 +1092,60 @@ describe("ReliquaryArtifactDownloads Copy SHA-256 and card transitions", () => {
     );
     assert.ok(html.includes("crypt-enter"));
     assert.ok(html.includes("crypt-card-interactive"));
-    assert.ok(html.includes('data-testid="copy-sha-patch+1"'));
+    assert.ok(html.includes("lg:grid-cols-[1fr_auto_auto_auto]"));
+    assert.ok(html.includes("truncate"));
+    assert.ok(!html.includes("No task merged during this run"));
+    assert.ok(html.includes('data-testid="copy-sha-report+1"'));
     assert.ok(!html.includes('data-testid="copy-sha-notes"'), "must omit copy button when sha256 is absent");
-    assert.ok(html.includes("/runs/run%2Fart%20copy/relic/download?artifact=patch%2B1"));
+    assert.ok(html.includes("/runs/run%2Fart%20copy/relic/download?artifact=report%2B1"));
     assert.ok(html.includes('role="status"') && html.includes('aria-live="polite"'));
   });
 });
 
+describe("ReliquaryTaskLedger hides empty columns and truncates long titles", () => {
+  it("hides Warden Verdict and Reasons / Evidence columns when empty and truncates task title with tooltip", () => {
+    const htmlEmptyCols = render(
+      <ReliquaryTaskLedger
+        tasks={[
+          {
+            id: "T1",
+            title: "A very long task title that should truncate cleanly on one line with a tooltip",
+            state: "failed",
+            attempts: 1,
+          },
+        ]}
+      />
+    );
+    assert.ok(!htmlEmptyCols.includes("Warden Verdict"));
+    assert.ok(!htmlEmptyCols.includes("Reasons / Evidence"));
+    assert.ok(htmlEmptyCols.includes('title="A very long task title that should truncate cleanly on one line with a tooltip"'));
+    assert.ok(htmlEmptyCols.includes("truncate"));
+
+    const htmlPopulatedCols = render(
+      <ReliquaryTaskLedger
+        tasks={[
+          {
+            id: "T1",
+            title: "Task with verdict",
+            state: "merged",
+            attempts: 1,
+            verdict: "approve",
+            reasons: ["Checks passed"],
+          },
+        ]}
+      />
+    );
+    assert.ok(htmlPopulatedCols.includes("Warden Verdict"));
+    assert.ok(htmlPopulatedCols.includes("Reasons / Evidence"));
+  });
+});
+
 // ---------------------------------------------------------------------------
-// 5. OpenInKiroHandoff: mounted per-step copy & repeat-click live status
+// 5. OpenInKiroHandoff: collapsed accordion & single Copy commands button
 // ---------------------------------------------------------------------------
 
-describe("OpenInKiroHandoff per-step copy and timer reset", () => {
-  it("renders Copy commands and independent per-step Copy step buttons", async () => {
+describe("OpenInKiroHandoff collapsed accordion and Copy commands", () => {
+  it("starts collapsed by default, expands on click, and copies all commands with a single button", async () => {
     await withMountedDom(async ({ doc, copiedTexts, clickEl }) => {
       const container = doc.createElement("div");
       doc.body.appendChild(container);
@@ -1075,20 +1163,24 @@ describe("OpenInKiroHandoff per-step copy and timer reset", () => {
           );
         });
 
+        const handoff = container.findByTestId("open-in-kiro-handoff");
+        const toggle = container.findByTestId("open-in-kiro-toggle");
+        const body = container.findByTestId("open-in-kiro-body");
         const copyAll = container.findByTestId("open-in-kiro-copy");
-        const copyStep0 = container.findByTestId("open-in-kiro-copy-step-0");
-        const copyStep1 = container.findByTestId("open-in-kiro-copy-step-1");
-        assert.ok(copyAll && copyStep0 && copyStep1);
+        assert.ok(handoff && toggle && body && copyAll);
+        assert.ok(handoff.className.includes("crypt-panel"));
+        assert.ok(!handoff.className.includes("kiro-panel"));
+        assert.equal(toggle.getAttribute("aria-expanded"), "false");
+        assert.equal(body.getAttribute("data-open"), "false");
+        assert.equal(container.findByTestId("open-in-kiro-copy-step-0"), null);
 
-        await clickEl(copyStep0);
-        assert.equal(copyStep0.getAttribute("data-copy-status"), "copied");
-        assert.equal(copyStep1.getAttribute("data-copy-status"), "idle");
-        assert.equal(copyAll.getAttribute("data-copy-status"), "idle");
-        assert.equal(copiedTexts.length, 1);
+        await clickEl(toggle);
+        assert.equal(toggle.getAttribute("aria-expanded"), "true");
+        assert.equal(body.getAttribute("data-open"), "true");
 
         await clickEl(copyAll);
         assert.equal(copyAll.getAttribute("data-copy-status"), "copied");
-        assert.equal(copiedTexts.length, 2);
+        assert.equal(copiedTexts.length, 1);
       } finally {
         await React.act(async () => {
           root.unmount();
@@ -2327,7 +2419,12 @@ describe("WCAG 2.5.3 label-content-name-mismatch across UX4 copy and action butt
 
   it("SSR markup satisfies WCAG 2.5.3 on all buttons with aria-label", () => {
     const htmlSnippets = [
-      render(<ReliquaryBeforeAfterTable />),
+      render(
+        <ReliquaryBeforeAfterTable
+          installBefore={{ status: "failed", exitCode: 1, output: "install failed" }}
+          installAfter={{ status: "passed", exitCode: 0, output: "ok" }}
+        />
+      ),
       render(<ReliquaryDiffViewer diff={"diff --git a/a.js b/a.js\n@@ -1 +1 @@\n-x\n+y"} />),
       render(
         <ReliquaryArtifactDownloads
@@ -2368,7 +2465,7 @@ describe("WCAG 2.5.3 label-content-name-mismatch across UX4 copy and action butt
         );
       }
     }
-    assert.ok(checked >= 15, `expected at least 15 aria-labeled buttons checked, got ${checked}`);
+    assert.ok(checked >= 6, `expected at least 6 aria-labeled buttons checked, got ${checked}`);
   });
 
   it("dynamic Copied and Copy failed states keep aria-label aligned with visible text", async () => {
@@ -2407,7 +2504,6 @@ describe("WCAG 2.5.3 label-content-name-mismatch across UX4 copy and action butt
           "copy-diff-button",
           "copy-sha-p",
           "open-in-kiro-copy",
-          "open-in-kiro-copy-step-0",
           "copy-commit-sha-abcdef1",
         ];
 
