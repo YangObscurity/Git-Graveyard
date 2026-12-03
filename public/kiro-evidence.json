@@ -1,6 +1,6 @@
 {
   "schemaVersion": "v1",
-  "generatedFromSha": "d4b13f6",
+  "generatedFromSha": "0067e96",
   "specs": [
     {
       "path": ".kiro/specs/resurrection-engine/.config.kiro",
@@ -461,153 +461,153 @@
   ],
   "commitLinks": [
     {
-      "sha": "78dd2a5a0009fdda44f1e7df83ba2b88d1e429cb",
-      "shortSha": "78dd2a5",
-      "subject": "fix(wave-6): audit tooling never reports a pass that was not checked",
+      "sha": "dd7860da0a911f797b963b6851b4e2e144af749a",
+      "shortSha": "dd7860d",
+      "subject": "fix(exhume): narrow DNS resolution matching to NameResolutionError",
+      "refs": "origin/ui/phase-d-polish"
+    },
+    {
+      "sha": "80303407e85a4699c6a4d66c671ec7a8f63bec0f",
+      "shortSha": "8030340",
+      "subject": "fix(exhume): match network unreachable, no route, and DNS resolution failures",
       "refs": ""
     },
     {
-      "sha": "365751173092dd6a5e1a79453565ef4a089e0dca",
-      "shortSha": "3657511",
-      "subject": "docs(wave-6): mark tasks 25, 25.3-25.6, 27 and 29.1 complete",
+      "sha": "45a1a375e73c1322bd43767a5cbb60726969131d",
+      "shortSha": "45a1a37",
+      "subject": "fix(ui,exhume): address final PR #86 review findings",
       "refs": ""
     },
     {
-      "sha": "454ff53274c8a65b4356c9d9da4c80e9300c03ac",
-      "shortSha": "454ff53",
-      "subject": "feat(wave-6): gloss gothic terms at their first appearance on each screen",
+      "sha": "dd91c2bf565dea8220859416f00c5c397a77bbaf",
+      "shortSha": "dd91c2b",
+      "subject": "fix(ui,exhume,execution): resolve PR #86 CI/review findings and sandbox edge cases",
       "refs": ""
     },
     {
-      "sha": "24eca9c809e60ba1904cdbe244dafc0d62040eb1",
-      "shortSha": "24eca9c",
-      "subject": "fix(wave-5): count overlapping destroys and never hand out a sandbox being destroyed",
+      "sha": "d4440714d8253b733f51bb49027090f95c203a5d",
+      "shortSha": "d444071",
+      "subject": "fix(exhume): stop classifying FileNotFoundError as network_timeout",
+      "refs": "origin/fix/cloud-sandbox-python3"
+    },
+    {
+      "sha": "af466509224213bcb343bc5a1b9074030ad1b649",
+      "shortSha": "af46650",
+      "subject": "fix(execution): run bare python as python3 on the default kit; keep original invalidArgument reason",
       "refs": ""
     },
     {
-      "sha": "4aa911b19f087e19df748dc09ca7fc80fae908c1",
-      "shortSha": "4aa911b",
-      "subject": "fix(wave-5): refuse a created sandbox whose destroy is still in flight",
+      "sha": "0dc0d2f05012d1cf07e0d1daca02445ce6fa07b1",
+      "shortSha": "0dc0d2f",
+      "subject": "fix(exhume): run Python tests with python3 in Docker Cloud sandboxes",
       "refs": ""
     },
     {
-      "sha": "e5cf02c223d2531377ebd138794a2c54bc912db9",
-      "shortSha": "e5cf02c",
-      "subject": "fix(wave-5): let per-create labels override defaults and refuse a sandbox destroyed during create",
+      "sha": "af3aa287e6cacf04decc8e5f539ec0f77fa71aba",
+      "shortSha": "af3aa28",
+      "subject": "fix(execution): let pip install in Docker Cloud sandboxes (PEP 668)",
+      "refs": "origin/fix/cloud-sandbox-pep668"
+    },
+    {
+      "sha": "0b1747214b5d5fb369614ee62e88a486012ab0da",
+      "shortSha": "0b17472",
+      "subject": "fix(ui): keep live playback timer stable on stream append and keep stage controlled on completion",
+      "refs": "origin/fix/ui-polish-batch"
+    },
+    {
+      "sha": "08134915863a036bc2727b3c7d8efaa52dce871a",
+      "shortSha": "0813491",
+      "subject": "fix(ui): address PR review feedback and update replay E2E assertions",
       "refs": ""
     },
     {
-      "sha": "233b88e6822263438bde9480070cdbfcc6e3137e",
-      "shortSha": "233b88e",
-      "subject": "fix(wave-5): re-attach only a sandbox that carries the requested idempotency key",
+      "sha": "d488697c10283462d9e4ae206514bbab660d740f",
+      "shortSha": "d488697",
+      "subject": "fix(ui): resolve tooltip clipping, favicon, spacing shifts, and replay/legion layout",
       "refs": ""
     },
     {
-      "sha": "503536b6291b5697847ca1bdb925e28ac4391b94",
-      "shortSha": "503536b",
-      "subject": "docs(wave-5): mark tasks 24, 26 and 28.1-28.4 complete",
+      "sha": "bb3c3c89aa06f3273f75f52de4a19a132e2b1104",
+      "shortSha": "bb3c3c8",
+      "subject": "fix(orchestrator): enable docker-cloud-sandbox in final_check and Warden auditbox",
+      "refs": "origin/fix/cloud-sandbox-final-check"
+    },
+    {
+      "sha": "49e6350b57e48e5963b20a55ec57ab242ddf39ff",
+      "shortSha": "49e6350",
+      "subject": "fix(execution): preserve POSIX file modes in Docker Cloud Sandbox sync",
+      "refs": "origin/fix/cloud-sandbox-file-mode"
+    },
+    {
+      "sha": "28f02e4c8c32fb40d11dcc6d30ac8b75b4ba867e",
+      "shortSha": "28f02e4",
+      "subject": "fix(execution): sync before execWithIdempotency and match host root before /workspace passthrough",
+      "refs": "origin/fix/cloud-sandbox-host-cwd-mapping"
+    },
+    {
+      "sha": "ba90bb9d560b1ddcf4752a48554e5611acc5cd11",
+      "shortSha": "ba90bb9",
+      "subject": "fix(execution): map bound host worktree cwd onto /workspace for cloud sandboxes",
       "refs": ""
     },
     {
-      "sha": "828c8c96ffcba8b2d85d5eceab6651259e2382c5",
-      "shortSha": "828c8c9",
-      "subject": "fix(wave-4): restore HealthBadge prod guard, harden evidence integrity, refine handoff steps, and align tasks.md",
+      "sha": "06febfd16b1d289608dfabf0f11af0eb121e3c4f",
+      "shortSha": "06febfd",
+      "subject": "fix(lifecycle): destroy explicit sandboxes before surfacing cloud list errors",
+      "refs": "origin/fix/git-checkout-and-cloud-teardown"
+    },
+    {
+      "sha": "9c3a8efcddd5a7701e456a3646c1e6ac2f31f1d8",
+      "shortSha": "9c3a8ef",
+      "subject": "fix(lifecycle): propagate cloud sandbox list errors and use typed backend kind",
       "refs": ""
     },
     {
-      "sha": "8b3cb7c6bff4ed0c13b42d1c74088a153115ea3e",
-      "shortSha": "8b3cb7c",
-      "subject": "fix(wave-4): derive Reliquary certificate fallback purely, preserve command quoting/spaces, and drop unrecorded defaults",
+      "sha": "be88f405a506caf6a1e8e51dfe22cdac9640d7dc",
+      "shortSha": "be88f40",
+      "subject": "fix(git,execution): use checkout --detach on Git 2.43 and handle local cloud sandbox name rejections",
       "refs": ""
     },
     {
-      "sha": "b08ead691555fa7b5c0056099baee7fa19d5597a",
-      "shortSha": "b08ead6",
-      "subject": "fix(wave-4): derive Open in Kiro verification commands from recorded certificate and omit inapplicable steps",
+      "sha": "4001dcb06ac651bb7642ebd63b05c11856d8c293",
+      "shortSha": "4001dcb",
+      "subject": "fix(orchestrator): honor RUNS_DIR environment variable when options.runsDir is omitted",
+      "refs": "origin/fix/orchestrator-respect-runs-dir"
+    },
+    {
+      "sha": "451e9e9b6cb43fbd3acb5eca40b1f574b5cae887",
+      "shortSha": "451e9e9",
+      "subject": "fix(execution): strip reserved imageRef label and retry failed re-attach probes",
+      "refs": "origin/fix/docker-cloud-sandbox-workspace-root"
+    },
+    {
+      "sha": "5d4aa0244c843d1c1e6e29b57f58c45855880127",
+      "shortSha": "5d4aa02",
+      "subject": "fix(execution): enforce digest pinning, lazy imageRef root recovery, and unmodified argv",
       "refs": ""
     },
     {
-      "sha": "ca67ab66cdd2ce72b46b7bf790c7b2e85ac2376e",
-      "shortSha": "ca67ab6",
-      "subject": "fix(wave-4): derive Reliquary repo metadata availability from merged owner/repo state and sync props",
+      "sha": "2097442557e16e08e983d81a75d28efe87c1b204",
+      "shortSha": "2097442",
+      "subject": "fix(execution): probe imageRef workspace root and harden cwd mapping",
       "refs": ""
     },
     {
-      "sha": "163364230d00220086edc8cd87856cd9b7dc6885",
-      "shortSha": "1633642",
-      "subject": "fix(wave-4): track Reliquary metadata explicitly, align handoff downloads, and decouple P14 duration test",
+      "sha": "f4a363cae3341c24ba790073a7676c3f1b17d16f",
+      "shortSha": "f4a363c",
+      "subject": "fix(execution): align cloud sandbox workspace root and imageRef defaults",
       "refs": ""
     },
     {
-      "sha": "789d619c3ef3f2883bf6b6624e73f2d48a2b0814",
-      "shortSha": "789d619",
-      "subject": "fix(wave-4): address review findings across UI states, handoff, copy linter, metrics, and evidence",
-      "refs": ""
+      "sha": "30d232b5fd54933d9e610e55d347351d43cdaa7e",
+      "shortSha": "30d232b",
+      "subject": "fix(execution): merge post-timeout sync dirty paths and harden fifo test",
+      "refs": "origin/feat/docker-cloud-sandbox-sdk"
     },
     {
-      "sha": "c7e825f8ac396ff95e711e594eb064b657e00501",
-      "shortSha": "c7e825f",
-      "subject": "docs(wave-4): mark completed Wave 4 spec tasks (24.4-24.7, 25.1-25.3, 26.1-26.4)",
-      "refs": ""
-    },
-    {
-      "sha": "d768470f0a6b6c039a7eaaaaf42e3c073b36af8d",
-      "shortSha": "d768470",
-      "subject": "feat(wave-4): implement honest metrics registry (M1-M31), P14 property test, GlossedTerm, and claims linter (#21)",
-      "refs": ""
-    },
-    {
-      "sha": "b75c207a03166df3a7976ad41377513923539d89",
-      "shortSha": "b75c207",
-      "subject": "feat(wave-4): add Kiro evidence builder, integrity test, Built with Kiro loader, and Open in Kiro handoff (#23)",
-      "refs": ""
-    },
-    {
-      "sha": "db440bc16d6a278e7c5c9b66478a6e84bd6a5496",
-      "shortSha": "db440bc",
-      "subject": "feat(wave-4): add remaining Gate, Tombstone, Exhume, Death Certificate, and Pact UI states (#22)",
-      "refs": ""
-    },
-    {
-      "sha": "94d8bbacbdac21a8192b493cf8f90138eccc5924",
-      "shortSha": "94d8bba",
-      "subject": "fix(wave-3): accept verified gg_admin_session cookies in run mutation authorization",
-      "refs": "origin/wave/3, wave/3"
-    },
-    {
-      "sha": "481c6c6becc3a8110b73fc56734fbdb82b27b3b7",
-      "shortSha": "481c6c6",
-      "subject": "fix(wave-3): preserve worktree on in-review graceful stop and update budget caps in place",
-      "refs": ""
-    },
-    {
-      "sha": "8fc22d9931e0573f69a616073041989a68223cd3",
-      "shortSha": "8fc22d9",
-      "subject": "fix(wave-3): build scribe evidence index only from authoritative runtime records",
-      "refs": ""
-    },
-    {
-      "sha": "1e6b05ebca9340e7990ea31a374beba8b739a9be",
-      "shortSha": "1e6b05e",
-      "subject": "fix(wave-3): preserve worker worktree when worker throws during graceful stop",
-      "refs": ""
-    },
-    {
-      "sha": "41c5ee86cf84cb27001aa1cc7c7d2ec949da0466",
-      "shortSha": "41c5ee8",
-      "subject": "fix(wave-3): wire per-run budget governor gates and boundary-aware graceful stop",
-      "refs": ""
-    },
-    {
-      "sha": "e7a3335fc543e60cbf0100b38d0366db79e83487",
-      "shortSha": "e7a3335",
-      "subject": "fix(wave-3): guard in-review cancellation, serialize skeleton reraise, and forward warden review focus",
-      "refs": ""
-    },
-    {
-      "sha": "e9fc66e3053570c1a46c177f115114684c9db852",
-      "shortSha": "e9fc66e",
-      "subject": "fix(wave-3): restart pipeline on reraise, propagate queue evictions, and preserve killed outcome on hard kill",
+      "sha": "9f957ffcadb89300e2a477a85a6f54f02dea1c11",
+      "shortSha": "9f957ff",
+      "subject": "fix(execution): stream host sync per file, guard FIFO/escapes/collisions, and refine attach & image routing",
       "refs": ""
     }
   ]
