@@ -164,14 +164,21 @@ class FakeCloudClient implements DockerCloudClient {
     return v;
   }
 
-  async writeFile(id: string, path: string, data: Uint8Array | string): Promise<void> {
+  async writeFile(id: string, path: string, data: Uint8Array | string, options?: { mode?: number }): Promise<void> {
     this.writtenPaths.push(path);
+    this.writeCalls.push({ id, path, data, options });
     const sandboxFiles = this.files.get(id) ?? new Map();
     sandboxFiles.set(path, data);
     this.files.set(id, sandboxFiles);
   }
 
   readonly writtenPaths: string[] = [];
+  readonly writeCalls: Array<{
+    id: string;
+    path: string;
+    data: Uint8Array | string;
+    options?: { mode?: number };
+  }> = [];
   readonly removedFiles: Array<{ id: string; path: string }> = [];
 
   async removeFile(id: string, path: string): Promise<void> {
@@ -1318,6 +1325,17 @@ class MockSdkSandbox implements SdkSandbox {
    */
   workspaceDirProbeThrows = false;
   private readonly stored = new Map<string, Uint8Array>();
+  /**
+   * Every `files.write` call, including the raw third `input` argument and the
+   * total argument count, so tests can assert that an explicit `{ mode }` is
+   * forwarded (and that a 2-argument call omits the input entirely).
+   */
+  readonly writes: Array<{
+    path: string;
+    content: Uint8Array | string;
+    argCount: number;
+    input?: unknown;
+  }> = [];
 
   constructor(name: string, labels: Record<string, string>) {
     this.name = name;
@@ -1345,8 +1363,15 @@ class MockSdkSandbox implements SdkSandbox {
     },
     write: async (
       filePath: string,
-      content: Uint8Array | string
+      content: Uint8Array | string,
+      ...rest: unknown[]
     ): Promise<void> => {
+      this.writes.push({
+        path: filePath,
+        content,
+        argCount: 2 + rest.length,
+        input: rest[0],
+      });
       this.stored.set(
         filePath,
         typeof content === "string" ? new TextEncoder().encode(content) : content
@@ -4643,6 +4668,198 @@ describe("DockerCloudSandboxBackend: host worktree cwd mapping", () => {
     // A cwd under /workspace but NOT under the bound host root falls through
     // unchanged.
     assert.equal(map(id, "/workspace/other"), "/workspace/other");
+  });
+});
+
+describe("WSM: POSIX file mode preservation (host -> sandbox)", () => {
+  it("DockerSandboxesSdkClient.writeFile forwards { mode } to sandbox.files.write", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "wsm-forward",
+      network: { default: "deny", allow: [] },
+    });
+
+    await client.writeFile(id, "bin/gnomon", "#!/bin/sh\necho hi\n", {
+      mode: 0o755,
+    });
+
+    const sandbox = sdk.sandboxes.get(id)!;
+    const call = sandbox.writes.at(-1)!;
+    assert.equal(call.argCount, 3);
+    assert.deepEqual(call.input, { mode: 0o755 });
+  });
+
+  it("DockerSandboxesSdkClient.writeFile masks upper mode bits", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "wsm-mask",
+      network: { default: "deny", allow: [] },
+    });
+
+    await client.writeFile(id, "bin/gnomon", "#!/bin/sh\n", { mode: 0o100755 });
+
+    const sandbox = sdk.sandboxes.get(id)!;
+    const call = sandbox.writes.at(-1)!;
+    assert.equal(call.argCount, 3);
+    assert.deepEqual(call.input, { mode: 0o755 });
+  });
+
+  it("DockerSandboxesSdkClient.writeFile omits the input argument when mode is absent", async () => {
+    const sdk = new MockSandboxesSdk();
+    const client = new DockerSandboxesSdkClient({ sdk });
+    const { id } = await client.createSandbox({
+      idempotencyKey: "wsm-absent",
+      network: { default: "deny", allow: [] },
+    });
+
+    await client.writeFile(id, "src/a.ts", "export const a = 1;");
+
+    const sandbox = sdk.sandboxes.get(id)!;
+    const call = sandbox.writes.at(-1)!;
+    assert.equal(call.argCount, 2);
+    assert.equal(call.input, undefined);
+  });
+
+  it("syncIn forwards mode through the SyncTransport for an executable file", async () => {
+    const worktree: HostWorktree = {
+      root: "/host/worktree",
+      listFiles: async () => [{ path: "bin/gnomon", size: 12, mode: 0o755 }],
+      readFile: async () => "#!/bin/sh\n",
+      writeFile: async () => {},
+    };
+    const seen: Array<{
+      path: string;
+      options?: { mode?: number };
+      argCount: number;
+    }> = [];
+    const transport: SyncTransport = {
+      readSandboxFile: async () => "",
+      writeSandboxFile: async (
+        p: string,
+        _data: Uint8Array | string,
+        ...rest: unknown[]
+      ) => {
+        seen.push({
+          path: p,
+          options: rest[0] as { mode?: number } | undefined,
+          argCount: 2 + rest.length,
+        });
+      },
+      listSandboxFiles: async () => [],
+    };
+
+    const result = await syncIn(worktree, transport);
+
+    assert.equal(result.ok, true);
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].argCount, 3);
+    assert.deepEqual(seen[0].options, { mode: 0o755 });
+  });
+
+  it("syncIn preserves the 2-argument writeSandboxFile call when no mode is present", async () => {
+    const worktree: HostWorktree = {
+      root: "/host/worktree",
+      listFiles: async () => [{ path: "src/a.ts", size: 3 }],
+      readFile: async () => "abc",
+      writeFile: async () => {},
+    };
+    const seen: Array<{
+      path: string;
+      options?: { mode?: number };
+      argCount: number;
+    }> = [];
+    const transport: SyncTransport = {
+      readSandboxFile: async () => "",
+      writeSandboxFile: async (
+        p: string,
+        _data: Uint8Array | string,
+        ...rest: unknown[]
+      ) => {
+        seen.push({
+          path: p,
+          options: rest[0] as { mode?: number } | undefined,
+          argCount: 2 + rest.length,
+        });
+      },
+      listSandboxFiles: async () => [],
+    };
+
+    await syncIn(worktree, transport);
+
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].argCount, 2);
+    assert.equal(seen[0].options, undefined);
+  });
+
+  it("FsHostWorktree.walk lists a POSIX mode for each file", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gg-wsm-walk-"));
+    try {
+      fs.mkdirSync(path.join(dir, "bin"), { recursive: true });
+      const tool = path.join(dir, "bin", "gnomon");
+      fs.writeFileSync(tool, "#!/bin/sh\n");
+      fs.chmodSync(tool, 0o755);
+
+      const worktree = new FsHostWorktree(dir);
+      const entries = await worktree.listFiles();
+      const entry = entries.find((e) => e.path === "bin/gnomon");
+      const expectedMode = fs.lstatSync(tool).mode & 0o777;
+      assert.equal(entry?.mode, expectedMode);
+      if (process.platform !== "win32") assert.equal(entry?.mode, 0o755);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("re-uploads a host file when its permissions change even though the bytes are identical", async () => {
+    const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), "gg-wsm-sync-"));
+    const tool = path.join(hostDir, "bin", "gnomon");
+    try {
+      fs.mkdirSync(path.join(hostDir, "bin"), { recursive: true });
+      fs.writeFileSync(tool, "#!/bin/sh\necho hi\n");
+      fs.chmodSync(tool, 0o444);
+      const initialMode = fs.lstatSync(tool).mode & 0o777;
+
+      const client = new FakeCloudClient();
+      const backend = makeBackend(client, allProbesPass());
+      const box = await backend.create({
+        idempotencyKey: "wsm-sync",
+        image: PINNED_IMAGE,
+        workspace: { mode: "bind", hostPath: hostDir, mountAt: "/workspace" },
+      });
+
+      const writes = (): Array<{ options?: { mode?: number } }> =>
+        client.writeCalls.filter((c) => c.path === "bin/gnomon");
+
+      // Initial create mirrors the file with its initial mode.
+      assert.equal(writes().length, 1);
+      assert.deepEqual(writes()[0].options, { mode: initialMode });
+
+      // An unchanged run re-uploads nothing.
+      await box.run({ argv: ["true"] });
+      assert.equal(writes().length, 1);
+
+      // chmod +x changes only the mode, not the bytes: it must re-upload.
+      fs.chmodSync(tool, 0o755);
+      const nextMode = fs.lstatSync(tool).mode & 0o777;
+      assert.notEqual(nextMode, initialMode);
+      await box.run({ argv: ["true"] });
+      assert.equal(writes().length, 2);
+      assert.deepEqual(writes()[1].options, { mode: nextMode });
+      if (process.platform !== "win32") assert.equal(nextMode, 0o755);
+
+      // Changing the mode back re-uploads yet again with the reverted mode.
+      fs.chmodSync(tool, 0o444);
+      await box.run({ argv: ["true"] });
+      assert.equal(writes().length, 3);
+      assert.deepEqual(writes()[2].options, { mode: initialMode });
+    } finally {
+      try {
+        fs.chmodSync(tool, 0o755);
+      } catch {}
+      fs.rmSync(hostDir, { recursive: true, force: true });
+    }
   });
 });
 
