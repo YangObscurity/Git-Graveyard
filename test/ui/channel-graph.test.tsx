@@ -364,4 +364,30 @@ describe("ChannelGraph component", () => {
     assert.ok(total1, "expected a count-1 chip with Show all counts");
     assert.equal(total1[2], "true", "count-1 chip shown when Show all counts is on");
   });
+
+  it("uses an overflow-hidden well and a responsive full-width SVG so no horizontal scrollbar appears", () => {
+    const events = makeChannelEvents();
+    const graph = buildChannelGraph(events, events.length);
+    const html = render(<ChannelGraph graph={graph} />);
+
+    assert.ok(
+      html.includes(
+        "crypt-well w-full flex-1 flex items-center justify-center overflow-hidden p-2"
+      ),
+      "the well hides overflow"
+    );
+    assert.ok(
+      !html.includes("overflow-x-auto"),
+      "the well must not enable a horizontal scrollbar"
+    );
+    assert.ok(
+      /<svg[^>]*class="block w-full h-auto max-w-full"/.test(html),
+      "the SVG scales to the container width without a bottom scrollbar"
+    );
+    // Exact viewBox coordinates are preserved for SVG/PNG export.
+    assert.ok(
+      /<svg[^>]*viewBox="0 0 \d+ \d+"/.test(html),
+      "the SVG keeps a fixed viewBox"
+    );
+  });
 });

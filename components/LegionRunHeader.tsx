@@ -58,6 +58,10 @@ export interface LegionRunHeaderProps {
    * Defaults to `!followRun`.
    */
   canScrollToNeedsYou?: boolean;
+  /** Optional collapsible timeline control rendered next to the task/stage counter. */
+  timelineToggle?: { open: boolean; onToggle: () => void; label?: string };
+  /** Optional timeline body rendered below the header when `timelineToggle.open`. */
+  timelineSlot?: React.ReactNode;
 }
 
 const PHASES: readonly string[] = [
@@ -187,6 +191,8 @@ function LegionRunHeaderView({
   budgetPercents = null,
   followRun = false,
   canScrollToNeedsYou,
+  timelineToggle,
+  timelineSlot,
 }: LegionRunHeaderProps) {
   const phaseLower = (phase || "queued").toLowerCase();
   const currentPhaseIndex = PHASES.indexOf(phaseLower);
@@ -417,6 +423,17 @@ function LegionRunHeaderView({
                 ? `Tasks ${tasksMerged ?? 0}/${tasksTotal}`
                 : `Stage ${Math.max(1, currentPhaseIndex + 1)}/${PHASES.length}`}
             </span>
+            {timelineToggle ? (
+              <button
+                type="button"
+                data-testid="legion-header-timeline-toggle"
+                aria-expanded={timelineToggle.open}
+                onClick={timelineToggle.onToggle}
+                className="crypt-btn-ghost crypt-btn-sm rounded-lg text-xs"
+              >
+                {timelineToggle.label ?? "Timeline"}
+              </button>
+            ) : null}
             <div className="flex items-center gap-1" aria-hidden="true">
               {Array.from({ length: totalSegments }).map((_, idx) => {
                 const filled = idx < completedSegments;
@@ -476,7 +493,7 @@ function LegionRunHeaderView({
 
       {/* "Now" sentence and "You" slot */}
       <div className="grid grid-cols-1 lg:grid-cols-[1.15fr_0.85fr] gap-3">
-        <div className="crypt-well rounded-xl p-3.5 flex items-center gap-2.5 min-w-0">
+        <div className="crypt-well rounded-xl p-3.5 flex items-center gap-2.5 min-w-0 min-h-[54px]">
           <StateGlyph
             family={phaseLower === "done" ? "idle" : "risen"}
             variant={phaseLower === "done" ? "dash" : "play"}
@@ -495,7 +512,7 @@ function LegionRunHeaderView({
         <div
           data-needs={pendingActionsCount > 0 ? "true" : "false"}
           data-igniting={isIgniting ? "true" : "false"}
-          className={`rounded-xl p-3.5 flex items-center gap-2.5 min-w-0 border transition-[border-color,box-shadow,background-color] duration-200 ${
+          className={`rounded-xl p-3.5 flex items-center gap-2.5 min-w-0 min-h-[54px] border transition-[border-color,box-shadow,background-color] duration-200 ${
             pendingActionsCount > 0
               ? "border-[var(--arcane-amber-border)] bg-[var(--arcane-amber-dim)] shadow-[var(--glow-amber)]"
               : "border-[var(--border-engraved)] bg-[var(--bg-recessed)]/70"
@@ -565,131 +582,133 @@ function LegionRunHeaderView({
           recorded a value for it; otherwise it is omitted (never an empty box)
           and the one quiet usage line below explains what was not tracked. */}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3 text-xs">
-        <div className="crypt-well rounded-xl p-3">
+        <div className="crypt-well rounded-xl p-3 flex flex-col justify-between gap-2 min-h-[76px]">
           <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider block">
             Run Clock
           </span>
-          <span className="font-mono text-[var(--fg-bone)] text-sm font-bold tabular-nums mt-1 block">
-            {formatClock(elapsedSeconds)}
-          </span>
+          <div className="space-y-2">
+            <span className="font-mono text-[var(--fg-bone)] text-sm font-bold tabular-nums block">
+              {formatClock(elapsedSeconds)}
+            </span>
+          </div>
         </div>
 
         {overallBudgetPercent !== null ? (
           <div
-            className="crypt-well rounded-xl p-3 space-y-2"
+            className="crypt-well rounded-xl p-3 flex flex-col justify-between gap-2 min-h-[76px]"
             data-testid="legion-budget-meter"
           >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider">
-                Budget Meter
-              </span>
-              <span className="font-mono text-[var(--fg-bone)] tabular-nums font-medium">
+            <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider block">
+              Budget Meter
+            </span>
+            <div className="space-y-2">
+              <span className="font-mono text-[var(--fg-bone)] text-sm font-bold tabular-nums block">
                 {Math.round(overallBudgetPercent)}%
               </span>
-            </div>
-            <div className="crypt-meter__bar relative w-full">
-              <div
-                className={getBurnBarFillClass(overallBudgetPercent / 100)}
-                style={{ transform: `scaleX(${budgetScaleX(overallBudgetPercent)})` }}
-              />
-              <span
-                aria-hidden="true"
-                className="hidden"
-                style={{ width: `${Math.round(overallBudgetPercent)}%` }}
-              />
+              <div className="crypt-meter__bar relative w-full">
+                <div
+                  className={getBurnBarFillClass(overallBudgetPercent / 100)}
+                  style={{ transform: `scaleX(${budgetScaleX(overallBudgetPercent)})` }}
+                />
+                <span
+                  aria-hidden="true"
+                  className="hidden"
+                  style={{ width: `${Math.round(overallBudgetPercent)}%` }}
+                />
+              </div>
             </div>
           </div>
         ) : null}
 
         {showToolCallsMeter ? (
-          <div className="crypt-well rounded-xl p-3 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider">
-                Tool Calls Meter
-              </span>
+          <div className="crypt-well rounded-xl p-3 flex flex-col justify-between gap-2 min-h-[76px]">
+            <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider block">
+              Tool Calls Meter
+            </span>
+            <div className="space-y-2">
               {toolCallsCap ? (
-                <span className="font-mono text-[var(--fg-bone)] tabular-nums font-medium">
+                <span className="font-mono text-[var(--fg-bone)] text-sm font-bold tabular-nums block">
                   {toolCallsUsed} / {toolCallsCap}
                 </span>
               ) : hasToolCallsUsage ? (
-                <span className="font-mono text-[var(--fg-bone)] tabular-nums font-medium">
+                <span className="font-mono text-[var(--fg-bone)] text-sm font-bold tabular-nums block">
                   {toolCallsUsed}
                 </span>
               ) : null}
+              {toolCallsPercent !== null ? (
+                <div className="crypt-meter__bar relative w-full">
+                  <div
+                    className={getBurnBarFillClass(toolCallsPercent / 100)}
+                    style={{ transform: `scaleX(${budgetScaleX(toolCallsPercent)})` }}
+                  />
+                  <span
+                    aria-hidden="true"
+                    className="hidden"
+                    style={{ width: `${Math.round(toolCallsPercent)}%` }}
+                  />
+                </div>
+              ) : null}
             </div>
-            {toolCallsPercent !== null ? (
-              <div className="crypt-meter__bar relative w-full">
-                <div
-                  className={getBurnBarFillClass(toolCallsPercent / 100)}
-                  style={{ transform: `scaleX(${budgetScaleX(toolCallsPercent)})` }}
-                />
-                <span
-                  aria-hidden="true"
-                  className="hidden"
-                  style={{ width: `${Math.round(toolCallsPercent)}%` }}
-                />
-              </div>
-            ) : null}
           </div>
         ) : null}
 
         {showWallClockMeter ? (
-          <div className="crypt-well rounded-xl p-3 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider">
-                Wall Clock Meter
-              </span>
+          <div className="crypt-well rounded-xl p-3 flex flex-col justify-between gap-2 min-h-[76px]">
+            <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider block">
+              Wall Clock Meter
+            </span>
+            <div className="space-y-2">
               {wallClockCapMinutes ? (
-                <span className="font-mono text-[var(--fg-bone)] tabular-nums font-medium">
+                <span className="font-mono text-[var(--fg-bone)] text-sm font-bold tabular-nums block">
                   {wallClockMinutes}m / {wallClockCapMinutes}m
                 </span>
               ) : hasWallClockUsage ? (
-                <span className="font-mono text-[var(--fg-bone)] tabular-nums font-medium">
+                <span className="font-mono text-[var(--fg-bone)] text-sm font-bold tabular-nums block">
                   {wallClockMinutes}m
                 </span>
               ) : null}
+              {wallClockPercent !== null ? (
+                <div className="crypt-meter__bar relative w-full">
+                  <div
+                    className={getBurnBarFillClass(wallClockPercent / 100)}
+                    style={{ transform: `scaleX(${budgetScaleX(wallClockPercent)})` }}
+                  />
+                  <span
+                    aria-hidden="true"
+                    className="hidden"
+                    style={{ width: `${Math.round(wallClockPercent)}%` }}
+                  />
+                </div>
+              ) : null}
             </div>
-            {wallClockPercent !== null ? (
-              <div className="crypt-meter__bar relative w-full">
-                <div
-                  className={getBurnBarFillClass(wallClockPercent / 100)}
-                  style={{ transform: `scaleX(${budgetScaleX(wallClockPercent)})` }}
-                />
-                <span
-                  aria-hidden="true"
-                  className="hidden"
-                  style={{ width: `${Math.round(wallClockPercent)}%` }}
-                />
-              </div>
-            ) : null}
           </div>
         ) : null}
 
         {showCreditsMeter ? (
-          <div className="crypt-well rounded-xl p-3 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider">
-                Credits Meter
-              </span>
+          <div className="crypt-well rounded-xl p-3 flex flex-col justify-between gap-2 min-h-[76px]">
+            <span className="text-[var(--fg-ash)] text-xs uppercase tracking-wider block">
+              Credits Meter
+            </span>
+            <div className="space-y-2">
               {hasCreditsUsage ? (
-                <span className="font-mono text-[var(--fg-bone)] tabular-nums font-medium">
+                <span className="font-mono text-[var(--fg-bone)] text-sm font-bold tabular-nums block">
                   {creditsText}
                 </span>
               ) : null}
+              {creditsPercent !== null ? (
+                <div className="crypt-meter__bar relative w-full">
+                  <div
+                    className={getBurnBarFillClass(creditsPercent / 100)}
+                    style={{ transform: `scaleX(${budgetScaleX(creditsPercent)})` }}
+                  />
+                  <span
+                    aria-hidden="true"
+                    className="hidden"
+                    style={{ width: `${Math.round(creditsPercent)}%` }}
+                  />
+                </div>
+              ) : null}
             </div>
-            {creditsPercent !== null ? (
-              <div className="crypt-meter__bar relative w-full">
-                <div
-                  className={getBurnBarFillClass(creditsPercent / 100)}
-                  style={{ transform: `scaleX(${budgetScaleX(creditsPercent)})` }}
-                />
-                <span
-                  aria-hidden="true"
-                  className="hidden"
-                  style={{ width: `${Math.round(creditsPercent)}%` }}
-                />
-              </div>
-            ) : null}
           </div>
         ) : null}
       </div>
@@ -705,6 +724,15 @@ function LegionRunHeaderView({
           {creditsNotReported ? " Credits are not reported by the CLI." : ""}
         </p>
       )}
+
+      {timelineToggle?.open && timelineSlot ? (
+        <div
+          data-testid="legion-header-timeline-slot"
+          className="pt-2 border-t border-[var(--border-hairline)]"
+        >
+          {timelineSlot}
+        </div>
+      ) : null}
     </header>
   );
 }

@@ -168,7 +168,7 @@ function RosterItemRow({
             />
           </span>
           <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5 min-h-[22px]">
               <span className="font-mono text-xs font-bold text-bone truncate">
                 {roleLabel}
               </span>
@@ -178,13 +178,13 @@ function RosterItemRow({
               {pinnedFocus && (
                 <span
                   data-testid={`roster-pinned-badge-${id}`}
-                  className="font-mono text-xs px-1.5 py-0.5 rounded border border-[var(--arcane-amber-border)] bg-[var(--arcane-amber-dim)] text-[var(--state-wait-fg)]"
+                  className="font-mono text-xs px-1.5 py-0.5 leading-none rounded border border-[var(--arcane-amber-border)] bg-[var(--arcane-amber-dim)] text-[var(--state-wait-fg)]"
                 >
                   Pinned
                 </span>
               )}
             </div>
-            <div className="mt-0.5">
+            <div className="mt-1 min-h-[24px] flex items-center">
               <span className={badge.tagClass}>
                 <StateGlyph family={badge.family} />
                 <span>{badge.label}</span>

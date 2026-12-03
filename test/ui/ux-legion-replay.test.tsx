@@ -547,6 +547,91 @@ describe("ReplayPlayer: interactive event seeking, seq order, and Req 46.17 scro
   });
 });
 
+describe("ReplayPlayer: single unified side-by-side replay deck (WP-UI-POLISH-B)", () => {
+  const sampleEvents: EventEnvelope[] = [
+    { runId: "r1", seq: 1, ts: 1000, kind: "run.phase", actor: "necromancer", data: { phase: "legion", refs: [] } },
+    { runId: "r1", seq: 3, ts: 2000, kind: "skeleton.raised", actor: "necromancer", data: { role: "bonesetter", refs: [] } },
+    { runId: "r1", seq: 4, ts: 3000, kind: "run.done", actor: "necromancer", data: { outcome: "resurrected", refs: [] } },
+  ];
+
+  it("renders the Timeline Scrubber side-by-side with a bounded, scrollable Event log", () => {
+    const html = render(<ReplayPlayer runId="r1" initialEvents={sampleEvents} />);
+
+    const scrubIdx = html.indexOf("Timeline Scrubber");
+    const logIdx = html.indexOf("Event log");
+    assert.ok(scrubIdx > -1, "the Timeline Scrubber renders");
+    assert.ok(logIdx > -1, "the Event log renders");
+    assert.ok(scrubIdx < logIdx, "the Timeline Scrubber renders beside the Event log");
+
+    assert.ok(html.includes("max-w-[1600px] mx-auto px-4 sm:px-6"));
+    assert.ok(html.includes("grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch"));
+    assert.ok(html.includes("lg:col-span-5 flex flex-col"));
+    assert.ok(html.includes("lg:col-span-7 relative min-h-[300px] lg:min-h-0"));
+
+    assert.ok(html.includes('data-testid="replay-event-count"'));
+    assert.ok(
+      html.includes("lg:absolute lg:inset-0 flex flex-col crypt-panel-engraved rounded-2xl")
+    );
+    assert.ok(html.includes("flex-1 min-h-0 overflow-y-auto space-y-2.5 pt-2.5 pr-1"));
+    assert.ok(
+      html.includes(
+        "flex items-center justify-between gap-2 pb-2.5 border-b border-[var(--border-hairline)] shrink-0"
+      )
+    );
+
+    // Pacing stays reachable in the unified deck.
+    assert.ok(html.includes('data-testid="replay-pacing-even"'));
+    assert.ok(html.includes('data-testid="replay-pacing-real"'));
+  });
+
+  it("hides the duplicate Timeline inside ReplayStage so only the lower deck remains", () => {
+    const html = render(<ReplayPlayer runId="r1" initialEvents={sampleEvents} />);
+    assert.ok(!html.includes('data-testid="replay-timeline"'));
+    assert.equal((html.match(/aria-label="Replay timeline scrubber"/g) ?? []).length, 1);
+  });
+
+  it("keeps replay-ended-state before Event log", () => {
+    const html = render(<ReplayPlayer runId="r1" initialEvents={sampleEvents} />);
+    const endedIdx = html.indexOf('data-testid="replay-ended-state"');
+    const logIdx = html.indexOf("Event log");
+    assert.ok(endedIdx > -1 && logIdx > -1);
+    assert.ok(endedIdx < logIdx, "replay-ended-state appears above Event log");
+  });
+
+  it("wires hideTimeline/hideEventPanel and keeps the single bounded lower deck (source contract)", () => {
+    const src = readSource("components/ReplayPlayer.tsx");
+    assert.ok(src.includes("hideTimeline"));
+    assert.ok(src.includes("hideEventPanel"));
+    assert.ok(src.includes("flex-1 min-h-0 overflow-y-auto space-y-2.5 pt-2.5 pr-1"));
+    assert.ok(src.includes("lg:absolute lg:inset-0 flex flex-col"));
+  });
+});
+
+describe("LegionDashboard live wiring (WP-UI-POLISH-B)", () => {
+  it("hides the inline Timeline only when live and lifts the workspace into afterPanesSlot (source contract)", () => {
+    const src = readSource("components/LegionDashboard.tsx");
+    assert.ok(src.includes("hideTimeline={!isReplayOrStatic}"));
+    assert.ok(src.includes("afterPanesSlot={interactiveWorkspace}"));
+    assert.ok(src.includes("timelineToggle="));
+    assert.ok(src.includes("timelineSlot="));
+  });
+
+  it("renders the header timeline toggle collapsed by default when a timeline is supplied", () => {
+    const html = render(
+      <LegionRunHeader
+        runId="run-live-hdr"
+        phase="legion"
+        timelineToggle={{ open: false, onToggle: () => {} }}
+        timelineSlot={<span data-testid="timeline-slot-body">TIMELINE-BODY</span>}
+      />
+    );
+    assert.ok(
+      /data-testid="legion-header-timeline-toggle"[^>]*aria-expanded="false"/.test(html)
+    );
+    assert.ok(!html.includes("timeline-slot-body"), "the collapsed slot body stays hidden");
+  });
+});
+
 describe("ReplayStage, CryptMap, ChannelGraph & Roster: click-to-pin & Escape clear", () => {
   it("resolves hover-over-pin focus precedence and togglePinnedSkeletonId", () => {
     assert.equal(resolveFocusedSkeletonId("skel-A", "skel-B"), "skel-A");

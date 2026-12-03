@@ -150,3 +150,82 @@ describe("ReplayStage component", () => {
     );
   });
 });
+
+describe("ReplayStage layout slots & pin bar height stability (WP-UI-POLISH-B)", () => {
+  it("omits the Timeline deck when hideTimeline is set and the EventPanel when hideEventPanel is set", () => {
+    const hidden = render(
+      <ReplayStage
+        events={REPLAY_STAGE_MULTI_TASK_EVENTS}
+        reducedMotion={true}
+        hideTimeline
+        hideEventPanel
+      />
+    );
+    assert.ok(!hidden.includes('data-testid="replay-timeline"'), "hideTimeline drops the Timeline");
+    assert.ok(!hidden.includes('data-testid="event-panel-header"'), "hideEventPanel drops the EventPanel");
+
+    const defaults = render(
+      <ReplayStage events={REPLAY_STAGE_MULTI_TASK_EVENTS} reducedMotion={true} />
+    );
+    assert.ok(defaults.includes('data-testid="replay-timeline"'));
+    assert.ok(defaults.includes('data-testid="event-panel-header"'));
+  });
+
+  it("renders afterPanesSlot after CryptMap/ChannelGraph and before Timeline, EventPanel and Roster", () => {
+    const html = render(
+      <ReplayStage
+        events={REPLAY_STAGE_MULTI_TASK_EVENTS}
+        reducedMotion={true}
+        afterPanesSlot={<div data-testid="after-panes-slot">workspace</div>}
+      />
+    );
+
+    const panesIdx = html.indexOf("replay-stage-panes");
+    const cryptIdx = html.indexOf('data-testid="crypt-map"');
+    const channelIdx = html.indexOf('data-testid="channel-graph"');
+    const slotIdx = html.indexOf('data-testid="after-panes-slot"');
+    const timelineIdx = html.indexOf('data-testid="replay-timeline"');
+    const eventPanelIdx = html.indexOf('data-testid="event-panel"');
+    const rosterIdx = html.indexOf('data-testid="roster-panel"');
+
+    for (const [name, idx] of [
+      ["replay-stage-panes", panesIdx],
+      ["crypt-map", cryptIdx],
+      ["channel-graph", channelIdx],
+      ["after-panes-slot", slotIdx],
+      ["replay-timeline", timelineIdx],
+      ["event-panel", eventPanelIdx],
+      ["roster-panel", rosterIdx],
+    ] as const) {
+      assert.ok(idx > -1, `${name} must render`);
+    }
+
+    assert.ok(panesIdx < cryptIdx && cryptIdx < channelIdx, "CryptMap precedes ChannelGraph inside the panes");
+    assert.ok(channelIdx < slotIdx, "afterPanesSlot follows the maps");
+    assert.ok(slotIdx < timelineIdx, "afterPanesSlot precedes the Timeline");
+    assert.ok(slotIdx < eventPanelIdx, "afterPanesSlot precedes the EventPanel");
+    assert.ok(slotIdx < rosterIdx, "afterPanesSlot precedes the Roster");
+  });
+
+  it("keeps the pin strip height-locked with min-h-[34px] and a compact Clear pin button", () => {
+    const pinned = render(
+      <ReplayStage
+        events={REPLAY_STAGE_MULTI_TASK_EVENTS}
+        reducedMotion={true}
+        defaultPinnedSkeletonId="skel-T1-01"
+      />
+    );
+    const idle = render(
+      <ReplayStage events={REPLAY_STAGE_MULTI_TASK_EVENTS} reducedMotion={true} />
+    );
+
+    for (const html of [pinned, idle]) {
+      assert.ok(html.includes("min-h-[34px]"), "the pin strip reserves a stable row height");
+    }
+
+    // Pinned state adds the Clear pin control without changing the row height.
+    assert.ok(pinned.includes('data-testid="replay-stage-clear-pin"'));
+    assert.ok(pinned.includes("py-0.5 leading-tight"), "the Clear pin button uses compact vertical sizing");
+    assert.ok(idle.includes('data-testid="replay-stage-pin-hint"'));
+  });
+});

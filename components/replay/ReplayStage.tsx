@@ -50,6 +50,20 @@ export interface ReplayStageProps {
   onPacingChange?: (nextPacing: ReplayPacing) => void;
   speed?: ReplaySpeed;
   onSpeedChange?: (nextSpeed: ReplaySpeed) => void;
+  /**
+   * When true, the internal <Timeline /> deck is not rendered here. A parent
+   * (e.g. LegionDashboard / ReplayPlayer) owns the single timeline instead so
+   * the page never shows a redundant second transport deck.
+   */
+  hideTimeline?: boolean;
+  /** When true, the internal <EventPanel /> is not rendered. */
+  hideEventPanel?: boolean;
+  /**
+   * Optional slot rendered immediately after the CryptMap & ChannelGraph panes,
+   * before <Timeline /> / <EventPanel /> / <Roster />. Used to lift the
+   * interactive workspace directly below the maps.
+   */
+  afterPanesSlot?: React.ReactNode;
 }
 
 const INTRO_DURATION_MS = 10_000;
@@ -93,6 +107,9 @@ export function ReplayStage({
   onPacingChange,
   speed: controlledSpeed,
   onSpeedChange,
+  hideTimeline = false,
+  hideEventPanel = false,
+  afterPanesSlot,
 }: ReplayStageProps) {
   const total = events.length;
   const resolvedInitialCursor =
@@ -650,7 +667,7 @@ export function ReplayStage({
       data-pinned-skeleton={pinnedSkeletonId ?? ""}
       className={`space-y-4 ${className}`.trim()}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 min-h-[34px]">
         <div className="text-xs text-ash font-mono">
           {introActive
             ? "Intro preview running at 2x (any input stops)"
@@ -677,7 +694,7 @@ export function ReplayStage({
                 setPinnedSkeletonId(null);
                 stageRef.current?.focus();
               }}
-              className="crypt-btn-ghost crypt-btn-sm rounded-md"
+              className="crypt-btn-ghost crypt-btn-sm rounded-md py-0.5 leading-tight"
             >
               Clear pin (Esc)
             </button>
@@ -721,28 +738,34 @@ export function ReplayStage({
             />
           </div>
 
-          <Timeline
-            events={events}
-            cursor={cursor}
-            onCursorChange={handleCursorChange}
-            playing={playing}
-            onTogglePlay={handleTogglePlay}
-            pacing={pacing}
-            onPacingChange={setPacing}
-            speed={speed}
-            onSpeedChange={setSpeed}
-            live={live}
-            isFollowingLive={isFollowingLive}
-            onJumpLive={handleJumpLive}
-            onUserInteract={stopIntro}
-            reducedMotion={reducedMotion}
-            className="sticky bottom-2 z-20 xl:static"
-          />
+          {afterPanesSlot}
 
-          <EventPanel
-            current={cryptMap.current}
-            reducedMotion={reducedMotion}
-          />
+          {!hideTimeline && (
+            <Timeline
+              events={events}
+              cursor={cursor}
+              onCursorChange={handleCursorChange}
+              playing={playing}
+              onTogglePlay={handleTogglePlay}
+              pacing={pacing}
+              onPacingChange={setPacing}
+              speed={speed}
+              onSpeedChange={setSpeed}
+              live={live}
+              isFollowingLive={isFollowingLive}
+              onJumpLive={handleJumpLive}
+              onUserInteract={stopIntro}
+              reducedMotion={reducedMotion}
+              className="sticky bottom-2 z-20 xl:static"
+            />
+          )}
+
+          {!hideEventPanel && (
+            <EventPanel
+              current={cryptMap.current}
+              reducedMotion={reducedMotion}
+            />
+          )}
         </div>
 
         {/* The Roster is a full-width row below the stage so it never squeezes

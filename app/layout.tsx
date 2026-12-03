@@ -14,6 +14,7 @@ import {
 export const metadata: Metadata = {
   title: "Git-Graveyard",
   description: "Resurrect abandoned GitHub repositories",
+  icons: { icon: "/icon.svg", shortcut: "/icon.svg" },
 };
 
 export default function RootLayout({

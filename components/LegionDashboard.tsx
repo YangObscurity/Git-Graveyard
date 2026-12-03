@@ -24,6 +24,8 @@ import { rememberInviteCode } from "@/lib/ui/invite-session";
 import { describeOutcome, routes } from "@/lib/ui/run-routes";
 import { useRunStream } from "@/lib/ui/use-run-stream";
 import { ReplayStage } from "@/components/replay/ReplayStage";
+import { Timeline } from "@/components/replay/Timeline";
+import { type ReplayPacing, type ReplaySpeed } from "@/lib/ui/replay-clock";
 import { LegionWaitingRoomCard } from "./LegionWaitingRoomCard";
 import { LegionSkeletonCard, type SkeletonData } from "./LegionSkeletonCard";
 import { LegionApprovalCard } from "./LegionApprovalCard";
@@ -148,11 +150,43 @@ export function LegionDashboard({
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const mountLastSeqRef = useRef<number | null>(null);
 
+  // Live/stage playback synchronization. The header owns the single collapsible
+  // timeline; the stage mirrors the same cursor/playing/pacing/speed so both stay
+  // in lockstep and the page never renders two transport decks at once.
+  const [liveTimelineOpen, setLiveTimelineOpen] = useState(false);
+  const [stageCursor, setStageCursor] = useState<number>(0);
+  const [stagePlaying, setStagePlaying] = useState<boolean>(false);
+  const [stagePacing, setStagePacing] = useState<ReplayPacing>("even");
+  const [stageSpeed, setStageSpeed] = useState<ReplaySpeed>(1);
+  const [isFollowingLive, setIsFollowingLive] = useState<boolean>(true);
+
   // A run with no events yet is shown as queued (its first event is run.queued).
   const phase: string = view.phase === "unknown" ? "queued" : view.phase;
   const isDone = phase === "done";
   const outcome = describeOutcome(view.outcome);
   const isReplayOrStatic = initialEvents !== undefined || isDone;
+
+  // The live stage only exists once a non-queued run has streamed events.
+  const hasLiveStage = phase !== "queued" && streamEvents.length > 0;
+  // While following live (or before a manual scrub in static/replay mode) the
+  // cursor tracks the tail; a manual scrub pins it to the chosen position.
+  const effectiveStageCursor = isFollowingLive
+    ? streamEvents.length
+    : Math.min(stageCursor, streamEvents.length);
+  const handleStageCursorChange = (next: number) => {
+    setStagePlaying(false);
+    setStageCursor(next);
+    setIsFollowingLive(next >= streamEvents.length);
+  };
+  const handleToggleStagePlay = () => {
+    setIsFollowingLive(false);
+    setStagePlaying((p) => !p);
+  };
+  const handleJumpLive = () => {
+    setStagePlaying(false);
+    setIsFollowingLive(true);
+    setStageCursor(streamEvents.length);
+  };
 
   // Baseline the snapshot seq after the first loaded snapshot so only live
   // Skeletons raised at seq > mountLastSeqRef animate in.
@@ -497,160 +531,8 @@ export function LegionDashboard({
     dependencies: t.dependencies ?? [],
   }));
 
-  return (
-    <div
-      data-ui-element="legion-dashboard"
-      data-ui-state={dashboardUiState}
-      data-ui-variant={isAdmin ? "admin" : "viewer"}
-      data-run-id={runId}
-      data-run-phase={phase}
-      className="space-y-6 text-[var(--fg-bone)]"
-    >
-      {/* Run Header */}
-      <LegionRunHeader
-        runId={runId}
-        phase={phase}
-        isReconnecting={reconnecting}
-        latestToolCall={view.latestToolCall}
-        activeCommand={
-          runningCommand
-            ? {
-                command: runningCommand.command,
-                skeletonId: runningCommand.skeletonId,
-                step: runningCommand.step,
-              }
-            : null
-        }
-        pendingActionsCount={needsUserCount}
-        pendingActionDescription={youActionDescription}
-        canScrollToNeedsYou={needsUserCount > 0}
-        elapsedSeconds={elapsedSeconds}
-        tasksMerged={tasksTotal ? mergedTaskCount(view) : undefined}
-        tasksTotal={tasksTotal}
-        toolCallsUsed={view.toolCalls}
-        toolCallsCap={capNumber(view.caps, "maxToolCalls")}
-        wallClockMinutes={Math.floor(elapsedSeconds / 60)}
-        wallClockCapMinutes={capNumber(view.caps, "maxMinutes")}
-        creditsUsed={null}
-        creditsCap={capNumber(view.caps, "maxCredits")}
-        budgetPercent={view.latestBudgetPercent?.percent ?? null}
-        budgetPercents={
-          Object.keys(view.budgetPercents).length > 0 ? view.budgetPercents : null
-        }
-      />
-
-      {/* Run concluded: keep the Reliquary CTA at the very top of the viewport */}
-      {isDone ? (
-        <div
-          data-testid="legion-done-banner"
-          className={`crypt-panel-engraved rounded-2xl ${doneAccent.border} p-5 sm:p-6 space-y-3`}
-        >
-          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-            <div className="flex items-start gap-3.5">
-              <SealBadge
-                variant={outcome.tone === "emerald" ? "check" : "shield"}
-                size={32}
-                className="mt-0.5 shrink-0"
-              />
-              <div>
-                <h2 className="t-h2 text-lg sm:text-xl font-bold text-[var(--fg-bone)]">
-                  Run Concluded ({outcome.label})
-                </h2>
-                <p className="text-sm text-[var(--fg-ash)] mt-1">
-                  The run has ended. The cards below remain readable.
-                </p>
-              </div>
-            </div>
-            <div>
-              <Link
-                href={routes.relic(runId)}
-                transitionTypes={["ritual-forward"]}
-                className="crypt-btn-primary"
-              >
-                Open the Reliquary
-              </Link>
-            </div>
-          </div>
-        </div>
-      ) : needsUserCount > 0 ? (
-        <StageActionBar
-          testId="legion-next-step"
-          stepLabel="Step 4 of 5 · Action Needed"
-          tone="amber"
-          statusText={`${needsUserCount} pending item${needsUserCount === 1 ? "" : "s"} waiting for your decision below.`}
-          primaryAction={
-            <button
-              type="button"
-              onClick={() => scrollToNeedsYouSlot()}
-              className="crypt-btn-primary crypt-btn-sm rounded-xl whitespace-nowrap"
-            >
-              Jump to Needs you ↓
-            </button>
-          }
-        />
-      ) : phase === "queued" ? (
-        <StageActionBar
-          testId="legion-next-step"
-          stepLabel="Step 4 of 5 · Queued"
-          tone="amber"
-          statusText="Waiting in the admission queue before Exhume starts."
-        />
-      ) : phase === "exhume" ? (
-        <StageActionBar
-          testId="legion-next-step"
-          stepLabel="Step 4 of 5 · Exhuming"
-          tone="amber"
-          statusText="Running sandbox baseline checks before drafting the Pact."
-        />
-      ) : phase === "plan" ? (
-        <StageActionBar
-          testId="legion-next-step"
-          stepLabel="Step 4 of 5 · Drafting Pact"
-          tone="purple"
-          statusText="Drafting the repair Pact from baseline evidence."
-        />
-      ) : phase === "pact_review" ? (
-        <StageActionBar
-          testId="legion-next-step"
-          stepLabel="Step 3 of 5 · Review Pact"
-          tone="amber"
-          statusText="The repair Pact is ready for your approval before Skeletons launch."
-          primaryAction={
-            <Link
-              href={routes.pact(runId)}
-              transitionTypes={["ritual-forward"]}
-              className="crypt-btn-primary crypt-btn-sm rounded-xl whitespace-nowrap"
-            >
-              Open the Pact →
-            </Link>
-          }
-        />
-      ) : view.paused ? (
-        <StageActionBar
-          testId="legion-next-step"
-          stepLabel="Step 4 of 5 · Paused"
-          tone="amber"
-          statusText="The run is paused. Resume below when ready to continue."
-        />
-      ) : (
-        <StageActionBar
-          testId="legion-next-step"
-          stepLabel="Step 4 of 5 · Legion Active"
-          tone="purple"
-          statusText="Skeletons are repairing the repository in an isolated sandbox. No action needed right now."
-        />
-      )}
-
-      {phase !== "queued" && streamEvents.length > 0 && (
-        <section data-testid="legion-stage" aria-label="Live run stage">
-          <ReplayStage
-            key={isDone ? "done" : "live"}
-            events={streamEvents}
-            live={!isReplayOrStatic}
-          />
-        </section>
-      )}
-
+  const interactiveWorkspace = (
+    <>
       {/* Run Controls */}
       <LegionRunControls
         runId={runId}
@@ -1027,6 +909,203 @@ export function LegionDashboard({
           </div>
         </div>
       )}
+    </>
+  );
+
+  return (
+    <div
+      data-ui-element="legion-dashboard"
+      data-ui-state={dashboardUiState}
+      data-ui-variant={isAdmin ? "admin" : "viewer"}
+      data-run-id={runId}
+      data-run-phase={phase}
+      className="space-y-6 text-[var(--fg-bone)]"
+    >
+      {/* Run Header */}
+      <LegionRunHeader
+        runId={runId}
+        phase={phase}
+        isReconnecting={reconnecting}
+        latestToolCall={view.latestToolCall}
+        activeCommand={
+          runningCommand
+            ? {
+                command: runningCommand.command,
+                skeletonId: runningCommand.skeletonId,
+                step: runningCommand.step,
+              }
+            : null
+        }
+        pendingActionsCount={needsUserCount}
+        pendingActionDescription={youActionDescription}
+        canScrollToNeedsYou={needsUserCount > 0}
+        elapsedSeconds={elapsedSeconds}
+        tasksMerged={tasksTotal ? mergedTaskCount(view) : undefined}
+        tasksTotal={tasksTotal}
+        toolCallsUsed={view.toolCalls}
+        toolCallsCap={capNumber(view.caps, "maxToolCalls")}
+        wallClockMinutes={Math.floor(elapsedSeconds / 60)}
+        wallClockCapMinutes={capNumber(view.caps, "maxMinutes")}
+        creditsUsed={null}
+        creditsCap={capNumber(view.caps, "maxCredits")}
+        budgetPercent={view.latestBudgetPercent?.percent ?? null}
+        budgetPercents={
+          Object.keys(view.budgetPercents).length > 0 ? view.budgetPercents : null
+        }
+        timelineToggle={
+          hasLiveStage && !isReplayOrStatic
+            ? {
+                open: liveTimelineOpen,
+                onToggle: () => setLiveTimelineOpen((v) => !v),
+                label: liveTimelineOpen ? "Hide timeline" : "Timeline",
+              }
+            : undefined
+        }
+        timelineSlot={
+          hasLiveStage && !isReplayOrStatic ? (
+            <Timeline
+              events={streamEvents}
+              cursor={effectiveStageCursor}
+              onCursorChange={handleStageCursorChange}
+              playing={stagePlaying}
+              onTogglePlay={handleToggleStagePlay}
+              pacing={stagePacing}
+              onPacingChange={setStagePacing}
+              speed={stageSpeed}
+              onSpeedChange={setStageSpeed}
+              live={true}
+              isFollowingLive={isFollowingLive}
+              onJumpLive={handleJumpLive}
+            />
+          ) : undefined
+        }
+      />
+
+      {/* Run concluded: keep the Reliquary CTA at the very top of the viewport */}
+      {isDone ? (
+        <div
+          data-testid="legion-done-banner"
+          className={`crypt-panel-engraved rounded-2xl ${doneAccent.border} p-5 sm:p-6 space-y-3`}
+        >
+          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+            <div className="flex items-start gap-3.5">
+              <SealBadge
+                variant={outcome.tone === "emerald" ? "check" : "shield"}
+                size={32}
+                className="mt-0.5 shrink-0"
+              />
+              <div>
+                <h2 className="t-h2 text-lg sm:text-xl font-bold text-[var(--fg-bone)]">
+                  Run Concluded ({outcome.label})
+                </h2>
+                <p className="text-sm text-[var(--fg-ash)] mt-1">
+                  The run has ended. The cards below remain readable.
+                </p>
+              </div>
+            </div>
+            <div>
+              <Link
+                href={routes.relic(runId)}
+                transitionTypes={["ritual-forward"]}
+                className="crypt-btn-primary"
+              >
+                Open the Reliquary
+              </Link>
+            </div>
+          </div>
+        </div>
+      ) : needsUserCount > 0 ? (
+        <StageActionBar
+          testId="legion-next-step"
+          stepLabel="Step 4 of 5 · Action Needed"
+          tone="amber"
+          statusText={`${needsUserCount} pending item${needsUserCount === 1 ? "" : "s"} waiting for your decision below.`}
+          primaryAction={
+            <button
+              type="button"
+              onClick={() => scrollToNeedsYouSlot()}
+              className="crypt-btn-primary crypt-btn-sm rounded-xl whitespace-nowrap"
+            >
+              Jump to Needs you ↓
+            </button>
+          }
+        />
+      ) : phase === "queued" ? (
+        <StageActionBar
+          testId="legion-next-step"
+          stepLabel="Step 4 of 5 · Queued"
+          tone="amber"
+          statusText="Waiting in the admission queue before Exhume starts."
+        />
+      ) : phase === "exhume" ? (
+        <StageActionBar
+          testId="legion-next-step"
+          stepLabel="Step 4 of 5 · Exhuming"
+          tone="amber"
+          statusText="Running sandbox baseline checks before drafting the Pact."
+        />
+      ) : phase === "plan" ? (
+        <StageActionBar
+          testId="legion-next-step"
+          stepLabel="Step 4 of 5 · Drafting Pact"
+          tone="purple"
+          statusText="Drafting the repair Pact from baseline evidence."
+        />
+      ) : phase === "pact_review" ? (
+        <StageActionBar
+          testId="legion-next-step"
+          stepLabel="Step 3 of 5 · Review Pact"
+          tone="amber"
+          statusText="The repair Pact is ready for your approval before Skeletons launch."
+          primaryAction={
+            <Link
+              href={routes.pact(runId)}
+              transitionTypes={["ritual-forward"]}
+              className="crypt-btn-primary crypt-btn-sm rounded-xl whitespace-nowrap"
+            >
+              Open the Pact →
+            </Link>
+          }
+        />
+      ) : view.paused ? (
+        <StageActionBar
+          testId="legion-next-step"
+          stepLabel="Step 4 of 5 · Paused"
+          tone="amber"
+          statusText="The run is paused. Resume below when ready to continue."
+        />
+      ) : (
+        <StageActionBar
+          testId="legion-next-step"
+          stepLabel="Step 4 of 5 · Legion Active"
+          tone="purple"
+          statusText="Skeletons are repairing the repository in an isolated sandbox. No action needed right now."
+        />
+      )}
+
+      {hasLiveStage ? (
+        <section data-testid="legion-stage" aria-label="Live run stage">
+          <ReplayStage
+            key={isDone ? "done" : "live"}
+            events={streamEvents}
+            live={!isReplayOrStatic}
+            hideTimeline={!isReplayOrStatic}
+            afterPanesSlot={interactiveWorkspace}
+            cursor={!isReplayOrStatic ? effectiveStageCursor : undefined}
+            onCursorChange={!isReplayOrStatic ? handleStageCursorChange : undefined}
+            playing={!isReplayOrStatic ? stagePlaying : undefined}
+            onPlayingChange={!isReplayOrStatic ? setStagePlaying : undefined}
+            pacing={!isReplayOrStatic ? stagePacing : undefined}
+            onPacingChange={!isReplayOrStatic ? setStagePacing : undefined}
+            speed={!isReplayOrStatic ? stageSpeed : undefined}
+            onSpeedChange={!isReplayOrStatic ? setStageSpeed : undefined}
+          />
+        </section>
+      ) : (
+        interactiveWorkspace
+      )}
+
+
     </div>
   );
 }
