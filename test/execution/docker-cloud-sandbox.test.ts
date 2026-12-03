@@ -5484,10 +5484,36 @@ describe("DockerCloudSandboxBackend: bounded concurrent host worktree sync", () 
       });
 
       assert.equal(client.concurrentMkdirCollision, null);
-      assert.ok(client.maxInFlight > 1, `expected concurrent uploads, saw maxInFlight=${client.maxInFlight}`);
+      assert.ok(
+        client.maxInFlight > DEFAULT_HOST_SYNC_CONCURRENCY,
+        `expected clamped upload concurrency > ${DEFAULT_HOST_SYNC_CONCURRENCY}, saw maxInFlight=${client.maxInFlight}`
+      );
       assert.ok(
         client.maxInFlight <= MAX_HOST_SYNC_CONCURRENCY,
         `expected maxInFlight <= ${MAX_HOST_SYNC_CONCURRENCY}, got ${client.maxInFlight}`
+      );
+
+      // Default (omitted) syncConcurrency must also run concurrently while
+      // staying bounded within DEFAULT_HOST_SYNC_CONCURRENCY (8).
+      const defaultClient = new MeasuringClient();
+      const defaultBackend = new DockerCloudSandboxBackend({
+        client: defaultClient,
+        probes: allProbesPass(),
+        networkPolicy: buildRunNetworkPolicy("run-concurrent-default"),
+      });
+      await defaultBackend.create({
+        idempotencyKey: "concurrent-sync-default",
+        image: PINNED_IMAGE,
+        workspace: { mode: "bind", hostPath: hostDir, mountAt: "/workspace" },
+      });
+      assert.equal(defaultClient.concurrentMkdirCollision, null);
+      assert.ok(
+        defaultClient.maxInFlight > 1,
+        `expected default concurrent uploads, saw maxInFlight=${defaultClient.maxInFlight}`
+      );
+      assert.ok(
+        defaultClient.maxInFlight <= DEFAULT_HOST_SYNC_CONCURRENCY,
+        `expected default maxInFlight <= ${DEFAULT_HOST_SYNC_CONCURRENCY}, got ${defaultClient.maxInFlight}`
       );
       const uploaded = client.files.get(box.id)!;
       for (let i = 0; i < totalRootFiles; i += 1) {
