@@ -1462,14 +1462,13 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
    * host worktree is mounted at (`/workspace`). Callers such as ExhumeHarness
    * pass the host worktree directory as `req.cwd`; forwarding that raw host
    * path to `client.exec` fails inside Docker Cloud Sandboxes with HTTP 400
-   * `invalidArgument`. A cwd already under `/workspace` and a cwd that lies
-   * outside the bound host worktree are passed through unchanged.
+   * `invalidArgument`. The bound host worktree is consulted FIRST, so a cwd
+   * under a host root that itself lives under `/workspace` (e.g. a root at
+   * `/workspace/hostroot`) still maps cleanly onto `/workspace`. A cwd that
+   * lies outside the bound host worktree is passed through unchanged.
    */
   private mapHostCwdToSandbox(id: string, cwd?: string): string | undefined {
     if (!cwd) return undefined;
-    if (cwd === "/workspace" || cwd.startsWith("/workspace/")) {
-      return cwd;
-    }
     const hostRoot = this.hostWorktrees.get(id);
     if (hostRoot) {
       const resolvedRoot = path.resolve(hostRoot);
@@ -1505,12 +1504,15 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
       const existing = this.execIdempotency.get(cacheKey);
       if (existing) return existing;
     }
-    const pending = this.options.client.exec(id, req.argv, {
-      cwd: this.mapHostCwdToSandbox(id, req.cwd),
-      env: req.env,
-      timeoutMs: req.timeoutMs,
-      maxOutputBytes: req.maxOutputBytes,
-    });
+    const pending = (async (): Promise<CloudExecOutcome> => {
+      await this.syncHostWorktree(id);
+      return await this.options.client.exec(id, req.argv, {
+        cwd: this.mapHostCwdToSandbox(id, req.cwd),
+        env: req.env,
+        timeoutMs: req.timeoutMs,
+        maxOutputBytes: req.maxOutputBytes,
+      });
+    })();
     if (cacheKey) {
       this.execIdempotency.set(cacheKey, pending);
     }
