@@ -2496,6 +2496,96 @@ describe("Mounted React 19 DOM behavior (createRoot + React.act)", () => {
     });
   });
 
+  it("LegionSkeletonCard is a collapsed compact row by default and expands on click", async () => {
+    await withMountedEnv(async ({ doc, makeEvent, container, createRoot }) => {
+      const root = createRoot(container as unknown as HTMLElement);
+      const skel = {
+        skeletonId: "sk-compact",
+        role: "bonesetter",
+        state: "running",
+        taskIds: ["T1"],
+        attempt: 1,
+        currentToolCall: { tool: "sandbox_exec", toolCallId: "tc-1", startedAt: 1000 },
+        toolCallsCount: 1,
+        logs: [],
+        elapsedSeconds: 5,
+        credits: null,
+        worktree: "wt-1",
+        lastEvent: { seq: 3, kind: "skeleton.tool_call", ts: 1000 },
+      };
+      try {
+        await React.act(async () => {
+          root.render(<LegionSkeletonCard skeleton={skel} />);
+        });
+        const toggle = container.findByTestId("skeleton-card-toggle-sk-compact")!;
+        assert.ok(toggle, "the disclosure toggle exists");
+        assert.equal(toggle.getAttribute("aria-expanded"), "false");
+        // The detail (composition/live panels) stays in the DOM but collapsed, so
+        // every data-testid used by the recorder and E2E suite is still present.
+        const detail = doc.getElementById("skeleton-detail-collapse-sk-compact")!;
+        assert.ok(detail, "the detail region exists in the DOM");
+        assert.equal(detail.getAttribute("data-open"), "false");
+        assert.equal(detail.getAttribute("aria-hidden"), "true");
+        // The collapsed row already names the role, task id and elapsed time.
+        assert.ok(container.textContent.includes("bonesetter"));
+        assert.ok(container.textContent.includes("T1"));
+        assert.ok(container.textContent.includes("00:05"));
+
+        await React.act(async () => {
+          toggle.dispatchEvent(makeEvent("click", toggle));
+        });
+        assert.equal(toggle.getAttribute("aria-expanded"), "true");
+        assert.equal(detail.getAttribute("data-open"), "true");
+        assert.ok(toggle.textContent.includes("Hide details"));
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+
+  it("LegionSkeletonCard auto-expands only while waiting on the Owner", async () => {
+    await withMountedEnv(async ({ doc, container, createRoot }) => {
+      const root = createRoot(container as unknown as HTMLElement);
+      const skel = {
+        skeletonId: "sk-compact",
+        role: "bonesetter",
+        state: "running",
+        taskIds: ["T1"],
+        attempt: 1,
+        currentToolCall: null,
+        toolCallsCount: 0,
+        logs: [],
+        elapsedSeconds: 5,
+        credits: null,
+        worktree: "wt-1",
+        lastEvent: null,
+      };
+      try {
+        await React.act(async () => {
+          root.render(<LegionSkeletonCard skeleton={skel} />);
+        });
+        const collapsedToggle = container.findByTestId("skeleton-card-toggle-sk-compact")!;
+        assert.equal(collapsedToggle.getAttribute("aria-expanded"), "false");
+
+        await React.act(async () => {
+          root.render(
+            <LegionSkeletonCard skeleton={{ ...skel, state: "awaiting_approval" }} />
+          );
+        });
+        const toggle = container.findByTestId("skeleton-card-toggle-sk-compact")!;
+        assert.equal(toggle.getAttribute("aria-expanded"), "true");
+        const detail = doc.getElementById("skeleton-detail-collapse-sk-compact")!;
+        assert.equal(detail.getAttribute("data-open"), "true");
+      } finally {
+        await React.act(async () => {
+          root.unmount();
+        });
+      }
+    });
+  });
+
   it("CryptMap clears a marker-born owner hover when the Needs-you marker unmounts", async () => {
     await withMountedEnv(async ({ makeEvent, container, createRoot }) => {
       const root = createRoot(container as unknown as HTMLElement);
