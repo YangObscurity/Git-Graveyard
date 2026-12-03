@@ -359,7 +359,7 @@ describe("script-detector: Python manifest inspection (Requirements 11.7, 11.9, 
     assert.equal(res.test.noTestsFound, false);
     assert.equal(res.test.ruleId, undefined);
     assert.deepEqual(res.test.testCommand, [
-      "python",
+      "python3",
       "-m",
       "unittest",
       "discover",
@@ -367,7 +367,7 @@ describe("script-detector: Python manifest inspection (Requirements 11.7, 11.9, 
     ]);
     assert.equal(
       res.test.testCommandLine,
-      "python -m unittest discover -v"
+      "python3 -m unittest discover -v"
     );
   });
 });

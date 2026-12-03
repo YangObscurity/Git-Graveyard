@@ -1131,10 +1131,10 @@ export function inspectPythonManifests(
       return /^test.*\.py$/i.test(base);
     });
     const testCommand = usesPytest
-      ? ["python", "-m", "pytest"]
+      ? ["python3", "-m", "pytest"]
       : allMatchDefaultUnittestPattern
-      ? ["python", "-m", "unittest", "discover", "-v"]
-      : ["python", "-m", "unittest", "-v", ...testFiles];
+      ? ["python3", "-m", "unittest", "discover", "-v"]
+      : ["python3", "-m", "unittest", "-v", ...testFiles];
     test = {
       hasTests: true,
       testCommand,

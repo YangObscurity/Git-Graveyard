@@ -247,6 +247,47 @@ function isNotFoundError(err: unknown): boolean {
   return /not\s*found/i.test((err as Error).message ?? "");
 }
 
+const INVALID_ARGUMENT_TOKEN = /invalid_?argument/i;
+
+function parseHttpStatusField(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && /^\d{3}$/.test(value.trim())) {
+    return Number(value.trim());
+  }
+  return undefined;
+}
+
+/**
+ * True when an SDK/transport error signals that Docker Cloud rejected the
+ * request as an invalid argument (HTTP 400 / `invalidArgument` /
+ * `INVALID_ARGUMENT`). This is how a run naming an executable absent from the
+ * sandbox (Debian ships `python3`, not `python`) or an invalid working
+ * directory surfaces.
+ *
+ * Conservative matching: requires `invalidArgument`, `INVALID_ARGUMENT`, or
+ * `invalid_argument` (case-insensitive) in `err.message` or a string
+ * `err.code`. When an HTTP status field (`status`, `statusCode`, or
+ * `httpStatus`) is present as a number or 3-digit string, it must equal `400`;
+ * a bare `400` without one of those tokens does not match, and a non-400 status
+ * prevents a false match.
+ */
+function isInvalidArgumentError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const rec = err as Record<string, unknown>;
+  const message = typeof rec.message === "string" ? rec.message : "";
+  const hasToken =
+    INVALID_ARGUMENT_TOKEN.test(message) ||
+    (typeof rec.code === "string" && INVALID_ARGUMENT_TOKEN.test(rec.code));
+  if (!hasToken) return false;
+
+  const status =
+    parseHttpStatusField(rec.status) ??
+    parseHttpStatusField(rec.statusCode) ??
+    parseHttpStatusField(rec.httpStatus);
+  if (status !== undefined) return status === 400;
+  return true;
+}
+
 /** Resolves a workspace-relative path to its absolute sandbox path. */
 function resolveWorkspacePath(
   relPath: string,
@@ -738,6 +779,24 @@ export class DockerSandboxesSdkClient implements DockerCloudClient {
           stderrTail: "",
           logRef: `${id}:exec`,
         };
+      }
+      if (isInvalidArgumentError(err)) {
+        const workDir = runOptions.workingDir ?? "";
+        const rawMessage =
+          err instanceof Error
+            ? err.message
+            : typeof (err as { message?: unknown }).message === "string"
+            ? (err as { message: string }).message
+            : "";
+        const originalMessage = rawMessage.trim();
+        const originalSuffix = originalMessage
+          ? ` (original: ${originalMessage})`
+          : "";
+        throw new Error(
+          `Docker Cloud rejected the command "${argv[0]}" (invalidArgument). ` +
+            `The executable may not exist in this sandbox (the default shell kit has python3, not python) or the working directory "${workDir}" is invalid.${originalSuffix}`,
+          { cause: err }
+        );
       }
       throw err;
     }
