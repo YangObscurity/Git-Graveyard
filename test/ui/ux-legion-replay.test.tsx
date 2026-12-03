@@ -638,14 +638,49 @@ describe("LegionDashboard live wiring (WP-UI-POLISH-B)", () => {
       "the live stage playback timer uses the shared replay clock"
     );
     assert.ok(
-      src.includes(
-        "setStageCursor((prev) => Math.min(streamEvents.length, prev + 1))"
-      ),
-      "the live play timer advances the stage cursor without stopping playback"
+      src.includes("setStageCursor((prev) => Math.min(latestLen, prev + 1))"),
+      "the live play timer advances the stage cursor from the live stream ref"
     );
     assert.ok(
       !src.includes('key={isDone ? "done" : "live"}'),
       "concluding a live run must not remount the workspace through a stage key"
+    );
+  });
+
+  it("keeps ReplayStage fully controlled across live and done and reads the live stream through a ref (source contract)", () => {
+    const src = readSource("components/LegionDashboard.tsx");
+
+    // The stage is always controlled: it is never handed `undefined` on isDone,
+    // so finishing a run never jumps back to a stale internal cursor.
+    assert.ok(src.includes("isFollowingLive={!isReplayOrStatic ? isFollowingLive : false}"));
+    assert.ok(
+      src.includes(
+        "onIsFollowingLiveChange={!isReplayOrStatic ? setIsFollowingLive : undefined}"
+      ),
+      "Timeline actions notify the parent while the stage is live"
+    );
+    assert.ok(src.includes("cursor={effectiveStageCursor}"), "cursor is always controlled");
+    assert.ok(src.includes("onCursorChange={handleStageCursorChange}"));
+    assert.ok(src.includes("playing={stagePlaying}"));
+    assert.ok(src.includes("pacing={stagePacing}"));
+    assert.ok(src.includes("speed={stageSpeed}"));
+    assert.ok(
+      !src.includes("cursor={!isReplayOrStatic ? effectiveStageCursor : undefined}"),
+      "the stage must stay controlled when the run concludes"
+    );
+
+    // The playback effect reads the current stream through a ref so an arriving
+    // SSE event never resets an in-flight playback step, keeping streamEvents out
+    // of the effect's dependency array.
+    assert.ok(src.includes("const streamEventsRef = useRef(streamEvents);"));
+    assert.ok(src.includes("streamEventsRef.current = streamEvents;"));
+    assert.ok(
+      src.includes("const eventsNow = streamEventsRef.current;"),
+      "the playback timer reads the current stream through the ref"
+    );
+    assert.ok(
+      src.includes("}, [stagePlaying, effectiveStageCursor, stagePacing, stageSpeed]);"),
+      "streamEvents is not in the playback effect's dependency array"
     );
   });
 });

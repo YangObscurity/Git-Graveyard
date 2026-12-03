@@ -48,6 +48,7 @@ export interface ReplayStageProps {
    * own as new events stream in.
    */
   isFollowingLive?: boolean;
+  onIsFollowingLiveChange?: (next: boolean) => void;
   /**
    * Optional controlled pacing and speed so Timeline controls stay wired to
    * parent playback timers (e.g., ReplayPlayer).
@@ -110,6 +111,7 @@ export function ReplayStage({
   playing: controlledPlaying,
   onPlayingChange,
   isFollowingLive: controlledIsFollowingLive,
+  onIsFollowingLiveChange,
   pacing: controlledPacing,
   onPacingChange,
   speed: controlledSpeed,
@@ -217,6 +219,12 @@ export function ReplayStage({
     controlledIsFollowingLive !== undefined
       ? controlledIsFollowingLive
       : internalIsFollowingLive;
+  const onIsFollowingLiveChangeRef = useRef(onIsFollowingLiveChange);
+  onIsFollowingLiveChangeRef.current = onIsFollowingLiveChange;
+  const setIsFollowingLive = useCallback((next: boolean) => {
+    setInternalIsFollowingLive(next);
+    onIsFollowingLiveChangeRef.current?.(next);
+  }, []);
   const consumedIntroTriggerRef = useRef<number>(0);
   const [hoveredSkeletonId, setHoveredSkeletonId] = useState<string | null>(
     defaultHoveredSkeletonId
@@ -445,7 +453,7 @@ export function ReplayStage({
       return;
     }
     consumedIntroTriggerRef.current = introTrigger;
-    setInternalIsFollowingLive(false);
+    setIsFollowingLive(false);
     setCursor(0);
     if (preIntroSpeedRef.current === null) {
       preIntroSpeedRef.current = speedRef.current;
@@ -631,14 +639,14 @@ export function ReplayStage({
       setPlaying(false);
       setCursor(clamped);
       if (clamped < total) {
-        setInternalIsFollowingLive(false);
+        setIsFollowingLive(false);
       }
     },
     [total, setCursor, setPlaying]
   );
 
   const handleTogglePlay = useCallback(() => {
-    setInternalIsFollowingLive(false);
+    setIsFollowingLive(false);
     if (introActive) {
       setIntroActive(false);
       setInternalPlaying(false);
@@ -655,7 +663,7 @@ export function ReplayStage({
   const handleJumpLive = useCallback(() => {
     setIntroActive(false);
     setPlaying(false);
-    setInternalIsFollowingLive(true);
+    setIsFollowingLive(true);
     setCursor(total);
   }, [total]);
 

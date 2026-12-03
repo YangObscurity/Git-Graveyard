@@ -269,7 +269,7 @@ export function GlossedTerm({
   useIsomorphicLayoutEffect(() => {
     if (!open || !mounted) return;
     measure();
-  }, [open, mounted, measure]);
+  }, [open, mounted, measure, coords?.maxWidth]);
 
   // Keep the clamped coordinates valid while the viewport is resized or the page
   // scrolls (capture phase catches scrolls inside nested scroll containers too).

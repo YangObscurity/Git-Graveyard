@@ -1076,9 +1076,12 @@ describe("GlossedTerm mounted interaction (React 19 createRoot)", () => {
       const tip = doc.body.findByAttribute("role", "tooltip");
       assert.ok(tip, "the open tooltip portals into document.body");
 
-      // Leaving the term but landing inside the tooltip must hold hover open.
+      // Leaving the term but landing inside the tooltip must hold hover open. Wait
+      // past the HOVER_LEAVE_GRACE_MS window so it is the relatedTarget contains()
+      // guard holding it open, not a check that races ahead of the close timer.
       await React.act(async () => {
         term.dispatchEvent(makeEvent("mouseout", term, { relatedTarget: tip }));
+        await new Promise((resolve) => setTimeout(resolve, 160));
       });
       assert.equal(
         term.getAttribute("aria-expanded"),
@@ -1093,6 +1096,7 @@ describe("GlossedTerm mounted interaction (React 19 createRoot)", () => {
       // Leaving the tooltip but landing back on the anchor must also hold hover.
       await React.act(async () => {
         tip.dispatchEvent(makeEvent("mouseout", tip, { relatedTarget: term }));
+        await new Promise((resolve) => setTimeout(resolve, 160));
       });
       assert.equal(
         term.getAttribute("aria-expanded"),

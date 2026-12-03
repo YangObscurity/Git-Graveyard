@@ -140,6 +140,9 @@ export function LegionDashboard({
     initialEvents,
   });
 
+  const streamEventsRef = useRef(streamEvents);
+  streamEventsRef.current = streamEvents;
+
   const [actionError, setActionError] = useState<string | null>(null);
   const [controlAuthRequired, setControlAuthRequired] = useState<boolean>(false);
   const [unlockDraft, setUnlockDraft] = useState<string>("");
@@ -199,32 +202,28 @@ export function LegionDashboard({
   // Drive the shared stage cursor while the header Play control is active on a
   // live run. The timer advances one event at a time using the same replay clock
   // as autoplay elsewhere; it must not route through handleStageCursorChange or
-  // playback would stop after a single step.
+  // playback would stop after a single step. It reads the stream through a ref so
+  // arriving live events never reset an in-flight playback step.
   useEffect(() => {
-    if (isReplayOrStatic || !stagePlaying) return;
-    if (effectiveStageCursor >= streamEvents.length) {
+    if (!stagePlaying) return;
+    const eventsNow = streamEventsRef.current;
+    if (effectiveStageCursor >= eventsNow.length) {
       setStagePlaying(false);
       return;
     }
     const delay = Math.max(
       16,
-      nextDelayMs(streamEvents, effectiveStageCursor, {
+      nextDelayMs(eventsNow, effectiveStageCursor, {
         pacing: stagePacing,
         speed: stageSpeed,
       })
     );
     const timer = setTimeout(() => {
-      setStageCursor((prev) => Math.min(streamEvents.length, prev + 1));
+      const latestLen = streamEventsRef.current.length;
+      setStageCursor((prev) => Math.min(latestLen, prev + 1));
     }, delay);
     return () => clearTimeout(timer);
-  }, [
-    isReplayOrStatic,
-    stagePlaying,
-    effectiveStageCursor,
-    streamEvents,
-    stagePacing,
-    stageSpeed,
-  ]);
+  }, [stagePlaying, effectiveStageCursor, stagePacing, stageSpeed]);
 
   // Baseline the snapshot seq after the first loaded snapshot so only live
   // Skeletons raised at seq > mountLastSeqRef animate in.
@@ -1128,15 +1127,24 @@ export function LegionDashboard({
             live={!isReplayOrStatic}
             hideTimeline={!isReplayOrStatic}
             afterPanesSlot={interactiveWorkspace}
-            isFollowingLive={!isReplayOrStatic ? isFollowingLive : undefined}
-            cursor={!isReplayOrStatic ? effectiveStageCursor : undefined}
-            onCursorChange={!isReplayOrStatic ? handleStageCursorChange : undefined}
-            playing={!isReplayOrStatic ? stagePlaying : undefined}
-            onPlayingChange={!isReplayOrStatic ? setStagePlaying : undefined}
-            pacing={!isReplayOrStatic ? stagePacing : undefined}
-            onPacingChange={!isReplayOrStatic ? setStagePacing : undefined}
-            speed={!isReplayOrStatic ? stageSpeed : undefined}
-            onSpeedChange={!isReplayOrStatic ? setStageSpeed : undefined}
+            isFollowingLive={!isReplayOrStatic ? isFollowingLive : false}
+            onIsFollowingLiveChange={!isReplayOrStatic ? setIsFollowingLive : undefined}
+            cursor={effectiveStageCursor}
+            onCursorChange={handleStageCursorChange}
+            playing={stagePlaying}
+            onPlayingChange={(next) => {
+              if (next) {
+                setIsFollowingLive(false);
+                if (effectiveStageCursor >= streamEvents.length && streamEvents.length > 0) {
+                  setStageCursor(0);
+                }
+              }
+              setStagePlaying(next);
+            }}
+            pacing={stagePacing}
+            onPacingChange={setStagePacing}
+            speed={stageSpeed}
+            onSpeedChange={setStageSpeed}
           />
         </section>
       ) : (
