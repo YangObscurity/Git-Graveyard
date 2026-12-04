@@ -1003,9 +1003,14 @@ export function ReliquaryView({
     isPartial ||
     normalizedOutcome === "resurrected_build_only" ||
     outcomeDesc.tone === "amber";
-  const hasVerifiedSeal = buildPassed === true && testsPassed === true;
+  // Repositories with no build script (`hasBuild === false`) have nothing to
+  // build, so passing repository tests alone earns the verified seal.
+  const buildSatisfiedForSeal =
+    hasBuild === false || buildPassed === true;
+  const hasVerifiedSeal = buildSatisfiedForSeal && testsPassed === true;
   const hasUnreportedVerification =
-    buildPassed === undefined || testsPassed === undefined;
+    (hasBuild !== false && buildPassed === undefined) ||
+    testsPassed === undefined;
 
   const reliquaryUiState:
     | "loading"
