@@ -38,10 +38,10 @@ import type {
 
 
 // root ignores file mode bits, so chmod 0o000 cannot make a path unreadable.
-const SKIP_UNREADABLE_AS_ROOT =
-  process.getuid?.() === 0
-    ? "running as root: chmod 0o000 does not block reads"
-    : false;
+const RUNNING_AS_ROOT = process.getuid?.() === 0;
+const SKIP_UNREADABLE_AS_ROOT = RUNNING_AS_ROOT
+  ? "running as root: chmod 0o000 does not block reads"
+  : false;
 test("RB2 N-B11: nested src/dist, .next, and sub/node_modules secrets are detected", async () => {
   const worktreeDir = fs.mkdtempSync(path.join(os.tmpdir(), "rb2-nested-secrets-"));
   try {
@@ -622,7 +622,7 @@ test("R3B3 N-B11 / N-B17: CWD_OUTSIDE_WORKTREE never exposes raw worktreeRoot pa
   }
 });
 
-test("R3B3 N-B11: caller-list entries fail closed on non-file and EACCES, skip on ENOENT", { skip: SKIP_UNREADABLE_AS_ROOT }, async () => {
+test("R3B3 N-B11: caller-list entries fail closed on non-file and EACCES, skip on ENOENT", async (t) => {
   const worktreeDir = fs.mkdtempSync(path.join(os.tmpdir(), "r3b3-caller-list-"));
   const subDir = path.join(worktreeDir, "caller_sub_dir");
   const nodeModulesDir = path.join(worktreeDir, "node_modules");
@@ -667,27 +667,31 @@ test("R3B3 N-B11: caller-list entries fail closed on non-file and EACCES, skip o
     assert.equal(nonFileRes.findings[0].path, "caller_sub_dir");
 
     // 2. Unreadable caller entry (EACCES) fails closed
-    assert.throws(
-      () => collectWorktreeFiles(worktreeDir, undefined, { worktreeFiles: ["node_modules/locked_file.txt"] } as any),
-      (err: any) => /Failed to open worktree file/.test(err.message) || err.code === "EACCES"
-    );
-    assert.throws(
-      () => scanWorktreeFilesBounded(worktreeDir, undefined, { worktreeFiles: ["node_modules/locked_file.txt"] } as any),
-      (err: any) => /Failed to open worktree file/.test(err.message) || err.code === "EACCES"
-    );
-    const lockedRes = (await handleSandboxExec(
-      { argv: ["git", "status"], files: ["node_modules/locked_file.txt"] },
-      context,
-      {
-        defaultTimeoutMs: 60000,
-        logStore: new LogStore({ inMemory: true }),
-        runbox: (async () => ({ exitCode: 0, stdout: "ok", stderr: "" })) as any,
-      }
-    )) as SandboxExecRefusedResult;
-    assert.equal(lockedRes.status, "refused");
-    assert.equal(lockedRes.code === "SCAN_READ_ERROR" || lockedRes.code === "EACCES", true);
-    assert.ok(lockedRes.findings && lockedRes.findings.length > 0);
-    assert.equal(lockedRes.findings[0].path, "node_modules/locked_file.txt");
+    if (RUNNING_AS_ROOT) {
+      t.diagnostic(`EACCES checks skipped: ${SKIP_UNREADABLE_AS_ROOT}`);
+    } else {
+      assert.throws(
+        () => collectWorktreeFiles(worktreeDir, undefined, { worktreeFiles: ["node_modules/locked_file.txt"] } as any),
+        (err: any) => /Failed to open worktree file/.test(err.message) || err.code === "EACCES"
+      );
+      assert.throws(
+        () => scanWorktreeFilesBounded(worktreeDir, undefined, { worktreeFiles: ["node_modules/locked_file.txt"] } as any),
+        (err: any) => /Failed to open worktree file/.test(err.message) || err.code === "EACCES"
+      );
+      const lockedRes = (await handleSandboxExec(
+        { argv: ["git", "status"], files: ["node_modules/locked_file.txt"] },
+        context,
+        {
+          defaultTimeoutMs: 60000,
+          logStore: new LogStore({ inMemory: true }),
+          runbox: (async () => ({ exitCode: 0, stdout: "ok", stderr: "" })) as any,
+        }
+      )) as SandboxExecRefusedResult;
+      assert.equal(lockedRes.status, "refused");
+      assert.equal(lockedRes.code === "SCAN_READ_ERROR" || lockedRes.code === "EACCES", true);
+      assert.ok(lockedRes.findings && lockedRes.findings.length > 0);
+      assert.equal(lockedRes.findings[0].path, "node_modules/locked_file.txt");
+    }
 
     // 3. Missing caller entry (ENOENT) is skipped
     const okCollected = collectWorktreeFiles(worktreeDir, undefined, {
@@ -724,7 +728,7 @@ test("R3B3 N-B11: caller-list entries fail closed on non-file and EACCES, skip o
   }
 });
 
-test("R3B3 N-B11 / N-B17: findFilesRecursively and neutralizeUntrustedContent fail closed on unreadable subdirectories and excessive depth", { skip: SKIP_UNREADABLE_AS_ROOT }, () => {
+test("R3B3 N-B11 / N-B17: findFilesRecursively and neutralizeUntrustedContent fail closed on unreadable subdirectories and excessive depth", (t) => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "r3b3-untrusted-"));
   const lockedDir = path.join(tempDir, ".kiro", "locked_sub");
   try {
@@ -739,6 +743,11 @@ test("R3B3 N-B11 / N-B17: findFilesRecursively and neutralizeUntrustedContent fa
     // 2. findFilesRecursively treats top-level ENOENT at depth 0 as empty
     const enoentRes = findFilesRecursively(path.join(tempDir, "does-not-exist"), "does-not-exist");
     assert.deepEqual(enoentRes, []);
+
+    if (RUNNING_AS_ROOT) {
+      t.diagnostic(`EACCES checks skipped: ${SKIP_UNREADABLE_AS_ROOT}`);
+      return;
+    }
 
     // 3. findFilesRecursively fails closed on unreadable subdirectory
     fs.mkdirSync(lockedDir, { recursive: true });
