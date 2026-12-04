@@ -86,6 +86,34 @@ describe("CollaborationStore.closeQueuedAsksForSkeleton", () => {
     assert.equal(store.getAsk("d-1")?.status, "answered");
   });
 
+  it("flags every store-closed ask with autoClosed = true and never touches push_confirm", () => {
+    const store = new CollaborationStore();
+    store.enqueueAsk(queuedAsk({ askId: "close-1", skeletonId: "sk-x", runId: "run-1" }));
+    store.enqueueAsk(
+      queuedAsk({
+        askId: "close-push",
+        skeletonId: "sk-x",
+        runId: "run-1",
+        kind: "push_confirm",
+      } as any)
+    );
+
+    const closed = store.closeQueuedAsksForSkeleton("sk-x", { runId: "run-1" });
+
+    assert.deepEqual(closed.map((a) => a.askId), ["close-1"]);
+    assert.equal((closed[0] as QueuedAsk & { autoClosed?: boolean }).autoClosed, true);
+    assert.equal(
+      (store.getAsk("close-1") as QueuedAsk & { autoClosed?: boolean })?.autoClosed,
+      true
+    );
+    // A run-owned push_confirm ask is never auto-closed.
+    assert.equal(store.getAsk("close-push")?.status, "queued");
+    assert.equal(
+      (store.getAsk("close-push") as QueuedAsk & { autoClosed?: boolean })?.autoClosed,
+      undefined
+    );
+  });
+
   it("is a no-op when the Skeleton has no queued asks", () => {
     const store = new CollaborationStore();
     assert.deepEqual(store.closeQueuedAsksForSkeleton("sk-none"), []);
@@ -230,7 +258,176 @@ describe("TaskDispatcher closes queued asks when a failed dispatch exits", () =>
     );
     assert.ok(answered, "cleanup must record an ask.answered event");
     assert.equal(answered?.data?.resolved, true);
+    assert.equal(answered?.data?.closed, true);
     assert.ok(typeof answered?.skeletonId === "string" && answered.skeletonId.length > 0);
+  });
+});
+
+async function waitFor(
+  predicate: () => boolean,
+  what: string,
+  timeoutMs = 5000
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) {
+      throw new Error(`Timed out waiting for: ${what}`);
+    }
+    await new Promise((r) => setTimeout(r, 15));
+  }
+}
+
+describe("dispatcher resume lines ignore auto-closed asks", () => {
+  it("never reports a store-closed ask as an Owner answer", () => {
+    const store = new CollaborationStore();
+    store.enqueueAsk(queuedAsk({ askId: "auto-1", skeletonId: "sk-a", runId: "run-1" }));
+    // Close auto-1 the way a Skeleton exit does (status answered plus the flag).
+    store.closeQueuedAsksForSkeleton("sk-a", {
+      runId: "run-1",
+      reason: "skeleton exited",
+    });
+    // A second ask the Owner really answers.
+    store.enqueueAsk(queuedAsk({ askId: "real-1", skeletonId: "sk-a", runId: "run-1" }));
+    store.answerAsk("real-1", "proceed", "steer");
+
+    const watchedAsks = new Map<string, { question: string; expiresAt: number }>([
+      ["auto-1", { question: "auto?", expiresAt: Date.now() + 60_000 }],
+      ["real-1", { question: "real?", expiresAt: Date.now() + 60_000 }],
+    ]);
+
+    const lines: string[] = (TaskDispatcher.prototype as any).buildInteractionResumeLines(
+      new Map(),
+      watchedAsks,
+      undefined,
+      store,
+      new Set<string>(),
+      new Set<string>(),
+      new Set<string>()
+    );
+
+    assert.equal(lines.length, 1, "only the real Owner answer resumes the Skeleton");
+    assert.ok(lines[0].includes("Owner answered your question (real-1"));
+    assert.ok(!lines.some((line) => line.includes("auto-1")));
+  });
+});
+
+describe("TaskDispatcher leaves a queued ask untouched across an interrupt", () => {
+  const tmpDirs: string[] = [];
+  const openStores: EventStore[] = [];
+
+  beforeEach(async () => {
+    await resetRuntimeHost({ closeStores: true });
+    resetDefaultEventStore();
+    resetDefaultRunStore();
+    resetDefaultLogStore();
+  });
+
+  afterEach(async () => {
+    for (const s of openStores) {
+      try {
+        s.close();
+      } catch {}
+    }
+    openStores.length = 0;
+    await resetRuntimeHost({ closeStores: true });
+    resetDefaultEventStore();
+    resetDefaultRunStore();
+    resetDefaultLogStore();
+    for (const dir of tmpDirs) {
+      try {
+        fs.rmSync(dir, { recursive: true, force: true });
+      } catch {}
+    }
+    tmpDirs.length = 0;
+  });
+
+  it("keeps the ask queued and emits no ask.answered (a re-raise still awaits the Owner)", async () => {
+    const runId = "run-ask-cleanup-interrupt";
+    const { tmpDir, gitDir, baseSha } = createTestRepo(runId);
+    tmpDirs.push(tmpDir);
+
+    const eventStore = new EventStore(path.join(tmpDir, "events.db"));
+    openStores.push(eventStore);
+
+    const collaborationStore = new CollaborationStore();
+    const scheduler = new Scheduler({
+      pact: [
+        "- [ ] T1. Fix xrange in app.py",
+        "  - role: soul-stitcher",
+        "  - depends:",
+        "  - files: app.py",
+        "  - accept: node --version",
+        "  - hard: no",
+        "  - rules: M1",
+      ].join("\n"),
+      runId,
+      maxAttempts: 1,
+    });
+    const gitService = new GitService({ runsDir: tmpDir });
+
+    const emitted: Array<{
+      kind: string;
+      skeletonId?: string;
+      data?: Record<string, unknown>;
+    }> = [];
+    let workerStarted = false;
+
+    const dispatcher = new TaskDispatcher({
+      runId,
+      scheduler,
+      gitService,
+      eventStore,
+      runDir: tmpDir,
+      gitDir,
+      baseSha,
+      pollIntervalMs: 5,
+      collaborationStore,
+      emitEvent: (evt: any) => {
+        emitted.push(evt);
+      },
+      workerRunner: async (ctx) => {
+        collaborationStore.enqueueAsk({
+          askId: "ask-interrupt-1",
+          question: "Keep going with the migration?",
+          skeletonId: ctx.skeletonId,
+          role: ctx.role,
+          runId,
+          status: "queued",
+          createdAt: Date.now(),
+        });
+        workerStarted = true;
+        if (ctx.signal && !ctx.signal.aborted) {
+          await new Promise<void>((resolve) => {
+            ctx.signal!.addEventListener("abort", () => resolve(), { once: true });
+          });
+        }
+        throw new Error("interrupted by the ask-cleanup regression test");
+      },
+    });
+
+    const stepPromise = dispatcher.step();
+    await waitFor(() => workerStarted, "the worker to raise its ask");
+    const skeletonId = dispatcher.getActiveTask("T1")?.skeletonId;
+    assert.ok(skeletonId, "the running task exposes its Skeleton id");
+
+    assert.equal(await dispatcher.interruptSkeleton(skeletonId!), true);
+    await stepPromise;
+
+    // The interrupt may be re-raised, so the queued ask is left queued for the
+    // restarted Skeleton to consume the real Owner answer.
+    assert.equal(collaborationStore.getAsk("ask-interrupt-1")?.status, "queued");
+    assert.equal(
+      (collaborationStore.getAsk("ask-interrupt-1") as QueuedAsk & { autoClosed?: boolean })
+        ?.autoClosed,
+      undefined
+    );
+    assert.equal(
+      emitted.find(
+        (e) => e.kind === "ask.answered" && e.data?.askId === "ask-interrupt-1"
+      ),
+      undefined,
+      "an interrupt must not record an ask.answered for a queued ask"
+    );
   });
 });
 
