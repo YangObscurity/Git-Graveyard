@@ -85,6 +85,25 @@ function buildSupersedeLineage(): Scheduler {
   return scheduler;
 }
 
+/**
+ * Builds a scheduler whose tasks are unrelated (no `supersedes`) and each failed
+ * independently, in the order given. `getFailedTasks()` then returns them in that
+ * order, so `pickReplanTarget` picks the last one first.
+ */
+function buildIndependentFailed(ids: readonly string[]): Scheduler {
+  const scheduler = new Scheduler({
+    tasks: ids.map((id) => makeTask({ id })),
+    approvedTaskIds: [...ids],
+  });
+  for (const id of ids) {
+    scheduler.dispatchTask(id);
+    scheduler.markInReview(id);
+    scheduler.rejectTask(id, { reason: "failed acceptance", retry: false });
+    scheduler.failTask(id, "failed acceptance");
+  }
+  return scheduler;
+}
+
 interface OrchFixture {
   tmp: string;
   host: RuntimeHost;
@@ -201,6 +220,10 @@ describe("WP-ENV-REPLAN: Planner non-root sandbox guidance", () => {
     assert.match(prompt, /kind: "environment"/);
     assert.match(prompt, /INVALID_BLOCKER_KIND/);
     assert.match(prompt, /category: "environment"/);
+    // It must require a non-empty `text` alongside `kind: "environment"` and
+    // explicitly forbid `category` (NEVER), not merely mention it.
+    assert.match(prompt, /`text`/);
+    assert.match(prompt, /NEVER `category: "environment"`/);
     // npm/pip/poetry are the allowed language-level package managers, and the
     // detected one (`pip` here) is preferred.
     assert.match(prompt, /`pip` \/ `npm` \/ `poetry`/);
@@ -257,6 +280,11 @@ describe("WP-ENV-REPLAN: buildReplanEvidence carries superseded blocker history"
     assert.match(ev.prompt as string, /T1: /);
     // The revision prompt itself must not prescribe apt-get/dpkg/sudo.
     assert.match(ev.prompt as string, /non-root user/);
+    // It must require a non-empty `text` alongside `kind: "environment"` and
+    // explicitly forbid `category` (NEVER).
+    assert.match(ev.prompt as string, /`text`/);
+    assert.match(ev.prompt as string, /kind: "environment"/);
+    assert.match(ev.prompt as string, /NEVER `category: "environment"`/);
   });
 });
 
@@ -389,6 +417,43 @@ describe("WP-ENV-REPLAN: isUnresolvableEnvironmentBlocker", () => {
       false
     );
   });
+
+  it("treats Node ESM `Cannot find package` as an actionable gap that exempts the wall", () => {
+    // A non-root dpkg privilege wall coexists with a missing npm package the
+    // workers can still `npm install`; a re-plan must remain possible.
+    assert.equal(
+      isUnresolvableEnvironmentBlocker({
+        taskId: "T3",
+        chain: ["T1"],
+        blockers: [{ taskId: "T3", kind: "environment" }],
+        rejectionReasons: [
+          "E: Could not open lock file /var/lib/dpkg/lock-frontend - open (13: Permission denied)",
+        ],
+        output:
+          "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'kleur' imported from /app/index.js",
+      }),
+      false
+    );
+  });
+
+  it("does not exempt the wall on a bare ERR_MODULE_NOT_FOUND local-file miss", () => {
+    // A missing *relative local file* is a bare `ERR_MODULE_NOT_FOUND` with no
+    // `Cannot find package`; it is not an npm package the workers can install, so
+    // the environment wall must still be treated as unresolvable.
+    assert.equal(
+      isUnresolvableEnvironmentBlocker({
+        taskId: "T3",
+        chain: ["T1"],
+        blockers: [{ taskId: "T3", kind: "environment" }],
+        rejectionReasons: [
+          "E: Could not open lock file /var/lib/dpkg/lock-frontend - open (13: Permission denied)",
+        ],
+        output:
+          "Error [ERR_MODULE_NOT_FOUND]: unresolved local import './missing-local.js' from /app/index.js",
+      }),
+      true
+    );
+  });
 });
 
 
@@ -485,6 +550,122 @@ describe("WP-ENV-REPLAN: tryReplanBeforeComplete environment guard", () => {
     );
     const started = host.eventStore.getEvents(runId, { kinds: ["replan.started"] });
     assert.equal(started.length, 1, "a normal failure must still start a re-plan");
+  });
+});
+
+describe("WP-ENV-REPLAN: tryReplanBeforeComplete does not starve fixable failures", () => {
+  it("does not let an unrelated task's apt-get privilege text taint T3's lineage", async () => {
+    const { host, orch } = await makeFixture();
+    const runId = "run-unrelated-taint";
+    const scheduler = buildIndependentFailed(["T2", "T3"]);
+
+    // T2 (unrelated to T3) hit the non-root apt-get wall. Its text must never be
+    // attributed to T3.
+    host.collaborationStore.recordBlocker({
+      blockerId: "blk-taint-t2",
+      text: "apt-get install -y libbar: permission denied; are you root?",
+      kind: "environment",
+      skeletonId: "skel-T2-0-1",
+      role: "soul-stitcher",
+      runId,
+      status: "reported",
+      createdAt: Date.now(),
+    } as any);
+    // T3's own lineage has an environment blocker with NO privilege wall.
+    host.collaborationStore.recordBlocker({
+      blockerId: "blk-taint-t3",
+      text: "missing OS library libfoo-dev for graphviz",
+      kind: "environment",
+      skeletonId: "skel-T3-0-1",
+      role: "soul-stitcher",
+      runId,
+      status: "reported",
+      createdAt: Date.now(),
+    } as any);
+
+    // A Planner that throws proves the guard let T3 reach the Planner.
+    let planRunnerCalls = 0;
+    (orch as any).options.planRunner = async () => {
+      planRunnerCalls += 1;
+      throw new Error("planner invoked for T3 (expected)");
+    };
+    (orch as any).replanBudgets.set(runId, 3);
+
+    await (orch as any).tryReplanBeforeComplete(runId, { scheduler } as any);
+
+    const started = host.eventStore.getEvents(runId, { kinds: ["replan.started"] });
+    assert.equal(started.length, 1, "T3 must start a re-plan");
+    assert.equal((started[0].data as Record<string, unknown>).taskId, "T3");
+    assert.equal(planRunnerCalls, 1, "T3 must reach the Planner");
+
+    const skips = host.eventStore.getEvents(runId, { kinds: ["replan.skipped"] });
+    assert.ok(
+      skips.every(
+        (e) =>
+          (e.data as Record<string, unknown>).reason !==
+          "unresolvable_environment_blocker"
+      ),
+      `T2's unrelated privilege text must not skip T3: ${JSON.stringify(
+        skips.map((e) => (e.data as Record<string, unknown>).reason)
+      )}`
+    );
+  });
+
+  it("skips an unresolvable T2 wall but still re-plans the fixable T1", async () => {
+    const { host, orch } = await makeFixture();
+    const runId = "run-starvation-fix";
+    const scheduler = buildIndependentFailed(["T1", "T2"]);
+
+    // T2 hits a hard non-root apt-get wall with no actionable package gap.
+    host.collaborationStore.recordBlocker({
+      blockerId: "blk-starve-t2",
+      text: "apt-get install -y libbar: permission denied; are you root?",
+      kind: "environment",
+      skeletonId: "skel-T2-0-1",
+      role: "soul-stitcher",
+      runId,
+      status: "reported",
+      createdAt: Date.now(),
+    } as any);
+    // T1 failed on a normal, fixable test failure (no environment wall).
+    host.emitEvent({
+      runId,
+      kind: "verdict",
+      actor: "warden",
+      taskId: "T1",
+      data: { reasons: ["AssertionError: test_parse failed"] },
+    });
+
+    let planRunnerCalls = 0;
+    (orch as any).options.planRunner = async () => {
+      planRunnerCalls += 1;
+      throw new Error("planner invoked for T1 (expected)");
+    };
+    (orch as any).replanBudgets.set(runId, 3);
+
+    await (orch as any).tryReplanBeforeComplete(runId, { scheduler } as any);
+
+    // T2 was skipped as an unresolvable wall.
+    const wallSkips = host.eventStore
+      .getEvents(runId, { kinds: ["replan.skipped"] })
+      .filter(
+        (e) =>
+          (e.data as Record<string, unknown>).reason ===
+          "unresolvable_environment_blocker"
+      );
+    assert.equal(wallSkips.length, 1, "T2 must be skipped as a wall");
+    assert.equal((wallSkips[0].data as Record<string, unknown>).taskId, "T2");
+    assert.equal(
+      (orch as any).unresolvableEnvironmentSkips.has(runId),
+      true,
+      "the refusal must be recorded for the final check to consult"
+    );
+
+    // …but the run still re-planned the fixable T1 instead of starving it.
+    const started = host.eventStore.getEvents(runId, { kinds: ["replan.started"] });
+    assert.equal(started.length, 1, "T1 must start a re-plan despite T2's wall");
+    assert.equal((started[0].data as Record<string, unknown>).taskId, "T1");
+    assert.equal(planRunnerCalls, 1, "T1 must reach the Planner despite T2's wall");
   });
 });
 
