@@ -4474,7 +4474,7 @@ export class RunOrchestrator extends EventEmitter {
               "2. Put ONLY your additional `- [ ] T<n>. ...` replacement tasks and indented fields (including `- supersedes: <ids>`) inside a single ```markdown ... ``` fence, with NO prose, headings, or trailing `Rules:` section inside the fence.",
               "3. New task IDs must continue after the highest existing task ID and may depend only on merged tasks or earlier tasks in this re-plan batch.",
               "4. Use a single direct command for `- accept:` on every task (do NOT use shell `&&` chains or require files outside the git repository).",
-              "5. Assign `- role: soul-stitcher` whenever a task edits `setup.py`, `.py`/`.js`/`.ts` source/test files, nested paths, or both manifests and source/tests. Use `bonesetter` ONLY for root manifest/lockfile-only tasks.",
+              "5. Assign `- role: soul-stitcher` whenever a task edits `setup.py`, `.py`/`.js`/`.ts` source/test files, nested paths, or both manifests and source/tests. Use `bonesetter` ONLY for root manifest/lockfile-only tasks. When splitting a prerequisite `bonesetter` manifest-only task before a downstream `soul-stitcher` source/test repair, set `- accept:` on that prerequisite task to dependency installation only (for example, `pip install -r requirements.txt` or `npm install --ignore-scripts`), not tests requiring the downstream edits.",
               languageReplanRule.replace(/^5\.\s+/, "6. "),
             ]
               .filter(Boolean)

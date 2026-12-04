@@ -17,7 +17,7 @@ import { EventStore } from "../../lib/events/event-store";
 import { LogStore } from "../../lib/events/log-store";
 import { Scheduler } from "../../lib/scheduler/scheduler";
 import type { PactTask } from "../../lib/pact/pact-parser";
-import { isCommandBlocked } from "../../lib/pact/pact-parser";
+import { isCommandBlocked, parsePact } from "../../lib/pact/pact-parser";
 import { buildRunView } from "../../lib/ui/run-model";
 import { certificateFromRun } from "../../lib/ui/certificate";
 
@@ -417,10 +417,17 @@ describe("Python resurrection, Grimoire hydration, CommandPolicy, and Scheduler 
         { allowSupersedes: true, existingTaskIds: ["T1", "T2"], isReplan: true }
       );
       const rendered = await replanClient.prompt("Re-plan evidence");
-      assert.match(captured[0], /role: soul-stitcher/i);
+      assert.match(captured[0], /ONLY for root manifest\/lockfile-only tasks/);
       assert.match(rendered, /- role: soul-stitcher/);
       assert.match(rendered, /- supersedes: T1, T2/);
       assert.doesNotMatch(rendered, /- role: bonesetter/);
+      const parsed = parsePact(rendered, {
+        allowSupersedes: true,
+        existingTaskIds: ["T1", "T2"],
+      });
+      assert.equal(parsed.ok, true);
+      assert.equal(parsed.tasks[0]?.role, "soul-stitcher");
+      assert.equal(parsed.tasks[0]?.supersedes, "T1, T2");
     } finally {
       await orch.shutdown().catch(() => {});
       await host.stop({ closeStores: true }).catch(() => {});

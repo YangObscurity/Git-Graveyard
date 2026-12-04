@@ -357,7 +357,7 @@ ${signalLines}
    - Grimoire syntax/gate task
    - Warden final check task
    - Scribe report task
-4. Output must follow standard Pact markdown format:
+5. Output must follow standard Pact markdown format:
    - [ ] T1. <Title>
      - role: <bonesetter|soul-stitcher>
      - depends: <T0, ... or empty>
