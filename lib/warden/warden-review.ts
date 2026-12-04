@@ -397,6 +397,42 @@ export function countTestDefinitionsInContent(
 }
 
 /**
+ * True when the baseline could not run a single test (every counted test failed,
+ * none passed: the suite died on import/collection) and the candidate now runs
+ * more tests with at least one passing. The extra failures are tests that were
+ * hidden behind the import error, not tests the candidate broke, so they must
+ * not count as a regression. Final Check still requires the suite to exit 0.
+ */
+export function isImportUnlockProgress(
+  before: TestCountBaseline,
+  after: TestCountBaseline
+): boolean {
+  if (
+    typeof before.total !== "number" ||
+    typeof after.total !== "number" ||
+    typeof before.passed !== "number" ||
+    typeof after.passed !== "number" ||
+    typeof before.failed !== "number" ||
+    typeof after.failed !== "number"
+  ) {
+    return false;
+  }
+  // The baseline must have run something (an empty suite is not "dead on
+  // import") and every counted test must have failed.
+  const baselineDeadOnImport =
+    before.total > 0 && before.passed === 0 && before.failed >= before.total;
+  const newlyRunnable = after.total - before.total;
+  // Unlocking the suite must pass more of the newly runnable tests than it
+  // fails: a candidate that unlocks 100 tests but fails 90 is not progress.
+  return (
+    baselineDeadOnImport &&
+    newlyRunnable > 0 &&
+    after.passed > 0 &&
+    after.passed - before.passed > after.failed - before.failed
+  );
+}
+
+/**
  * Compares test baselines before and after candidate changes.
  * Requirement 24.6: check no_test_weakening by comparing test files and counts.
  */
@@ -445,7 +481,7 @@ export function checkNoTestWeakening(
     }
 
     if (typeof before.failed === "number" && typeof after.failed === "number") {
-      if (after.failed > before.failed) {
+      if (after.failed > before.failed && !isImportUnlockProgress(before, after)) {
         return {
           ok: false,
           reason: `Test regression detected: failing tests increased from ${before.failed} to ${after.failed}`,

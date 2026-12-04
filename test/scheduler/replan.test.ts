@@ -302,9 +302,37 @@ let runCounter = 0;
 interface FlowOptions {
   maxReplans?: number;
   t3Fails?: boolean;
+  /** Adds T4 (depends on T2) so T2's failure blocks a task and raises a question. */
+  withDependent?: boolean;
+  blockedAskWaitMs?: number;
+  /** Answer given to the first blocked-task question, once it is raised. */
+  ownerAnswer?: string;
+  /** Adds T5 (no dependencies) that always fails, after T2 in Pact order. */
+  withUnrelatedFailure?: boolean;
 }
 
+const UNRELATED_FAILING_TASK = `
+- [ ] T5. Unrelated cleanup
+  - role: soul-stitcher
+  - depends:
+  - files: docs/t5.txt
+  - accept: python -m unittest discover -s tests
+  - hard: no
+  - rules: M2
+`;
+
+const DEPENDENT_TASK = `
+- [ ] T4. Document the fix
+  - role: soul-stitcher
+  - depends: T2
+  - files: docs/t4.txt
+  - accept: python -m unittest discover -s tests
+  - hard: no
+  - rules: M2
+`;
+
 interface FlowResult {
+  events: Array<{ kind: string; data: any }>;
   outcome: string;
   handle: RunExecutionHandle;
   replanPrompts: string[];
@@ -381,12 +409,15 @@ async function runReplanFlow(opts: FlowOptions): Promise<FlowResult> {
         },
       };
     }
-    const parsed = parsePact(INITIAL_PACT);
+    const initialPact =
+      (opts.withDependent ? INITIAL_PACT + DEPENDENT_TASK : INITIAL_PACT) +
+      (opts.withUnrelatedFailure ? UNRELATED_FAILING_TASK : "");
+    const parsed = parsePact(initialPact);
     return {
       ok: true as const,
       draftId: `pact-${ctx.runId}-v1`,
       sha256: "1".repeat(64),
-      markdown: INITIAL_PACT,
+      markdown: initialPact,
       tasks: parsed.tasks,
       version: 1,
       coverage: {
@@ -417,10 +448,18 @@ async function runReplanFlow(opts: FlowOptions): Promise<FlowResult> {
       });
       return { ok: false, taskId: ctx.taskId, reason: ASSERT_ERROR };
     }
+    if (ctx.taskId === "T5") {
+      return { ok: false, taskId: ctx.taskId, reason: "unrelated failure" };
+    }
     if (ctx.taskId === "T3" && opts.t3Fails) {
       return { ok: false, taskId: ctx.taskId, reason: "still failing" };
     }
-    const rel = ctx.taskId === "T3" ? "tests/test_pyfin.py" : "setup.py";
+    const rel =
+      ctx.taskId === "T3"
+        ? "tests/test_pyfin.py"
+        : ctx.taskId === "T4"
+        ? "docs/t4.txt"
+        : "setup.py";
     const filePath = path.join(ctx.worktreeDir, rel);
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     const body =
@@ -470,12 +509,26 @@ async function runReplanFlow(opts: FlowOptions): Promise<FlowResult> {
     wardenRunner,
     finalCheckRunner,
     ...(opts.maxReplans !== undefined ? { maxReplans: opts.maxReplans } : {}),
+    ...(opts.blockedAskWaitMs !== undefined ? { blockedAskWaitMs: opts.blockedAskWaitMs } : {}),
   });
   activeOrchestrators.push(orchestrator);
 
   const handle = orchestrator.startRun(runId);
-  const finalResult = await handle.promise;
+  let answered = false;
+  const answerer = opts.ownerAnswer
+    ? setInterval(() => {
+        const ask = handle.scheduler?.getOpenBlockedAsks()[0];
+        if (!answered && ask) {
+          answered = true;
+          void orchestrator.answerAsk(runId, ask.askId, opts.ownerAnswer);
+        }
+      }, 20)
+    : undefined;
+  const finalResult = await handle.promise.finally(() => {
+    if (answerer) clearInterval(answerer);
+  });
   return {
+    events: eventStore.getEvents(runId).map((e) => ({ kind: e.kind, data: e.data })),
     outcome: finalResult.outcome,
     handle,
     replanPrompts,
@@ -544,6 +597,73 @@ describe("RunOrchestrator: bounded re-plan flow", () => {
     assert.equal(result.outcome, "partial");
     assert.equal(result.replanCount, 0);
     assert.equal(result.scheduler!.getTask("T2")!.state, "failed");
+  });
+
+  it("an Owner 're-plan' answer to the blocked-task question re-plans and resurrects", async () => {
+    const result = await runReplanFlow({
+      maxReplans: 0,
+      withDependent: true,
+      blockedAskWaitMs: 20_000,
+      ownerAnswer: "re-plan",
+    });
+
+    assert.equal(result.replanCount, 1);
+    assert.equal(result.outcome, "resurrected");
+    assert.equal(result.scheduler!.getTask("T3")!.state, "merged");
+    assert.equal(result.scheduler!.getTask("T4")!.state, "merged");
+    assert.deepEqual(result.scheduler!.getTask("T4")!.dependencies, ["T3"]);
+    // Asked exactly once; never re-raised after the answer.
+    const raised = result.events.filter(
+      (e) => e.kind === "ask.raised" && e.data?.taskId === "T4"
+    );
+    assert.equal(raised.length, 1);
+  });
+
+  it("an Owner re-plan targets the dependency named in the question, not the latest failure", async () => {
+    const result = await runReplanFlow({
+      maxReplans: 0,
+      withDependent: true,
+      withUnrelatedFailure: true,
+      blockedAskWaitMs: 20_000,
+      ownerAnswer: "re-plan",
+    });
+
+    assert.equal(result.scheduler!.getTask("T5")!.state, "failed");
+    const started = result.events.filter((e) => e.kind === "replan.started");
+    assert.equal(started.length, 1);
+    assert.equal(started[0].data?.taskId, "T2");
+    assert.equal(result.scheduler!.getTask("T3")!.state, "merged");
+    assert.equal(result.scheduler!.getTask("T4")!.state, "merged");
+  });
+
+  it("typed Owner guidance on the blocked-task question reaches the re-plan prompt", async () => {
+    const result = await runReplanFlow({
+      maxReplans: 0,
+      withDependent: true,
+      blockedAskWaitMs: 20_000,
+      ownerAnswer: "rewrite the deprecated assertEquals calls",
+    });
+
+    assert.equal(result.replanCount, 1);
+    assert.match(result.replanPrompts[0], /Owner guidance[\s\S]*rewrite the deprecated assertEquals/);
+    assert.equal(result.outcome, "resurrected");
+  });
+
+  it("closes the blocked-task question instead of leaving it open when nobody answers", async () => {
+    const result = await runReplanFlow({
+      maxReplans: 0,
+      withDependent: true,
+      blockedAskWaitMs: 200,
+    });
+
+    assert.equal(result.replanCount, 0);
+    assert.equal(result.outcome, "partial");
+    const raised = result.events.find((e) => e.kind === "ask.raised" && e.data?.taskId === "T4");
+    assert.ok(raised);
+    const closed = result.events.find(
+      (e) => e.kind === "ask.answered" && e.data?.askId === raised!.data.askId && e.data?.closed
+    );
+    assert.ok(closed, "the unanswered question must be closed with an event");
   });
 
   it("does not re-plan a second failure after the budget is used up", async () => {

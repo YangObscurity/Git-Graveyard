@@ -286,6 +286,14 @@ export interface TaskDispatcherOptions {
    * task triggers a re-plan instead of draining the run as partial.
    */
   onBeforeComplete?: () => Promise<boolean> | boolean;
+  /**
+   * Invoked when nothing runs, nothing can start, no automatic re-plan is
+   * possible, and the Scheduler still has an open "Task X is blocked because
+   * dependency Y failed" question. Return `true` once the Owner's answer changed
+   * the run (a re-plan was granted, a task was skipped, or a stop was requested)
+   * so the loop runs again; `false` lets the run drain as before.
+   */
+  onBlockedDeadEnd?: () => Promise<boolean> | boolean;
 }
 
 /**
@@ -2154,6 +2162,9 @@ export class TaskDispatcher {
           ) {
             continue;
           }
+          if (await this.maybeAwaitBlockedAnswer()) {
+            continue;
+          }
           return this.buildResult("idle");
         }
         await this.delay(this.pollIntervalMs);
@@ -2177,6 +2188,43 @@ export class TaskDispatcher {
    * the hook appended new tasks and the loop must keep dispatching. A hook error
    * never crashes the loop; the run completes normally instead.
    */
+  private async maybeAwaitBlockedAnswer(): Promise<boolean> {
+    const hook = this.options.onBlockedDeadEnd;
+    if (typeof hook !== "function") {
+      return false;
+    }
+    try {
+      return (await hook()) === true;
+    } catch (err) {
+      // The run drains now: record why, and close the open questions so no
+      // stale "Needs you" outlives the run.
+      const message = err instanceof Error ? err.message : String(err);
+      try {
+        const res = this.emitEvent({
+          runId: this.runId,
+          kind: "necromancer.decision",
+          actor: "necromancer",
+          data: {
+            decision: "blocked_answer_wait_failed",
+            text: redactText(message).slice(0, 400),
+            refs: [],
+          },
+        } as EventInput);
+        if (res && typeof (res as Promise<void>).catch === "function") {
+          (res as Promise<void>).catch(() => {});
+        }
+      } catch {
+        // Best-effort audit write.
+      }
+      try {
+        this.scheduler.closeOpenBlockedAsks("Closed: waiting for an answer failed");
+      } catch {
+        // Nothing more to do; the run completes normally.
+      }
+      return false;
+    }
+  }
+
   private async maybeReplanBeforeComplete(): Promise<boolean> {
     const hook = this.options.onBeforeComplete;
     if (typeof hook !== "function") {

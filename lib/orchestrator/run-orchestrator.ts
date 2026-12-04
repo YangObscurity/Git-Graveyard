@@ -343,6 +343,14 @@ export interface RunOrchestratorOptions {
    */
   maxReplans?: number;
   /**
+   * How long the dispatcher waits for the Owner to answer a "Task X is blocked
+   * because dependency Y failed" question when no automatic re-plan is left,
+   * before the run drains as partial. 0 (the default on direct construction)
+   * does not wait; `getRunOrchestrator` reads `GG_BLOCKED_ASK_WAIT_MS`
+   * (default 10 minutes).
+   */
+  blockedAskWaitMs?: number;
+  /**
    * When true, re-plan additions during Legion are approved automatically within
    * the run's caps even when initial Pact approval requires human confirmation
    * (`autoApprovePact: false`).
@@ -657,6 +665,18 @@ export class RunOrchestrator extends EventEmitter {
    * enters Legion and decremented on each re-plan attempt.
    */
   private readonly replanBudgets: Map<string, number> = new Map();
+  /** Runs whose bounded re-plan (Planner session) is currently in progress. */
+  private readonly replansInFlight: Set<string> = new Set();
+  /** Owner guidance typed into a blocked-task question, fed to the next re-plan. */
+  private readonly ownerReplanGuidance: Map<string, string[]> = new Map();
+  /** The failed dependency an Owner asked to re-plan, preferred by the next re-plan. */
+  private readonly ownerReplanTargets: Map<string, string> = new Map();
+  /** Runs with an Owner answer the dispatcher has not acted on yet. */
+  private readonly pendingBlockedAnswers: Set<string> = new Set();
+  /** Bumped whenever the Owner answers a blocked-task question for a run. */
+  private readonly blockedAnswerCounts: Map<string, number> = new Map();
+  /** Wakes a dispatcher waiting on a blocked-task answer. */
+  private readonly blockedAskWakers: Map<string, () => void> = new Map();
   /**
    * Runs whose re-plan was refused before completion because the sandbox hit an
    * unresolvable environment wall. `tryReplanAfterFinalCheck` consults this so a
@@ -2023,6 +2043,12 @@ export class RunOrchestrator extends EventEmitter {
         onBeforeComplete: async () => {
           return await this.tryReplanBeforeComplete(runId, handle);
         },
+        // No re-plan is left and a task is blocked behind the failure: the
+        // Owner's answer to the open question is the only thing that can still
+        // change the run, so wait for it (bounded) instead of draining past it.
+        onBlockedDeadEnd: async () => {
+          return await this.awaitBlockedAskAnswer(runId, handle);
+        },
       });
       handle.dispatcher = dispatcher;
 
@@ -2526,6 +2552,7 @@ export class RunOrchestrator extends EventEmitter {
     } finally {
       this.runStartTimes.delete(runId);
       this.replanBudgets.delete(runId);
+      this.clearBlockedAskState(runId);
       this.unresolvableSkippedTaskIds.delete(runId);
       try {
         handle.dispatcher?.dispose?.();
@@ -2978,7 +3005,14 @@ export class RunOrchestrator extends EventEmitter {
       if (remainingFailed.length === 0) {
         return false;
       }
-      const candidate = pickReplanTarget(allTasks, remainingFailed);
+      // The Owner named a failed dependency by answering its blocked-task
+      // question: re-plan that one first, otherwise pick automatically.
+      const ownerTargetId = this.ownerReplanTargets.get(runId);
+      const ownerTarget = ownerTargetId
+        ? remainingFailed.find((t) => t.id === ownerTargetId)
+        : undefined;
+      this.ownerReplanTargets.delete(runId);
+      const candidate = ownerTarget ?? pickReplanTarget(allTasks, remainingFailed);
       const environmentWall = this.detectUnresolvableEnvironmentWall(
         runId,
         scheduler,
@@ -3009,17 +3043,24 @@ export class RunOrchestrator extends EventEmitter {
       task,
       handle.deathCertificate
     );
+    const guidance = this.takeOwnerReplanGuidance(runId);
+    const replanPrompt = guidance
+      ? `${evidence.prompt}\n\n## Owner guidance\n${guidance}\n`
+      : evidence.prompt;
     let added: PactTask[];
+    this.replansInFlight.add(runId);
     try {
       added = await this.runReplanPlanner(
         runId,
         handle,
-        evidence.prompt,
+        replanPrompt,
         evidence.coverageTasks
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       return skip(`planner_failed: ${redactText(msg).slice(0, 400)}`, task.id);
+    } finally {
+      this.replansInFlight.delete(runId);
     }
     if (this.isRunHaltedForReplan(handle, scheduler)) {
       return skip("stopped", task.id);
@@ -3362,6 +3403,14 @@ export class RunOrchestrator extends EventEmitter {
         "a non-empty `text` (the blocker details) and `kind: \"environment\"` — NEVER " +
         "`category: \"environment\"` (`handleReportBlocker` rejects a call missing `kind` with " +
         "`INVALID_BLOCKER_KIND`) instead of planning an OS package install."
+    );
+    lines.push("");
+    lines.push(
+      "Acceptance rule: prefer `python3 -m unittest <test file>`, `python3 -m pytest <test file>`, " +
+        "or `npm test` in `- accept:`. A `python3 -c` one-liner runs unattended only when it holds " +
+        "nothing but `import`/`from ... import`/`assert`/`print(...)` statements (no `os`, " +
+        "`subprocess`, `open`, network or `eval`); anything else stops for a human approval. " +
+        "Never use `node -e`."
     );
     lines.push("");
     lines.push("## Tasks merged so far");
@@ -5866,14 +5915,20 @@ srv.listen(8080, "0.0.0.0");
   ): Promise<any> {
     const handle = this.activeRuns.get(runId);
     let handled = false;
-    if (handle?.scheduler) {
+    const scheduler = handle?.scheduler;
+    const blockedAsk = scheduler
+      ?.getOpenBlockedAsks()
+      .find((a) => a.askId === askId);
+    if (scheduler && blockedAsk) {
+      handled = this.answerBlockedAsk(runId, scheduler, askId, answer);
+    } else if (scheduler) {
       if (
         answer === "re-plan" ||
         answer === "skip" ||
         answer === "stop"
       ) {
         try {
-          handle.scheduler.answerAsk(askId, answer);
+          scheduler.answerAsk(askId, answer);
           handled = true;
         } catch {
           // scheduler ask not found or already resolved
@@ -5891,6 +5946,180 @@ srv.listen(8080, "0.0.0.0");
       } catch {}
     }
     return handled;
+  }
+
+  /**
+   * Carries out the Owner's answer to a "Task X is blocked because dependency Y
+   * failed" question. "re-plan" (or any typed guidance) while the dependency is
+   * still failed grants one Necromancer re-plan of the failed dependency instead
+   * of starting the blocked task on top of the failure; the re-plan supersedes
+   * the dependency and rewires the blocked task. "skip" and "stop" keep their
+   * Scheduler meaning.
+   */
+  private answerBlockedAsk(
+    runId: string,
+    scheduler: Scheduler,
+    askId: string,
+    answer: unknown
+  ): boolean {
+    const text =
+      typeof answer === "string" ? answer.trim() : answer == null ? "" : JSON.stringify(answer);
+    const lower = text.toLowerCase();
+    const blockedByTaskId = scheduler
+      .getOpenBlockedAsks()
+      .find((a) => a.askId === askId)?.blockedByTaskId;
+    // An empty answer is not an answer: leave the question open.
+    if (text.length === 0) {
+      return false;
+    }
+    try {
+      if (lower === "skip" || lower === "stop") {
+        scheduler.answerAsk(askId, lower);
+      } else if (
+        !scheduler.isBlockedAskDependencyFailed(askId) ||
+        !scheduler.getFailedTasks().some((t) => t.id === blockedByTaskId)
+      ) {
+        // The dependency recovered, or it is skipped/abandoned rather than
+        // failed (a Necromancer re-plan only targets failed tasks): the
+        // Scheduler's own re-plan path applies.
+        scheduler.answerAsk(askId, "re-plan");
+      } else {
+        scheduler.acknowledgeBlockedAsk(askId, "re-plan");
+        this.ownerReplanTargets.set(runId, blockedByTaskId as string);
+        const hasGuidance = lower !== "re-plan" && lower !== "replan";
+        if (hasGuidance) {
+          const notes = this.ownerReplanGuidance.get(runId) ?? [];
+          notes.push(redactText(text).slice(0, 2000));
+          this.ownerReplanGuidance.set(runId, notes);
+        }
+        // A re-plan already in progress will supersede the failed dependency, so
+        // a bare "re-plan" needs no extra budget. Typed guidance arriving while
+        // the Planner is already running cannot reach that prompt: keep one
+        // re-plan for it so the next dead end uses it.
+        if (
+          (this.replanBudgets.get(runId) ?? 0) <= 0 &&
+          (!this.replansInFlight.has(runId) || hasGuidance)
+        ) {
+          this.replanBudgets.set(runId, 1);
+        }
+        this.emitEvent({
+          runId,
+          kind: "necromancer.decision",
+          actor: "necromancer",
+          data: {
+            decision: "replan_granted",
+            text: "Owner asked to re-plan the failed dependency",
+            askId,
+            refs: [],
+          },
+        });
+      }
+    } catch {
+      return false;
+    }
+    this.blockedAnswerCounts.set(runId, (this.blockedAnswerCounts.get(runId) ?? 0) + 1);
+    this.pendingBlockedAnswers.add(runId);
+    const wake = this.blockedAskWakers.get(runId);
+    if (wake) {
+      try {
+        wake();
+      } catch {}
+    }
+    return true;
+  }
+
+  private takeOwnerReplanGuidance(runId: string): string | undefined {
+    const notes = this.ownerReplanGuidance.get(runId);
+    this.ownerReplanGuidance.delete(runId);
+    return notes && notes.length > 0 ? notes.map((n) => `- ${n}`).join("\n") : undefined;
+  }
+
+  private clearBlockedAskState(runId: string): void {
+    this.ownerReplanGuidance.delete(runId);
+    this.blockedAnswerCounts.delete(runId);
+    this.pendingBlockedAnswers.delete(runId);
+    this.ownerReplanTargets.delete(runId);
+    this.replansInFlight.delete(runId);
+    const wake = this.blockedAskWakers.get(runId);
+    this.blockedAskWakers.delete(runId);
+    if (wake) {
+      try {
+        wake();
+      } catch {}
+    }
+  }
+
+  /**
+   * Dispatcher dead end with an open blocked-task question: wait (bounded by
+   * `blockedAskWaitMs`) for the Owner's answer. Returns true only when an answer
+   * arrived, so the dispatch loop runs again (and re-plans with the granted
+   * budget, or finishes after a skip/stop). On timeout, or when waiting is off,
+   * the open questions are closed so no stale "Needs you" outlives the run.
+   */
+  private async awaitBlockedAskAnswer(
+    runId: string,
+    handle: RunExecutionHandle
+  ): Promise<boolean> {
+    const scheduler = handle.scheduler;
+    if (!scheduler) return false;
+    const answersAtStart = this.blockedAnswerCounts.get(runId) ?? 0;
+    const answered = (): boolean =>
+      (this.blockedAnswerCounts.get(runId) ?? 0) !== answersAtStart;
+
+    // An answer that landed while the loop was busy still counts, once.
+    if (this.pendingBlockedAnswers.delete(runId)) {
+      return true;
+    }
+    if (scheduler.getOpenBlockedAsks().length === 0) {
+      return false;
+    }
+    const waitMs = Math.max(0, this.options.blockedAskWaitMs ?? 0);
+    if (waitMs <= 0) {
+      scheduler.closeOpenBlockedAsks("Closed: run finished without a re-plan");
+      return false;
+    }
+
+    this.emitEvent({
+      runId,
+      kind: "necromancer.decision",
+      actor: "necromancer",
+      data: {
+        decision: "awaiting_owner",
+        text: `Waiting up to ${Math.round(waitMs / 60000)} min for an answer to the blocked task question`,
+        refs: [],
+      },
+    });
+
+    const deadline = Date.now() + waitMs;
+    while (
+      !answered() &&
+      Date.now() < deadline &&
+      scheduler.getOpenBlockedAsks().length > 0 &&
+      !this.isRunHaltedForReplan(handle, scheduler)
+    ) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(done, Math.min(1000, Math.max(1, deadline - Date.now())));
+        function done(): void {
+          clearTimeout(timer);
+          resolve();
+        }
+        this.blockedAskWakers.set(runId, done);
+      });
+      this.blockedAskWakers.delete(runId);
+    }
+
+    if (this.isRunHaltedForReplan(handle, scheduler)) {
+      // A stop or kill ends the run: nothing can answer these any more.
+      this.pendingBlockedAnswers.delete(runId);
+      scheduler.closeOpenBlockedAsks("Closed: run stopped");
+      return true;
+    }
+    if (answered()) {
+      this.pendingBlockedAnswers.delete(runId);
+      return true;
+    }
+    scheduler.closeOpenBlockedAsks("Closed: no answer before the run finished");
+    return false;
   }
 
   // ---------------------------------------------------------------------------
@@ -5952,6 +6181,21 @@ srv.listen(8080, "0.0.0.0");
 
 export const DEFAULT_WEB_MAX_REPLANS = 2;
 
+/** Default wait for an Owner answer to a blocked-task question on web runs. */
+export const DEFAULT_BLOCKED_ASK_WAIT_MS = 10 * 60 * 1000;
+
+/**
+ * Resolves `GG_BLOCKED_ASK_WAIT_MS` (milliseconds, clamped 0..1 hour; default
+ * 10 minutes when unset, blank or non-numeric; 0 disables waiting).
+ */
+export function resolveBlockedAskWaitMs(
+  raw: string | undefined = process.env.GG_BLOCKED_ASK_WAIT_MS
+): number {
+  const trimmed = (raw ?? "").trim();
+  if (!/^\d+$/.test(trimmed)) return DEFAULT_BLOCKED_ASK_WAIT_MS;
+  return Math.min(60 * 60 * 1000, Math.max(0, parseInt(trimmed, 10)));
+}
+
 /**
  * Resolves the web-run re-plan budget from `GG_MAX_REPLANS` (integer, clamped
  * 0..3; defaults to 2 when unset, blank, or non-numeric).
@@ -6005,6 +6249,7 @@ export function getRunOrchestrator(
       autoApprovePact: false,
       autoApproveReplans: resolveWebAutoApproveReplans(),
       maxReplans: resolveWebMaxReplans(),
+      blockedAskWaitMs: resolveBlockedAskWaitMs(),
       ...options,
     });
   }

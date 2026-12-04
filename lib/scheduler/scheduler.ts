@@ -56,6 +56,13 @@ export class Scheduler {
   private _confirmedBlockedAsks: Set<string> = new Set();
   private _inFlightBlockedAsks: Set<string> = new Set();
   private _blockedAskRetries: Map<string, number> = new Map();
+  /**
+   * `taskId|blockedByTaskId` pairs whose blocked ask the Owner already
+   * acknowledged (for example "re-plan" while the dependency is still failed).
+   * The same question is not raised again for that pair: the Owner answered it
+   * and the orchestrator is acting on the answer.
+   */
+  private _acknowledgedBlockedPairs: Set<string> = new Set();
 
   private _approvedTaskIds?: Set<string>;
   private _pactApproved: boolean = true;
@@ -154,6 +161,7 @@ export class Scheduler {
     this._confirmedBlockedAsks.clear();
     this._inFlightBlockedAsks.clear();
     this._blockedAskRetries.clear();
+    this._acknowledgedBlockedPairs.clear();
 
     // First pass: create ScheduledTask instances preserving order
     for (let index = 0; index < rawTasks.length; index++) {
@@ -1250,8 +1258,21 @@ export class Scheduler {
         }
       }
       for (const savedAsk of recordedAskSnapshots) {
+        const reopened = savedAsk.ask.resolved && !savedAsk.resolved;
         savedAsk.ask.resolved = savedAsk.resolved;
         savedAsk.ask.resolution = savedAsk.resolution;
+        if (reopened && savedAsk.ask.blockedByTaskId) {
+          // A close event was already written for this ask; raise it again so
+          // the run view shows the question that is open once more.
+          const reTask = this._taskMap.get(savedAsk.ask.taskId);
+          if (reTask) {
+            this.raiseAskForBlockedTask(
+              reTask,
+              savedAsk.ask.blockedByTaskId,
+              this._taskMap.get(savedAsk.ask.blockedByTaskId)?.state ?? "failed"
+            );
+          }
+        }
       }
       task.state = originalTaskState;
       task.previousState = originalTaskPreviousState;
@@ -1732,6 +1753,9 @@ export class Scheduler {
   // ---------------------------------------------------------------------------
 
   private hasOpenBlockedAsk(taskId: string, blockedByTaskId: string): boolean {
+    if (this._acknowledgedBlockedPairs.has(`${taskId}|${blockedByTaskId}`)) {
+      return true;
+    }
     return this._asks.some(
       (a) =>
         !a.resolved &&
@@ -1860,8 +1884,130 @@ export class Scheduler {
       if (ask.taskId === taskId && !ask.resolved) {
         ask.resolved = true;
         ask.resolution = resolution;
+        this.emitAskClosed(ask, resolution);
       }
     }
+  }
+
+  /**
+   * Records that an ask the Scheduler raised was settled without an Owner
+   * answer (its task was re-planned, superseded or skipped). Without this event
+   * the run view keeps the stale question open as "Needs you" for the rest of
+   * the run, although answering it can no longer change anything.
+   */
+  private emitAskClosed(ask: SchedulerAsk, resolution: string): void {
+    const wasRaised =
+      this._confirmedBlockedAsks.has(ask.askId) ||
+      this._inFlightBlockedAsks.has(ask.askId);
+    this._confirmedBlockedAsks.delete(ask.askId);
+    this._inFlightBlockedAsks.delete(ask.askId);
+    if (!this._emit || !wasRaised) {
+      return;
+    }
+    const envelope: EventEnvelope = {
+      runId: this._runId,
+      seq: this.nextSeq(),
+      ts: this._now(),
+      kind: "ask.answered",
+      actor: this._actor,
+      taskId: ask.taskId,
+      data: {
+        askId: ask.askId,
+        taskId: ask.taskId,
+        answer: resolution,
+        resolved: true,
+        closed: true,
+        auto: true,
+        refs: [],
+      },
+    };
+    this.writeAskClosedEvent(envelope, 0);
+  }
+
+  /**
+   * Writes an ask-close event, retrying a failed write twice: without it the run
+   * view keeps showing a question that is already resolved in memory.
+   */
+  private writeAskClosedEvent(envelope: EventEnvelope, attempt: number): void {
+    const retry = (): void => {
+      if (attempt >= 2) return;
+      const timer = setTimeout(() => this.writeAskClosedEvent(envelope, attempt + 1), 25);
+      if (typeof (timer as any).unref === "function") {
+        (timer as any).unref();
+      }
+    };
+    try {
+      const res = this._emit?.(envelope);
+      if (res && typeof (res as Promise<unknown>).then === "function") {
+        (res as Promise<unknown>).then(undefined, retry);
+      }
+    } catch {
+      retry();
+    }
+  }
+
+  /**
+   * Settles a blocked-task ask the Owner answered without changing any task
+   * state, and keeps the same question from being raised again for that
+   * task/dependency pair. Used when the answer ("re-plan" while the dependency
+   * is still failed) is carried out by the orchestrator's Necromancer re-plan,
+   * which supersedes the failed dependency and rewires the blocked task itself.
+   */
+  public acknowledgeBlockedAsk(askId: string, resolution: string): SchedulerAsk {
+    const ask = this._asks.find((a) => a.askId === askId);
+    if (!ask) {
+      throw new Error(`Ask not found: ${askId}`);
+    }
+    if (ask.resolved) {
+      throw new Error(`Ask already resolved: ${askId}`);
+    }
+    ask.resolved = true;
+    ask.resolution = resolution;
+    this._confirmedBlockedAsks.delete(askId);
+    this._inFlightBlockedAsks.delete(askId);
+    if (ask.blockedByTaskId) {
+      this._acknowledgedBlockedPairs.add(`${ask.taskId}|${ask.blockedByTaskId}`);
+    }
+    return ask;
+  }
+
+  /** Unresolved asks the Scheduler raised for tasks blocked behind a failed dependency. */
+  public getOpenBlockedAsks(): SchedulerAsk[] {
+    return this._asks.filter(
+      (a) => !a.resolved && typeof a.blockedByTaskId === "string"
+    );
+  }
+
+  /**
+   * Closes every open blocked-task ask (the run is about to drain and nothing
+   * waits on the answer any more), emitting a close event for each.
+   */
+  public closeOpenBlockedAsks(resolution: string): SchedulerAsk[] {
+    const closed: SchedulerAsk[] = [];
+    for (const ask of this.getOpenBlockedAsks()) {
+      ask.resolved = true;
+      ask.resolution = resolution;
+      this.emitAskClosed(ask, resolution);
+      closed.push(ask);
+    }
+    return closed;
+  }
+
+  /**
+   * True when the dependency a blocked ask names is still failed, abandoned or
+   * skipped and the asking task still depends on it.
+   */
+  public isBlockedAskDependencyFailed(askId: string): boolean {
+    const ask = this._asks.find((a) => a.askId === askId);
+    if (!ask || !ask.blockedByTaskId) return false;
+    const dep = this._taskMap.get(ask.blockedByTaskId);
+    const task = this._taskMap.get(ask.taskId);
+    return (
+      dep !== undefined &&
+      task !== undefined &&
+      (dep.state === "failed" || dep.state === "abandoned" || dep.state === "skipped") &&
+      task.dependencies.includes(ask.blockedByTaskId)
+    );
   }
 
   public getAsks(): SchedulerAsk[] {
