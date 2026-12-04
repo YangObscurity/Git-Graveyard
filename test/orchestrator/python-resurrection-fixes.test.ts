@@ -524,6 +524,37 @@ describe("Python resurrection, Grimoire hydration, CommandPolicy, and Scheduler 
       assert.equal(retryScheduler.getPendingAsks().length, 1);
       retryScheduler.addTasks([makeTask({ id: "T4", files: ["app.py"] })]);
       assert.equal(askEmissions.length, 1);
+
+      // Async Promise rejection removes in-flight status and schedules a bounded retry,
+      // while confirmed async emissions remain deduplicated.
+      let failFirstAsyncEmit = true;
+      const asyncAskEmissions: string[] = [];
+      const asyncScheduler = new Scheduler({
+        tasks: [
+          makeTask({ id: "T1", role: "bonesetter", files: ["requirements.txt"] }),
+          makeTask({ id: "T2", role: "soul-stitcher", dependencies: ["T1"], files: ["app.py"] }),
+        ],
+        approvedTaskIds: ["T1", "T2"],
+        emit: async (ev) => {
+          if (ev.kind === "ask.raised") {
+            if (failFirstAsyncEmit) {
+              failFirstAsyncEmit = false;
+              throw new Error("transient async rejection");
+            }
+            asyncAskEmissions.push(String((ev.data as any)?.askId ?? ""));
+          }
+        },
+      });
+      asyncScheduler.dispatchTask("T1");
+      asyncScheduler.markInReview("T1");
+      asyncScheduler.rejectTask("T1", { reason: "failed acceptance", retry: false });
+      asyncScheduler.failTask("T1", "failed acceptance");
+      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(asyncAskEmissions.length, 1);
+      assert.equal(asyncScheduler.getPendingAsks().length, 1);
+      asyncScheduler.addTasks([makeTask({ id: "T3", supersedes: "T1, T2", files: ["app.py"] })]);
+      await Promise.resolve();
+      assert.equal(asyncAskEmissions.length, 1);
     } finally {
       await orch.shutdown().catch(() => {});
       await host.stop({ closeStores: true }).catch(() => {});

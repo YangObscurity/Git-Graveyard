@@ -54,6 +54,8 @@ export class Scheduler {
   private _taskMap: Map<string, ScheduledTask> = new Map();
   private _asks: SchedulerAsk[] = [];
   private _confirmedBlockedAsks: Set<string> = new Set();
+  private _inFlightBlockedAsks: Set<string> = new Set();
+  private _blockedAskRetries: Map<string, number> = new Map();
 
   private _approvedTaskIds?: Set<string>;
   private _pactApproved: boolean = true;
@@ -150,6 +152,8 @@ export class Scheduler {
     this._taskMap.clear();
     this._asks = [];
     this._confirmedBlockedAsks.clear();
+    this._inFlightBlockedAsks.clear();
+    this._blockedAskRetries.clear();
 
     // First pass: create ScheduledTask instances preserving order
     for (let index = 0; index < rawTasks.length; index++) {
@@ -1733,8 +1737,40 @@ export class Scheduler {
         !a.resolved &&
         a.taskId === taskId &&
         a.blockedByTaskId === blockedByTaskId &&
-        this._confirmedBlockedAsks.has(a.askId)
+        (this._confirmedBlockedAsks.has(a.askId) ||
+          this._inFlightBlockedAsks.has(a.askId))
     );
+  }
+
+  private scheduleBlockedAskRetry(
+    taskId: string,
+    blockedByTaskId: string,
+    askId: string
+  ): void {
+    const prev = this._blockedAskRetries.get(askId) ?? 0;
+    if (prev >= 2) {
+      return;
+    }
+    this._blockedAskRetries.set(askId, prev + 1);
+    const timer = setTimeout(() => {
+      const task = this._taskMap.get(taskId);
+      const ask = this._asks.find((a) => a.askId === askId);
+      if (
+        !task ||
+        task.state !== "blocked" ||
+        !ask ||
+        ask.resolved ||
+        this._confirmedBlockedAsks.has(askId) ||
+        this._inFlightBlockedAsks.has(askId)
+      ) {
+        return;
+      }
+      const depState = this._taskMap.get(blockedByTaskId)?.state ?? "failed";
+      this.raiseAskForBlockedTask(task, blockedByTaskId, depState);
+    }, 25);
+    if (typeof (timer as any).unref === "function") {
+      (timer as any).unref();
+    }
   }
 
   private raiseAskForBlockedTask(
@@ -1785,16 +1821,28 @@ export class Scheduler {
           refs: [],
         },
       };
-      this._confirmedBlockedAsks.add(askId);
+      this._inFlightBlockedAsks.add(askId);
       try {
         const res = this._emit(envelope);
         if (res && typeof (res as any).then === "function") {
-          (res as Promise<unknown>).catch(() => {
-            this._confirmedBlockedAsks.delete(askId);
-          });
+          (res as Promise<unknown>).then(
+            () => {
+              this._inFlightBlockedAsks.delete(askId);
+              this._confirmedBlockedAsks.add(askId);
+            },
+            () => {
+              this._inFlightBlockedAsks.delete(askId);
+              this._confirmedBlockedAsks.delete(askId);
+              this.scheduleBlockedAskRetry(task.id, blockedByTaskId, askId);
+            }
+          );
+        } else {
+          this._inFlightBlockedAsks.delete(askId);
+          this._confirmedBlockedAsks.add(askId);
         }
       } catch {
         // Synchronous throw leaves ask unconfirmed so evaluateAllDependencies can retry.
+        this._inFlightBlockedAsks.delete(askId);
         this._confirmedBlockedAsks.delete(askId);
       }
     } else {
