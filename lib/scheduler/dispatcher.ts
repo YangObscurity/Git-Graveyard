@@ -1411,6 +1411,7 @@ export class TaskDispatcher {
         return;
       }
 
+      this.finishPromptBudgetMetering(skeletonId);
       if (!this.enforcePromptBudget(skeletonId)) {
         return;
       }
