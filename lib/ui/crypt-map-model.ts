@@ -1249,8 +1249,10 @@ function resolveResidentStatus(
     extra.explicitlyTerminated ||
     TERMINAL_SKELETON_STATES.has(rawState) ||
     state.runView.phase === "done";
+  // A stalled Skeleton stays visible as stalled, except when its task was
+  // skipped (superseded): that task never runs again, so the Skeleton retires.
   const taskTerminal =
-    !stalled &&
+    (!stalled || taskState === "skipped") &&
     primaryTaskId !== null &&
     taskState !== null &&
     TERMINAL_TASK_STATES.has(taskState);

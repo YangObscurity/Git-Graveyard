@@ -463,6 +463,24 @@ describe("crypt-map-model: superseded tasks (pydot run-1796395037903-23c03346)",
     assert.ok(!map.roster.groups.active.some((r) => r.id === "sk-t1"));
   });
 
+  it("retires a stalled Skeleton once its task is skipped", () => {
+    const ev = makeMaker();
+    const events: RunEvent[] = [
+      ev("run.phase", { phase: "legion" }, { actor: "necromancer" }),
+      ev("pact.drafted", {
+        pactVersion: 1,
+        tasks: [{ id: "T1", title: "First try", role: "soul-stitcher" }],
+      }),
+      ev("task.state", { taskId: "T1", state: "running" }),
+      ev("skeleton.raised", { role: "soul-stitcher" }, { skeletonId: "sk-t1", taskId: "T1" }),
+      ev("skeleton.stalled", { role: "soul-stitcher", count: 3 }, { skeletonId: "sk-t1", taskId: "T1" }),
+      ev("task.state", { taskId: "T1", state: "skipped", reason: "Superseded by T4" }, { taskId: "T1" }),
+    ];
+    const map = buildCryptMap(events, events.length);
+    assert.ok(map.roster.groups.retired.some((r) => r.id === "sk-t1"));
+    assert.ok(!map.roster.groups.stalled.some((r) => r.id === "sk-t1"));
+  });
+
   it("does not carry an older Superseded reason onto a later state without one", () => {
     const ev = makeMaker();
     const events: RunEvent[] = [
