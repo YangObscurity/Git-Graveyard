@@ -53,6 +53,7 @@ export class Scheduler {
   private _tasks: ScheduledTask[] = [];
   private _taskMap: Map<string, ScheduledTask> = new Map();
   private _asks: SchedulerAsk[] = [];
+  private _confirmedBlockedAsks: Set<string> = new Set();
 
   private _approvedTaskIds?: Set<string>;
   private _pactApproved: boolean = true;
@@ -148,6 +149,7 @@ export class Scheduler {
     this._tasks = [];
     this._taskMap.clear();
     this._asks = [];
+    this._confirmedBlockedAsks.clear();
 
     // First pass: create ScheduledTask instances preserving order
     for (let index = 0; index < rawTasks.length; index++) {
@@ -1730,7 +1732,8 @@ export class Scheduler {
       (a) =>
         !a.resolved &&
         a.taskId === taskId &&
-        a.blockedByTaskId === blockedByTaskId
+        a.blockedByTaskId === blockedByTaskId &&
+        this._confirmedBlockedAsks.has(a.askId)
     );
   }
 
@@ -1739,11 +1742,19 @@ export class Scheduler {
     blockedByTaskId: string,
     depState: TaskState = "failed"
   ): SchedulerAsk {
-    const askId = `ask-blocked-${task.id}-${this.nextSeq()}`;
-    const question = `Task ${task.id} is blocked because dependency ${blockedByTaskId} became ${depState}. How to proceed?`;
-    const options = ["re-plan", "skip", "stop"];
+    const existing = this._asks.find(
+      (a) =>
+        !a.resolved &&
+        a.taskId === task.id &&
+        a.blockedByTaskId === blockedByTaskId
+    );
+    const askId = existing?.askId ?? `ask-blocked-${task.id}-${this.nextSeq()}`;
+    const question =
+      existing?.question ??
+      `Task ${task.id} is blocked because dependency ${blockedByTaskId} became ${depState}. How to proceed?`;
+    const options = existing?.options ?? ["re-plan", "skip", "stop"];
 
-    const ask: SchedulerAsk = {
+    const ask: SchedulerAsk = existing ?? {
       askId,
       taskId: task.id,
       blockedByTaskId,
@@ -1753,7 +1764,9 @@ export class Scheduler {
       resolved: false,
     };
 
-    this._asks.push(ask);
+    if (!existing) {
+      this._asks.push(ask);
+    }
 
     if (this._emit) {
       const envelope: EventEnvelope = {
@@ -1772,16 +1785,20 @@ export class Scheduler {
           refs: [],
         },
       };
+      this._confirmedBlockedAsks.add(askId);
       try {
         const res = this._emit(envelope);
         if (res && typeof (res as any).then === "function") {
           (res as Promise<unknown>).catch(() => {
-            // Rejection handler attached so an async _emit rejection never triggers unhandledRejection
+            this._confirmedBlockedAsks.delete(askId);
           });
         }
       } catch {
-        // Synchronous throw ignored for ask.raised
+        // Synchronous throw leaves ask unconfirmed so evaluateAllDependencies can retry.
+        this._confirmedBlockedAsks.delete(askId);
       }
+    } else {
+      this._confirmedBlockedAsks.add(askId);
     }
 
     return ask;

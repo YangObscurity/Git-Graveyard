@@ -490,6 +490,40 @@ describe("Python resurrection, Grimoire hydration, CommandPolicy, and Scheduler 
         }),
       ]);
       assert.equal(scheduler.getPendingAsks().length, 1);
+
+      // When emitting ask.raised fails initially, a subsequent evaluateAllDependencies retries it
+      // until emission succeeds and then deduplicates further evaluations.
+      let failFirstBlockedEmit = true;
+      const askEmissions: string[] = [];
+      const retryScheduler = new Scheduler({
+        tasks: [
+          makeTask({ id: "T1", role: "bonesetter", files: ["requirements.txt"] }),
+          makeTask({ id: "T2", role: "soul-stitcher", dependencies: ["T1"], files: ["app.py"] }),
+        ],
+        approvedTaskIds: ["T1", "T2"],
+        emit: (ev) => {
+          if (ev.kind === "ask.raised") {
+            if (failFirstBlockedEmit) {
+              failFirstBlockedEmit = false;
+              throw new Error("transient emit failure");
+            }
+            askEmissions.push(String((ev.data as any)?.askId ?? ""));
+          }
+        },
+      });
+      retryScheduler.dispatchTask("T1");
+      retryScheduler.markInReview("T1");
+      retryScheduler.rejectTask("T1", { reason: "failed acceptance", retry: false });
+      retryScheduler.failTask("T1", "failed acceptance");
+      assert.equal(retryScheduler.getPendingAsks().length, 1);
+      assert.equal(askEmissions.length, 0);
+
+      // First addTasks retries the unconfirmed ask; second addTasks suppresses duplicate emission.
+      retryScheduler.addTasks([makeTask({ id: "T3", supersedes: "T1, T2", files: ["app.py"] })]);
+      assert.equal(askEmissions.length, 1);
+      assert.equal(retryScheduler.getPendingAsks().length, 1);
+      retryScheduler.addTasks([makeTask({ id: "T4", files: ["app.py"] })]);
+      assert.equal(askEmissions.length, 1);
     } finally {
       await orch.shutdown().catch(() => {});
       await host.stop({ closeStores: true }).catch(() => {});
