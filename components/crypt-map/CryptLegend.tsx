@@ -37,6 +37,13 @@ export function CryptLegend() {
       <span className="inline-flex items-center gap-1.5">
         <span
           aria-hidden="true"
+          className="inline-block w-4 border-t border-dashed border-slate-500 opacity-60"
+        />
+        <span>Superseded / skipped</span>
+      </span>
+      <span className="inline-flex items-center gap-1.5">
+        <span
+          aria-hidden="true"
           className="inline-block w-4 border-t border-slate-400"
         />
         <span>Message</span>

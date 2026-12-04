@@ -175,3 +175,44 @@ describe("CryptMap component", () => {
     }
   });
 });
+
+describe("CryptMap: superseded task card", () => {
+  it("renders a superseded task as Superseded with the skipped class, never Pending", () => {
+    const events: RunEvent[] = [
+      {
+        seq: 1,
+        ts: 1_731_672_000_000,
+        kind: "pact.drafted",
+        actor: "planner",
+        data: {
+          tasks: [
+            { id: "T1", title: "First try", role: "soul-stitcher" },
+            { id: "T2", title: "Replacement", role: "soul-stitcher" },
+          ],
+        },
+      },
+      {
+        seq: 2,
+        ts: 1_731_672_001_000,
+        kind: "task.merged",
+        actor: "scheduler",
+        taskId: "T2",
+        data: { taskId: "T2" },
+      },
+      {
+        seq: 3,
+        ts: 1_731_672_002_000,
+        kind: "task.state",
+        actor: "scheduler",
+        taskId: "T1",
+        data: { taskId: "T1", state: "skipped", reason: "Superseded by T2" },
+      },
+    ];
+    const html = render(<CryptMap map={buildCryptMap(events, events.length)} />);
+    const t1 = html.slice(html.indexOf('data-testid="crypt-plot-T1"'));
+    const t1Card = t1.slice(0, t1.indexOf('data-testid="crypt-plot-T2"') > 0 ? t1.indexOf('data-testid="crypt-plot-T2"') : 4000);
+    assert.ok(t1Card.includes("crypt-plot--skipped"), "T1 has the skipped class");
+    assert.ok(t1Card.includes("Superseded"), "T1 says Superseded");
+    assert.ok(!t1Card.includes(">Pending<"), "T1 is not Pending");
+  });
+});

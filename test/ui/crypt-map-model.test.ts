@@ -414,3 +414,91 @@ describe("crypt-map-model: staff plot and necromancer model", () => {
     assert.equal(map.roster.pinned.modelId, null);
   });
 });
+
+describe("crypt-map-model: superseded tasks (pydot run-1796395037903-23c03346)", () => {
+  it("shows a task skipped as superseded as finished, not Pending", () => {
+    const ev = makeMaker();
+    const events: RunEvent[] = [
+      ev("task.state", { taskId: "T1", state: "ready" }, { taskId: "T1" }),
+      ev("task.state", { taskId: "T1", state: "running" }, { taskId: "T1" }),
+      ev(
+        "task.state",
+        { taskId: "T1", state: "failed", reason: "Blocker reported (scope): needs pydot/_dotparser.py" },
+        { taskId: "T1" }
+      ),
+      ev("task.state", { taskId: "T4", state: "running" }, { taskId: "T4" }),
+      ev("task.merged", { taskId: "T4" }, { taskId: "T4" }),
+      ev("task.state", { taskId: "T1", state: "skipped", reason: "Superseded by T4" }, { taskId: "T1" }),
+      ev("task.state", { taskId: "T5", state: "skipped", reason: "Not in approvedTaskIds" }, { taskId: "T5" }),
+    ];
+    const map = buildCryptMap(events, events.length);
+    const t1 = map.plots.find((p) => p.taskId === "T1");
+    const t4 = map.plots.find((p) => p.taskId === "T4");
+    const t5 = map.plots.find((p) => p.taskId === "T5");
+    assert.equal(t1?.status, "skipped");
+    assert.equal(t1?.superseded, true);
+    assert.equal(t4?.status, "merged");
+    // Skipped for another reason: still finished, but not "Superseded".
+    assert.equal(t5?.status, "skipped");
+    assert.equal(t5?.superseded, undefined);
+    assert.equal(map.altar.mergedTasks, 1);
+  });
+
+  it("retires a Skeleton whose task was skipped, instead of leaving it active", () => {
+    const ev = makeMaker();
+    const events: RunEvent[] = [
+      ev("run.phase", { phase: "legion" }, { actor: "necromancer" }),
+      ev("pact.drafted", {
+        pactVersion: 1,
+        tasks: [{ id: "T1", title: "First try", role: "soul-stitcher" }],
+      }),
+      ev("task.state", { taskId: "T1", state: "running" }),
+      ev("skeleton.raised", { role: "soul-stitcher" }, { skeletonId: "sk-t1", taskId: "T1" }),
+      ev("task.state", { taskId: "T1", state: "skipped", reason: "Superseded by T4" }, { taskId: "T1" }),
+    ];
+    const map = buildCryptMap(events, events.length);
+    const t1 = map.plots.find((p) => p.taskId === "T1");
+    assert.equal(t1?.residents[0]?.retired, true);
+    assert.ok(map.roster.groups.retired.some((r) => r.id === "sk-t1"));
+    assert.ok(!map.roster.groups.active.some((r) => r.id === "sk-t1"));
+  });
+
+  it("retires a stalled Skeleton once its task is skipped", () => {
+    const ev = makeMaker();
+    const events: RunEvent[] = [
+      ev("run.phase", { phase: "legion" }, { actor: "necromancer" }),
+      ev("pact.drafted", {
+        pactVersion: 1,
+        tasks: [{ id: "T1", title: "First try", role: "soul-stitcher" }],
+      }),
+      ev("task.state", { taskId: "T1", state: "running" }),
+      ev("skeleton.raised", { role: "soul-stitcher" }, { skeletonId: "sk-t1", taskId: "T1" }),
+      ev("skeleton.stalled", { role: "soul-stitcher", count: 3 }, { skeletonId: "sk-t1", taskId: "T1" }),
+      ev("task.state", { taskId: "T1", state: "skipped", reason: "Superseded by T4" }, { taskId: "T1" }),
+    ];
+    const map = buildCryptMap(events, events.length);
+    assert.ok(map.roster.groups.retired.some((r) => r.id === "sk-t1"));
+    assert.ok(!map.roster.groups.stalled.some((r) => r.id === "sk-t1"));
+  });
+
+  it("does not carry an older Superseded reason onto a later state without one", () => {
+    const ev = makeMaker();
+    const events: RunEvent[] = [
+      ev("task.state", { taskId: "T1", state: "failed", reason: "Superseded by T4" }, { taskId: "T1" }),
+      ev("task.state", { taskId: "T1", state: "skipped" }, { taskId: "T1" }),
+    ];
+    const t1 = buildCryptMap(events, events.length).plots.find((p) => p.taskId === "T1");
+    assert.equal(t1?.status, "skipped");
+    assert.equal(t1?.superseded, undefined);
+  });
+
+  it("shows a skipped task as its prior state only before its skip is replayed", () => {
+    const ev = makeMaker();
+    const events: RunEvent[] = [
+      ev("task.state", { taskId: "T1", state: "failed", reason: "x" }, { taskId: "T1" }),
+      ev("task.state", { taskId: "T1", state: "skipped", reason: "Superseded by T2" }, { taskId: "T1" }),
+    ];
+    assert.equal(buildCryptMap(events, 1).plots.find((p) => p.taskId === "T1")?.status, "rejected");
+    assert.equal(buildCryptMap(events, 2).plots.find((p) => p.taskId === "T1")?.status, "skipped");
+  });
+});
