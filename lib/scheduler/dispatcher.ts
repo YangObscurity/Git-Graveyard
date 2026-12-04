@@ -1147,6 +1147,7 @@ export class TaskDispatcher {
         answer: ask.answer,
         skeletonId: ask.skeletonId,
         resolved: true,
+        closed: true,
         deliveryMethod: ask.deliveryMethod ?? "prompt",
         refs: [],
       };
@@ -1205,6 +1206,15 @@ export class TaskDispatcher {
 
     for (const [askId, meta] of watchedAsks.entries()) {
       const ask = collaborationStore?.getAsk?.(askId);
+      if (
+        ask &&
+        (ask as QueuedAsk & { autoClosed?: boolean }).autoClosed === true
+      ) {
+        // An ask auto-closed because its Skeleton exited is not the Owner's
+        // guidance: never resume a restarted Skeleton with a fake answer line.
+        consumedAskIds.add(askId);
+        continue;
+      }
       if (ask && ask.status === "answered") {
         consumedAskIds.add(askId);
         lines.push(
@@ -1362,6 +1372,12 @@ export class TaskDispatcher {
             timedOutAskIds.has(ask.askId) ||
             (ask.status !== "queued" && ask.status !== "answered")
           ) {
+            continue;
+          }
+          if ((ask as QueuedAsk & { autoClosed?: boolean }).autoClosed === true) {
+            // A store-closed ask (its Skeleton already exited) is not a live
+            // Owner answer: never watch it or it would emit a fake resume line.
+            consumedAskIds.add(ask.askId);
             continue;
           }
           if (!watchedAsks.has(ask.askId)) {
@@ -1527,6 +1543,7 @@ export class TaskDispatcher {
       (ask) =>
         ask.skeletonId === skeletonId &&
         !consumedAskIds.has(ask.askId) &&
+        (ask as QueuedAsk & { autoClosed?: boolean }).autoClosed !== true &&
         (ask.status === "queued" || ask.status === "answered")
     );
 
@@ -2441,9 +2458,18 @@ export class TaskDispatcher {
     // The container/interaction loop has finished for this Skeleton, so no live
     // turn can consume an answer any more. Close any queued ask it left behind so
     // a failed/superseded/retired Skeleton does not strand a "Needs you" prompt.
-    // A HITL continuation-exhaustion failure is excluded: its open asks are the
-    // recorded explanation for the failed task and must stay visible.
-    if (!hitlContinuationExhausted) {
+    // Two cases are excluded:
+    //  - a HITL continuation-exhaustion failure, whose open asks are the recorded
+    //    explanation for the failed task and must stay visible; and
+    //  - an interrupt that may still be resumed via `reraiseSkeleton` (a plain
+    //    abort, not a stop or graceful stop), so the restarted Skeleton still
+    //    awaits the real Owner answer instead of finding its ask already closed.
+    const interruptedForReraise =
+      abortController.signal.aborted &&
+      !this.isStoppedState &&
+      !this.scheduler.isStopRequested &&
+      !this.isGracefulStopState;
+    if (!hitlContinuationExhausted && !interruptedForReraise) {
       this.closeQueuedAsksForExitedSkeleton(skeletonId);
     }
 
@@ -3854,8 +3880,12 @@ export class TaskDispatcher {
         process.env.DOCKER_SANDBOX_IMAGE?.trim() ||
         "";
       // A non-empty explicit image MUST be digest-pinned so a mutable tag can
-      // never be silently swapped underneath a cloud sandbox.
-      if (explicit.length > 0 && !/@sha256:[0-9a-f]{64}$/i.test(explicit)) {
+      // never be silently swapped underneath a cloud sandbox. The one exception
+      // is a Docker Cloud server-managed template id (`images/tmpl_<id>`), which
+      // the platform resolves to an immutable image on its own.
+      const digestPinned = /@sha256:[0-9a-f]{64}$/i.test(explicit);
+      const serverManagedTemplate = /^images\/tmpl_[a-z0-9]+$/i.test(explicit);
+      if (explicit.length > 0 && !digestPinned && !serverManagedTemplate) {
         throw new Error(
           `Cloud sandbox image '${explicit}' must be digest-pinned (@sha256:<64hex>)`
         );

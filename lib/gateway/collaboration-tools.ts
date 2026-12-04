@@ -246,6 +246,10 @@ export class CollaborationStore {
       matched.push(ask);
     }
     for (const ask of matched) {
+      // Flag the record so resume logic and the UI can tell a store-driven close
+      // apart from a real Owner answer (a closed ask must never be reported to a
+      // restarted Skeleton as the Owner's guidance).
+      (ask as QueuedAsk & { autoClosed?: boolean }).autoClosed = true;
       this.answerAsk(ask.askId, reason, deliveryMethod);
     }
     return matched;
@@ -1021,16 +1025,6 @@ export async function handleAsk(
   const askId = `ask-${crypto.randomBytes(6).toString("hex")}`;
   const store = options?.collaborationStore ?? defaultCollaborationStore;
 
-  // A taskId may ride along on the execution context even though it is not part
-  // of the exported type, so it is read defensively. When present it is projected
-  // onto the ask.raised event so the UI can link the ask to its task, not only to
-  // its Skeleton.
-  const contextTaskId =
-    typeof (context as { taskId?: unknown } | undefined)?.taskId === "string" &&
-    (context as { taskId?: string }).taskId!.trim().length > 0
-      ? (context as { taskId?: string }).taskId!.trim()
-      : undefined;
-
   const queuedAsk: QueuedAsk = {
     askId,
     question,
@@ -1053,13 +1047,11 @@ export async function handleAsk(
         askId,
         question,
         refs: [],
-        ...(contextTaskId ? { taskId: contextTaskId } : {}),
       },
       payload: {
         askId,
         question,
         refs: [],
-        ...(contextTaskId ? { taskId: contextTaskId } : {}),
       },
     });
   }

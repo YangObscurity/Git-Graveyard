@@ -6,6 +6,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import type { EventEnvelope } from "@/lib/events/types";
+import { summarizeEvent } from "@/lib/ui/event-summary";
 import {
   buildRunView,
   needsUserCount,
@@ -144,5 +146,102 @@ describe("run-model hides stale asks from exited Skeletons", () => {
     assert.notEqual(view.phase, "done");
     assert.equal(openAsks(view).length, 1);
     assert.equal(openAsks(view)[0].askId, "ask-push");
+  });
+
+  it("keeps a push_confirm ask open even when its Skeleton is terminal", () => {
+    // The run-owned push_confirm names the Skeleton it was raised under, but its
+    // Skeleton is laid to rest before the Owner answers. It must not be hidden
+    // (only the ordinary ask from the same Skeleton is dropped).
+    const view = buildRunView([
+      ...liveBase(),
+      ev(
+        "ask.raised",
+        { askId: "ask-push", question: "Push now?", kind: "push_confirm" },
+        { skeletonId: "sk-b", taskId: "T1" }
+      ),
+      ev("skeleton.laid_to_rest", {}, { skeletonId: "sk-b" }),
+    ]);
+
+    assert.notEqual(view.phase, "done");
+    assert.equal(view.skeletons[0].state, "laid_to_rest");
+    assert.deepEqual(
+      openAsks(view).map((a) => a.askId),
+      ["ask-push"]
+    );
+  });
+
+  it("keeps an ask whose task failed on the HITL continuation cap, while the run stays live", () => {
+    seq = 0;
+    const view = buildRunView([
+      ev("run.queued", { url: "https://github.com/o/r", sha: "HEAD" }),
+      ev("run.phase", { phase: "legion" }),
+      ev("skeleton.raised", { role: "bonesetter" }, { skeletonId: "sk-b", taskId: "T1" }),
+      ev(
+        "ask.raised",
+        { askId: "ask-hitl", question: "Which path should the migration take?" },
+        { skeletonId: "sk-b", taskId: "T1" }
+      ),
+      ev(
+        "task.state",
+        {
+          taskId: "T1",
+          state: "failed",
+          reason:
+            "Exceeded maximum HITL continuation turns (4) with 1 ask(s) unresolved for task T1",
+        },
+        { skeletonId: "sk-b", taskId: "T1" }
+      ),
+    ]);
+
+    assert.notEqual(view.phase, "done");
+    assert.equal(view.tasks[0].hitlExhausted, true);
+    assert.equal(openAsks(view).length, 1);
+    assert.equal(openAsks(view)[0].askId, "ask-hitl");
+  });
+
+  it("still hides an ordinary failed task's ask (no HITL cap reason)", () => {
+    const view = buildRunView([
+      ...liveBase(),
+      ev(
+        "task.state",
+        { taskId: "T1", state: "failed", reason: "container exited unexpectedly" },
+        { taskId: "T1" }
+      ),
+    ]);
+
+    assert.notEqual(view.phase, "done");
+    assert.equal(view.tasks[0].hitlExhausted, undefined);
+    assert.equal(openAsks(view).length, 0);
+  });
+});
+
+describe("event-summary distinguishes a store-closed ask from an Owner answer", () => {
+  function env(data: Record<string, unknown>): EventEnvelope {
+    return {
+      runId: "run-ask-closed",
+      seq: 1,
+      ts: 1_000,
+      kind: "ask.answered",
+      actor: "necromancer",
+      data: data as EventEnvelope["data"],
+    };
+  }
+
+  it("renders closed: true with the 'Ask closed' label", () => {
+    assert.equal(
+      summarizeEvent(env({ askId: "a1", answer: "skeleton exited", closed: true })),
+      "Ask closed: skeleton exited"
+    );
+  });
+
+  it("renders a real Owner answer with the 'Answer' label", () => {
+    assert.equal(
+      summarizeEvent(env({ askId: "a1", answer: "yes" })),
+      "Answer: yes"
+    );
+    assert.equal(
+      summarizeEvent(env({ askId: "a1", answer: "yes", closed: false })),
+      "Answer: yes"
+    );
   });
 });

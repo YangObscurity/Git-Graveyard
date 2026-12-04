@@ -241,7 +241,9 @@ const summarizeAskRaised: Summarizer = (data) =>
   labelled("Question", firstText(data.question, data.text, data.prompt), "Question asked");
 
 const summarizeAskAnswered: Summarizer = (data) =>
-  labelled("Answer", text(data.answer), "Question answered");
+  data.closed === true
+    ? labelled("Ask closed", text(data.answer), "Ask closed")
+    : labelled("Answer", text(data.answer), "Question answered");
 
 function messageSummarizer(label: string, fallback: string): Summarizer {
   return (data) => labelled(label, firstText(data.summary, data.text, data.message), fallback);
