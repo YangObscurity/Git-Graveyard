@@ -636,6 +636,8 @@ describe("TaskDispatcher pending approval and ask wait/resume", () => {
     });
     const gitService = new GitService({ runsDir: tmpDir });
 
+    let askSeq = 0;
+    let promptCount = 0;
     let wardenCalls = 0;
     const dispatcher = new TaskDispatcher({
       runId,
@@ -653,19 +655,52 @@ describe("TaskDispatcher pending approval and ask wait/resume", () => {
         skeletonId: opts.skeletonId,
         raise: async () => ({ status: "raised" }),
         dispatchTask: async () => {
+          promptCount += 1;
+          askSeq += 1;
+          const id = `ask-deliv-${askSeq}`;
           collaborationStore.enqueueAsk({
-            askId: "ask-already-delivered",
-            question: "Proceed?",
+            askId: id,
+            question: `Step ${askSeq}`,
             skeletonId: opts.skeletonId,
             role: opts.role,
             runId,
-            status: "delivered",
+            status: "queued",
             createdAt: Date.now(),
           });
-          fs.writeFileSync(path.join(opts.cwd, "app.py"), "x = range(3)\n", "utf8");
+          collaborationStore.answerAsk(id, `ok ${askSeq}`, "steer");
           return { stopReason: "end_turn" };
         },
-        prompt: async () => ({ stopReason: "end_turn" }),
+        prompt: async () => {
+          promptCount += 1;
+          askSeq += 1;
+          const id = `ask-deliv-${askSeq}`;
+          if (promptCount <= 3) {
+            collaborationStore.enqueueAsk({
+              askId: id,
+              question: `Step ${askSeq}`,
+              skeletonId: opts.skeletonId,
+              role: opts.role,
+              runId,
+              status: "queued",
+              createdAt: Date.now(),
+            });
+            collaborationStore.answerAsk(id, `ok ${askSeq}`, "steer");
+          } else {
+            // Final turn leaves an unconsumed delivered ask without a taskResult so the
+            // post-loop residual check executes and must not mistake it for unresolved.
+            collaborationStore.enqueueAsk({
+              askId: id,
+              question: "Delivered steer ask",
+              skeletonId: opts.skeletonId,
+              role: opts.role,
+              runId,
+              status: "delivered",
+              createdAt: Date.now(),
+            });
+            fs.writeFileSync(path.join(opts.cwd, "app.py"), "x = range(3)\n", "utf8");
+          }
+          return { stopReason: "end_turn" };
+        },
         finish: async () => {},
         cancel: async () => {},
         on: () => {},
@@ -680,6 +715,106 @@ describe("TaskDispatcher pending approval and ask wait/resume", () => {
     const result = await dispatcher.run();
     assert.equal(result.status, "completed");
     assert.equal(result.tasksMerged, 1);
+    assert.equal(promptCount, 4);
     assert.equal(wardenCalls, 1);
+  });
+
+  it("ignores stale baseline taskResult from an earlier attempt with the same skeletonId", async () => {
+    const runId = "run-hitl-baseline-result";
+    const { tmpDir, gitDir, baseSha } = createTestRepo(runId);
+    tmpDirs.push(tmpDir);
+    const eventStore = new EventStore(":memory:");
+    openStores.push(eventStore);
+
+    const approvalManager = new ApprovalManager({ defaultWaitMs: 30_000 });
+    const collaborationStore = new CollaborationStore();
+    const scheduler = new Scheduler({
+      pact: [
+        "- [ ] T1. Fix app.py",
+        "  - role: soul-stitcher",
+        "  - depends:",
+        "  - files: app.py",
+        "  - accept: node --version",
+        "  - hard: no",
+        "  - rules: M1",
+      ].join("\n"),
+      runId,
+    });
+    const gitService = new GitService({ runsDir: tmpDir });
+
+    let promptCalls = 0;
+    let factoryCalls = 0;
+    const dispatcher = new TaskDispatcher({
+      runId,
+      scheduler,
+      gitService,
+      eventStore,
+      runDir: tmpDir,
+      gitDir,
+      baseSha,
+      pollIntervalMs: 15,
+      approvalManager,
+      collaborationStore,
+      supervisorFactory: (opts) => {
+        factoryCalls += 1;
+        if (factoryCalls === 1) {
+          collaborationStore.recordTaskResult({
+            taskId: "T1",
+            status: "completed",
+            summary: "Previous attempt before interrupt",
+            refs: ["app.py:1"],
+            skeletonId: opts.skeletonId,
+            role: opts.role,
+            runId,
+            recordedAt: Date.now() - 10_000,
+          });
+        }
+        return {
+        skeletonId: opts.skeletonId,
+        raise: async () => ({ status: "raised" }),
+        dispatchTask: async () => {
+          promptCalls += 1;
+          collaborationStore.enqueueAsk({
+            askId: "ask-after-reawaken",
+            question: "Confirm new strategy?",
+            skeletonId: opts.skeletonId,
+            role: opts.role,
+            runId,
+            status: "queued",
+            createdAt: Date.now(),
+          });
+          setTimeout(() => {
+            collaborationStore.answerAsk("ask-after-reawaken", "Proceed", "steer");
+          }, 40);
+          return { stopReason: "end_turn" };
+        },
+        prompt: async () => {
+          promptCalls += 1;
+          fs.writeFileSync(path.join(opts.cwd, "app.py"), "x = range(3)\n", "utf8");
+          collaborationStore.recordTaskResult({
+            taskId: "T1",
+            status: "completed",
+            summary: "Completed after fresh ask",
+            refs: ["app.py:1"],
+            skeletonId: opts.skeletonId,
+            role: opts.role,
+            runId,
+            recordedAt: Date.now(),
+          });
+          return { stopReason: "end_turn" };
+        },
+        finish: async () => {},
+        cancel: async () => {},
+        on: () => {},
+        off: () => {},
+        } as never;
+      },
+      wardenRunner: makeWardenApprove(),
+    });
+
+    const result = await dispatcher.run();
+    assert.equal(result.status, "completed");
+    assert.equal(result.tasksMerged, 1);
+    assert.equal(promptCalls, 2);
   });
 });

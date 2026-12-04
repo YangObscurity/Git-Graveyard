@@ -180,8 +180,8 @@ export interface ActiveTaskTracking {
   stallDedupKeys?: Set<string>;
   /** Pending graceful cancellation promise triggered on stall. */
   stallStopPromise?: Promise<void>;
-  /** Approval requests or pre-snapshot resolutions seen in this attempt (approvalId -> argv). */
-  observedApprovals?: Map<string, string[]>;
+  /** Approval requests or pre-snapshot resolutions seen in this attempt (approvalId -> argv/cwd). */
+  observedApprovals?: Map<string, { argv: string[]; cwd?: string }>;
 }
 
 /**
@@ -490,10 +490,9 @@ export class TaskDispatcher {
         active.observedApprovals = new Map();
       }
       if (!active.observedApprovals.has(signal.approvalId)) {
-        active.observedApprovals.set(
-          signal.approvalId,
-          Array.isArray(signal.argv) ? [...signal.argv] : []
-        );
+        active.observedApprovals.set(signal.approvalId, {
+          argv: Array.isArray(signal.argv) ? [...signal.argv] : [],
+        });
       }
     }
     if (signal.type === "reset") {
@@ -570,12 +569,12 @@ export class TaskDispatcher {
         active.observedApprovals = new Map();
       }
       if (!active.observedApprovals.has(data.approvalId)) {
-        active.observedApprovals.set(
-          data.approvalId,
-          Array.isArray(data.argv)
+        active.observedApprovals.set(data.approvalId, {
+          argv: Array.isArray(data.argv)
             ? data.argv.map((x) => String(x))
-            : []
-        );
+            : [],
+          cwd: typeof data.cwd === "string" ? data.cwd : undefined,
+        });
       }
       return;
     }
@@ -588,10 +587,15 @@ export class TaskDispatcher {
         active.observedApprovals.size > 0
       ) {
         const startedKey = JSON.stringify(data.argv.map((x) => String(x)));
+        const startedCwd = typeof data.cwd === "string" ? data.cwd : undefined;
         const { approvalManager } = this.resolvePendingInteractionStores();
-        for (const [aid, cmdArgv] of active.observedApprovals.entries()) {
-          if (JSON.stringify(cmdArgv) === startedKey) {
+        for (const [aid, entry] of active.observedApprovals.entries()) {
+          if (JSON.stringify(entry.argv) === startedKey) {
             const rec = approvalManager?.getApprovalRecord?.(aid);
+            const expectedCwd = entry.cwd ?? rec?.cwd;
+            if (expectedCwd && startedCwd && expectedCwd !== startedCwd) {
+              continue;
+            }
             if (!rec || rec.status === "approved") {
               active.observedApprovals.delete(aid);
             }
@@ -1173,7 +1177,8 @@ export class TaskDispatcher {
     skeletonId: string,
     supervisor: SkeletonSupervisor,
     activeTracking: ActiveTaskTracking,
-    abortController: AbortController
+    abortController: AbortController,
+    baselineTaskResult?: unknown
   ): Promise<void> {
     const { approvalManager, collaborationStore } =
       this.resolvePendingInteractionStores();
@@ -1192,6 +1197,25 @@ export class TaskDispatcher {
     const consumedAskIds = new Set<string>();
     const timedOutAskIds = new Set<string>();
 
+    const isCurrentTurnTaskResult = (res: unknown): boolean => {
+      if (!res || (res as { skeletonId?: string }).skeletonId !== skeletonId) {
+        return false;
+      }
+      if (!baselineTaskResult) {
+        return true;
+      }
+      if (res === baselineTaskResult) {
+        return false;
+      }
+      const cur = res as { recordedAt?: number; status?: string; summary?: string };
+      const base = baselineTaskResult as { recordedAt?: number; status?: string; summary?: string };
+      return (
+        cur.recordedAt !== base.recordedAt ||
+        cur.status !== base.status ||
+        cur.summary !== base.summary
+      );
+    };
+
     const isAbortedOrHalted = (): boolean =>
       abortController.signal.aborted ||
       this.isStoppedState ||
@@ -1208,7 +1232,7 @@ export class TaskDispatcher {
         task.id,
         this.runId
       );
-      if (recordedResult && recordedResult.skeletonId === skeletonId) {
+      if (isCurrentTurnTaskResult(recordedResult)) {
         return;
       }
 
@@ -1254,14 +1278,14 @@ export class TaskDispatcher {
 
         // Catch approvals requested and/or resolved earlier in the same turn (pre-snapshot race).
         if (activeTracking.observedApprovals) {
-          for (const [aid, cmdArgv] of activeTracking.observedApprovals.entries()) {
+          for (const [aid, entry] of activeTracking.observedApprovals.entries()) {
             if (consumedApprovalIds.has(aid) || watchedApprovals.has(aid)) {
               continue;
             }
             const rec = approvalManager?.getApprovalRecord?.(aid);
             if (!rec) continue;
             watchedApprovals.set(aid, {
-              argv: rec.argv ? [...rec.argv] : [...cmdArgv],
+              argv: rec.argv ? [...rec.argv] : [...entry.argv],
               expiresAt: rec.expiresAt,
             });
           }
@@ -1333,12 +1357,17 @@ export class TaskDispatcher {
 
       if (initial.openApprovalsCount > 0 || initial.openAsksCount > 0) {
         this.finishPromptBudgetMetering(skeletonId);
-        const maxWatchedExpiry = Math.max(
-          Date.now() + askWaitLimitMs,
-          ...[...watchedApprovals.values()].map((v) => v.expiresAt),
-          ...[...watchedAsks.values()].map((v) => v.expiresAt)
-        );
-        const waitDeadline = maxWatchedExpiry + waitPollMs;
+        const fallbackDeadline = Date.now() + askWaitLimitMs;
+        const computeWaitDeadline = (): number => {
+          const expiries = [
+            ...[...watchedApprovals.values()].map((v) => v.expiresAt),
+            ...[...watchedAsks.values()].map((v) => v.expiresAt),
+          ].filter((t) => Number.isFinite(t));
+          const maxWatchedExpiry =
+            expiries.length > 0 ? Math.max(...expiries) : fallbackDeadline;
+          return maxWatchedExpiry + waitPollMs;
+        };
+        let waitDeadline = computeWaitDeadline();
 
         while (true) {
           if (isAbortedOrHalted()) {
@@ -1350,6 +1379,10 @@ export class TaskDispatcher {
               .catch(() => {});
           }
           const state = collectPending(waitDeadline);
+          const refreshedDeadline = computeWaitDeadline();
+          if (refreshedDeadline > waitDeadline) {
+            waitDeadline = refreshedDeadline;
+          }
           if (
             Date.now() > waitDeadline ||
             (state.openApprovalsCount === 0 &&
@@ -1369,7 +1402,7 @@ export class TaskDispatcher {
         task.id,
         this.runId
       );
-      if (afterWaitResult && afterWaitResult.skeletonId === skeletonId) {
+      if (isCurrentTurnTaskResult(afterWaitResult)) {
         return;
       }
 
@@ -1419,7 +1452,7 @@ export class TaskDispatcher {
       task.id,
       this.runId
     );
-    if (finalResult && finalResult.skeletonId === skeletonId) {
+    if (isCurrentTurnTaskResult(finalResult)) {
       return;
     }
 
@@ -2309,6 +2342,8 @@ export class TaskDispatcher {
         try {
           await supervisor.raise();
           if (!activeTracking.stalled && !abortController.signal.aborted) {
+            const baselineTaskResult = this.resolvePendingInteractionStores()
+              .collaborationStore?.getTaskResult?.(task.id, this.runId);
             await supervisor.dispatchTask({
               taskId: task.id,
               taskText: taskPromptText,
@@ -2319,7 +2354,8 @@ export class TaskDispatcher {
               skeletonId,
               supervisor,
               activeTracking,
-              abortController
+              abortController,
+              baselineTaskResult
             );
           }
         } finally {
