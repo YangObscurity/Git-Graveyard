@@ -1288,7 +1288,8 @@ export class TaskDispatcher {
           if (
             ask.skeletonId !== skeletonId ||
             consumedAskIds.has(ask.askId) ||
-            timedOutAskIds.has(ask.askId)
+            timedOutAskIds.has(ask.askId) ||
+            (ask.status !== "queued" && ask.status !== "answered")
           ) {
             continue;
           }
@@ -1306,7 +1307,9 @@ export class TaskDispatcher {
             continue;
           }
           const cur = collaborationStore?.getAsk?.(askId);
-          if (cur && cur.status === "answered") {
+          if (cur && cur.status === "delivered") {
+            consumedAskIds.add(askId);
+          } else if (cur && cur.status === "answered") {
             anyInteractionSettled = true;
           } else if (now > meta.expiresAt || (waitDeadline !== undefined && now > waitDeadline)) {
             timedOutAskIds.add(askId);
@@ -1441,7 +1444,9 @@ export class TaskDispatcher {
       []
     ).filter(
       (ask) =>
-        ask.skeletonId === skeletonId && !consumedAskIds.has(ask.askId)
+        ask.skeletonId === skeletonId &&
+        !consumedAskIds.has(ask.askId) &&
+        (ask.status === "queued" || ask.status === "answered")
     );
 
     if (remainingApprovalIds.size > 0 || remainingAsks.length > 0) {

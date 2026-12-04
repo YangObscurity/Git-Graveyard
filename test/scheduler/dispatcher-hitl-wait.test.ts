@@ -611,4 +611,75 @@ describe("TaskDispatcher pending approval and ask wait/resume", () => {
       )
     );
   });
+
+  it("ignores already-delivered asks during final HITL residual check", async () => {
+    const runId = "run-hitl-delivered-ask-ok";
+    const { tmpDir, gitDir, baseSha } = createTestRepo(runId);
+    tmpDirs.push(tmpDir);
+    const eventStore = new EventStore(":memory:");
+    openStores.push(eventStore);
+
+    const approvalManager = new ApprovalManager({ defaultWaitMs: 30_000 });
+    const collaborationStore = new CollaborationStore();
+    const scheduler = new Scheduler({
+      pact: [
+        "- [ ] T1. Fix app.py",
+        "  - role: soul-stitcher",
+        "  - depends:",
+        "  - files: app.py",
+        "  - accept: node --version",
+        "  - hard: no",
+        "  - rules: M1",
+      ].join("\n"),
+      runId,
+      maxAttempts: 1,
+    });
+    const gitService = new GitService({ runsDir: tmpDir });
+
+    let wardenCalls = 0;
+    const dispatcher = new TaskDispatcher({
+      runId,
+      scheduler,
+      gitService,
+      eventStore,
+      runDir: tmpDir,
+      gitDir,
+      baseSha,
+      pollIntervalMs: 15,
+      stallThreshold: 1,
+      approvalManager,
+      collaborationStore,
+      supervisorFactory: (opts) => ({
+        skeletonId: opts.skeletonId,
+        raise: async () => ({ status: "raised" }),
+        dispatchTask: async () => {
+          collaborationStore.enqueueAsk({
+            askId: "ask-already-delivered",
+            question: "Proceed?",
+            skeletonId: opts.skeletonId,
+            role: opts.role,
+            runId,
+            status: "delivered",
+            createdAt: Date.now(),
+          });
+          fs.writeFileSync(path.join(opts.cwd, "app.py"), "x = range(3)\n", "utf8");
+          return { stopReason: "end_turn" };
+        },
+        prompt: async () => ({ stopReason: "end_turn" }),
+        finish: async () => {},
+        cancel: async () => {},
+        on: () => {},
+        off: () => {},
+      } as never),
+      wardenRunner: async (ctx) => {
+        wardenCalls += 1;
+        return makeWardenApprove()(ctx);
+      },
+    });
+
+    const result = await dispatcher.run();
+    assert.equal(result.status, "completed");
+    assert.equal(result.tasksMerged, 1);
+    assert.equal(wardenCalls, 1);
+  });
 });
