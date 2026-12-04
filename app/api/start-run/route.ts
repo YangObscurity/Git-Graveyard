@@ -385,20 +385,38 @@ export async function POST(request: Request): Promise<Response> {
   };
   const countsRuns = codeHash !== "" && typeof store.consumeInviteCodeRun === "function";
   if (countsRuns && !store.consumeInviteCodeRun!(codeHash)) {
+    // The code changed after the checks above (revoked, expired or spent by a
+    // concurrent start): report its current status, not a guess.
+    const now = lookupInviteCodeDetails(cleanInviteCode, runStore).status;
+    const refusal =
+      now === "revoked"
+        ? {
+            error: "Invite code has been revoked",
+            code: "REVOKED_INVITE_CODE",
+            status: "revoked",
+            message: "The submitted invite code has been revoked by the owner.",
+          }
+        : now === "expired"
+        ? {
+            error: "Invite code has expired",
+            code: "EXPIRED_INVITE_CODE",
+            status: "expired",
+            message: "The submitted invite code has expired.",
+          }
+        : {
+            error: "Invite code run limit reached",
+            code: "RUN_LIMIT_REACHED",
+            status: "used_up",
+            message: "The submitted invite code has no remaining runs.",
+          };
     return Response.json(
-      {
-        ok: false,
-        error: "Invite code run limit reached",
-        code: "RUN_LIMIT_REACHED",
-        status: "used_up",
-        reason: "used_up",
-        message: "The submitted invite code has no remaining runs.",
-      },
+      { ok: false, ...refusal, reason: refusal.status },
       { status: 403 }
     );
   }
 
   let queuedRun: QueuedRun;
+  let eventStore: ReturnType<typeof resolveEventStore>;
   try {
   // 9. Create run record with the run store (Requirement 31.6)
   runStore.createRun({
@@ -431,20 +449,9 @@ export async function POST(request: Request): Promise<Response> {
     pushFlag: Boolean(details.pushFlag),
   };
   fifoQueue.push(queuedRun);
-  } catch (err) {
-    // The run was never admitted: give its invite run back before failing.
-    if (countsRuns && typeof store.releaseInviteCodeRun === "function") {
-      try {
-        store.releaseInviteCodeRun(codeHash);
-      } catch {
-        // A failed release must not hide the original error.
-      }
-    }
-    throw err;
-  }
 
   // 11. Emit run.queued and run.queue_position event through EventStore (Requirement 31.6)
-  const eventStore = resolveEventStore(request, undefined, runStore);
+  eventStore = resolveEventStore(request, undefined, runStore);
   eventStore.append(
     redactEvent({
       runId,
@@ -471,6 +478,25 @@ export async function POST(request: Request): Promise<Response> {
       },
     }) as any
   );
+  } catch (err) {
+    // The run was never admitted: undo what was done, then give its invite run
+    // back before failing. Each undo step is best-effort so none hides the error.
+    const idx = fifoQueue.findIndex((entry) => entry.runId === runId);
+    if (idx !== -1) fifoQueue.splice(idx, 1);
+    try {
+      (runStore as unknown as { deleteRun?: (id: string) => boolean }).deleteRun?.(runId);
+    } catch {
+      // ignore
+    }
+    if (countsRuns && typeof store.releaseInviteCodeRun === "function") {
+      try {
+        store.releaseInviteCodeRun(codeHash);
+      } catch {
+        // ignore
+      }
+    }
+    throw err;
+  }
 
   // 11b. Mirror the admitted run into the resolved FIFO queue so the Admin queue view
   // (`GET /api/admin/queue`) always reflects a run submitted through this route. The queue shares

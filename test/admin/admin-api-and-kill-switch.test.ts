@@ -3097,6 +3097,50 @@ describe("start-run spends invite-code runs", () => {
     assert.equal(stores.runStore.lookupInviteCode("count-release"), 1);
   });
 
+  it("undoes the whole start when writing its events fails", async () => {
+    satisfyRequiredSettings(stores.settingsStore);
+    clearAdmissionQueue();
+    stores.runStore.createInviteCode({ code: "count-events", allowedRunCount: 1 });
+    const original = stores.eventStore.append.bind(stores.eventStore);
+    (stores.eventStore as unknown as { append: unknown }).append = () => {
+      throw new Error("event log unavailable");
+    };
+    try {
+      await assert.rejects(start("count-events", "run-events-1"), /event log unavailable/);
+    } finally {
+      (stores.eventStore as unknown as { append: unknown }).append = original;
+    }
+    assert.equal(stores.runStore.getRun("run-events-1"), null);
+    const queue = (globalThis as unknown as { __admissionQueue?: Array<{ runId: string }> })
+      .__admissionQueue;
+    assert.ok(!queue?.some((entry) => entry.runId === "run-events-1"));
+    assert.equal(stores.runStore.lookupInviteCode("count-events"), 1);
+  });
+
+  it("reports a code revoked after the checks as revoked, not used up", async () => {
+    satisfyRequiredSettings(stores.settingsStore);
+    clearAdmissionQueue();
+    stores.runStore.createInviteCode({ code: "count-revoked", allowedRunCount: 3 });
+    const original = stores.runStore.consumeInviteCodeRun.bind(stores.runStore);
+    (stores.runStore as unknown as { consumeInviteCodeRun: unknown }).consumeInviteCodeRun = (
+      hash: string
+    ) => {
+      // The owner revokes the code between the admission checks and the spend.
+      stores.runStore.revokeInviteCode("count-revoked");
+      return original(hash);
+    };
+    try {
+      const res = await start("count-revoked", "run-revoked-1");
+      assert.equal(res.status, 403);
+      const body = (await res.json()) as { code: string; status: string };
+      assert.equal(body.code, "REVOKED_INVITE_CODE");
+      assert.equal(body.status, "revoked");
+    } finally {
+      (stores.runStore as unknown as { consumeInviteCodeRun: unknown }).consumeInviteCodeRun =
+        original;
+    }
+  });
+
   it("never pushes a code past its limit, even when consumed directly", () => {
     stores.runStore.createInviteCode({ code: "count-direct", allowedRunCount: 1 });
     const hash = stores.runStore.lookupInviteCodeDetails("count-direct").codeHash as string;
