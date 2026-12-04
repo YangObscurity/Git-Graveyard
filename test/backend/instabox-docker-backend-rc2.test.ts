@@ -28,6 +28,7 @@ import {
   releaseRunNetworkPolicy,
 } from "../../lib/backend/network-policy";
 import type { Sandbox, SandboxSpec } from "../../lib/backend/types";
+import { getMinimalDockerEnv } from "../../lib/backend/docker-exec-stream";
 
 // `docker ps` only outlives a 20ms timeout when it has to talk to a daemon.
 // With no daemon it can exit with an error before the timeout fires.
@@ -41,6 +42,8 @@ function dockerDaemonReachable(): boolean {
 function probeDockerDaemon(): boolean {
   try {
     execFileSync("docker", ["version", "--format", "{{.Server.Version}}"], {
+      // Same env the runner under test uses, so DOCKER_HOST is treated alike.
+      env: getMinimalDockerEnv() as NodeJS.ProcessEnv,
       stdio: "ignore",
       timeout: 5000,
     });

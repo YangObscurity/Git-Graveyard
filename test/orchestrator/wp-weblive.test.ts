@@ -450,7 +450,9 @@ describe("WP-WEBLIVE: web live-run backend timeouts, manual Pact approval, and r
     assert.equal(approvedEvents[0].actor, "user");
   });
 
-  it("Item 2: unattended pact_review parks cleanly when pactIdleLimitMs expires and supports resume", async (t) => {
+  // Bounded: the keep-alive handle below would otherwise let a regression
+  // that never parks hang the run until the CI job times out.
+  it("Item 2: unattended pact_review parks cleanly when pactIdleLimitMs expires and supports resume", { timeout: 60_000 }, async (t) => {
     const runId = "run-weblive-pact-idle";
     const repoCtx = createTestRepo(runId);
     tmpDirs.push(repoCtx.tmpDir);
