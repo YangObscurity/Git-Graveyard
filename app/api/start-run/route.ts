@@ -375,6 +375,31 @@ export async function POST(request: Request): Promise<Response> {
   const queuePosition = fifoQueue.length + 1;
   const backendKind = process.env.EXECUTION_BACKEND ?? "instabox-docker";
 
+  // 8b. Spend one run of the invite code, now that every other admission check
+  // has passed. The store's conditional UPDATE refuses once the code is used up
+  // or revoked, so two concurrent starts cannot both take its last run.
+  const codeHash = details.codeHash ?? "";
+  const store = runStore as unknown as {
+    consumeInviteCodeRun?: (hash: string) => boolean;
+    releaseInviteCodeRun?: (hash: string) => boolean;
+  };
+  const countsRuns = codeHash !== "" && typeof store.consumeInviteCodeRun === "function";
+  if (countsRuns && !store.consumeInviteCodeRun!(codeHash)) {
+    return Response.json(
+      {
+        ok: false,
+        error: "Invite code run limit reached",
+        code: "RUN_LIMIT_REACHED",
+        status: "used_up",
+        reason: "used_up",
+        message: "The submitted invite code has no remaining runs.",
+      },
+      { status: 403 }
+    );
+  }
+
+  let queuedRun: QueuedRun;
+  try {
   // 9. Create run record with the run store (Requirement 31.6)
   runStore.createRun({
     runId,
@@ -394,7 +419,7 @@ export async function POST(request: Request): Promise<Response> {
   });
 
   // 10. Append run to FIFO queue held in module memory (Requirement 31.6)
-  const queuedRun: QueuedRun = {
+  queuedRun = {
     runId,
     url: cleanUrl,
     sha: cleanSha,
@@ -406,6 +431,17 @@ export async function POST(request: Request): Promise<Response> {
     pushFlag: Boolean(details.pushFlag),
   };
   fifoQueue.push(queuedRun);
+  } catch (err) {
+    // The run was never admitted: give its invite run back before failing.
+    if (countsRuns && typeof store.releaseInviteCodeRun === "function") {
+      try {
+        store.releaseInviteCodeRun(codeHash);
+      } catch {
+        // A failed release must not hide the original error.
+      }
+    }
+    throw err;
+  }
 
   // 11. Emit run.queued and run.queue_position event through EventStore (Requirement 31.6)
   const eventStore = resolveEventStore(request, undefined, runStore);

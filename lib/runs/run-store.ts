@@ -535,6 +535,7 @@ export class RunStore {
   private getInviteCodeByHashStmt!: StatementSync;
   private getAllInviteCodesStmt!: StatementSync;
   private incrementInviteCodeUsedStmt!: StatementSync;
+  private decrementInviteCodeUsedStmt!: StatementSync;
   private revokeInviteCodeStmt!: StatementSync;
   private deleteInviteCodeStmt!: StatementSync;
 
@@ -784,8 +785,15 @@ export class RunStore {
       "SELECT * FROM invite_codes ORDER BY createdAt ASC"
     );
 
+    // Conditional so concurrent consumers can never push a code past its limit.
     this.incrementInviteCodeUsedStmt = this.db.prepare(
-      "UPDATE invite_codes SET usedRunCount = usedRunCount + 1, updatedAt = ? WHERE codeHash = ?"
+      "UPDATE invite_codes SET usedRunCount = usedRunCount + 1, updatedAt = ? " +
+        "WHERE codeHash = ? AND revoked = 0 AND usedRunCount < allowedRunCount"
+    );
+
+    this.decrementInviteCodeUsedStmt = this.db.prepare(
+      "UPDATE invite_codes SET usedRunCount = usedRunCount - 1, updatedAt = ? " +
+        "WHERE codeHash = ? AND usedRunCount > 0"
     );
 
     this.revokeInviteCodeStmt = this.db.prepare(
@@ -1507,8 +1515,7 @@ export class RunStore {
         return false;
       }
 
-      this.incrementInviteCodeUsedStmt.run(now, row.codeHash);
-      return true;
+      return Number(this.incrementInviteCodeUsedStmt.run(now, row.codeHash).changes) === 1;
     }
     return false;
   }
@@ -1525,8 +1532,17 @@ export class RunStore {
     }
 
     const now = Date.now();
-    this.incrementInviteCodeUsedStmt.run(now, codeHash);
-    return true;
+    // The UPDATE re-checks the limit, so only a row it actually changed counts.
+    return Number(this.incrementInviteCodeUsedStmt.run(now, codeHash).changes) === 1;
+  }
+
+  /**
+   * Gives back one run consumed by {@link consumeInviteCodeRun} when the run it
+   * paid for could not be created. Never drops the count below zero.
+   */
+  releaseInviteCodeRun(codeHash: string): boolean {
+    if (!codeHash) return false;
+    return Number(this.decrementInviteCodeUsedStmt.run(Date.now(), codeHash).changes) === 1;
   }
 
   revokeInviteCode(codeOrHash: string): boolean {

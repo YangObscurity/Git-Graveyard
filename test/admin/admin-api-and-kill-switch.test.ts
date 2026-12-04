@@ -3043,3 +3043,67 @@ describe("Kill switch stop_gracefully against a live RunOrchestrator + TaskDispa
 
 });
 
+
+describe("start-run spends invite-code runs", () => {
+  function clearAdmissionQueue(): void {
+    (globalThis as unknown as { __admissionQueue?: unknown[] }).__admissionQueue = [];
+  }
+
+  async function start(code: string, runId: string): Promise<Response> {
+    return startRunPost(
+      attach(startRunRequest({ url: "https://github.com/a/b", sha: "a".repeat(40), inviteCode: code, runId }))
+    );
+  }
+
+  it("counts each admitted run and refuses once the code is used up", async () => {
+    satisfyRequiredSettings(stores.settingsStore);
+    clearAdmissionQueue();
+    stores.runStore.createInviteCode({ code: "count-two", allowedRunCount: 2 });
+    assert.equal(stores.runStore.lookupInviteCode("count-two"), 2);
+
+    assert.equal((await start("count-two", "run-count-1")).status, 202);
+    assert.equal(stores.runStore.lookupInviteCode("count-two"), 1);
+    assert.equal((await start("count-two", "run-count-2")).status, 202);
+    assert.equal(stores.runStore.lookupInviteCode("count-two"), 0);
+
+    const third = await start("count-two", "run-count-3");
+    assert.equal(third.status, 403);
+    assert.equal(((await third.json()) as { code: string }).code, "RUN_LIMIT_REACHED");
+    assert.equal(stores.runStore.getRun("run-count-3"), null);
+  });
+
+  it("does not spend a run on a start refused before admission", async () => {
+    // Required settings are not satisfied: the start is refused with 503.
+    clearAdmissionQueue();
+    stores.runStore.createInviteCode({ code: "count-refused", allowedRunCount: 1 });
+    const res = await start("count-refused", "run-refused-1");
+    assert.equal(res.status, 503);
+    assert.equal(stores.runStore.lookupInviteCode("count-refused"), 1);
+  });
+
+  it("gives the run back when creating the run fails", async () => {
+    satisfyRequiredSettings(stores.settingsStore);
+    clearAdmissionQueue();
+    stores.runStore.createInviteCode({ code: "count-release", allowedRunCount: 1 });
+    const original = stores.runStore.createRun.bind(stores.runStore);
+    (stores.runStore as unknown as { createRun: unknown }).createRun = () => {
+      throw new Error("disk full");
+    };
+    try {
+      await assert.rejects(start("count-release", "run-release-1"), /disk full/);
+    } finally {
+      (stores.runStore as unknown as { createRun: unknown }).createRun = original;
+    }
+    assert.equal(stores.runStore.lookupInviteCode("count-release"), 1);
+  });
+
+  it("never pushes a code past its limit, even when consumed directly", () => {
+    stores.runStore.createInviteCode({ code: "count-direct", allowedRunCount: 1 });
+    const hash = stores.runStore.lookupInviteCodeDetails("count-direct").codeHash as string;
+    assert.equal(stores.runStore.consumeInviteCodeRun(hash), true);
+    assert.equal(stores.runStore.consumeInviteCodeRun(hash), false);
+    assert.equal(stores.runStore.releaseInviteCodeRun(hash), true);
+    assert.equal(stores.runStore.releaseInviteCodeRun(hash), false);
+    assert.equal(stores.runStore.lookupInviteCode("count-direct"), 1);
+  });
+});
