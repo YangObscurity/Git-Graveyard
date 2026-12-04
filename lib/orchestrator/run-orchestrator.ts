@@ -6262,7 +6262,15 @@ export function widenReplanScope(
   replacedIds: readonly string[]
 ): { tasks: PactTask[]; addedFiles: string[]; targetId?: string } {
   const tasks = added.map((t) => ({ ...t }));
-  const covered = new Set(tasks.flatMap((t) => t.files ?? t.filesInScope ?? []));
+  // A file only counts as covered by a task that can write it: a bonesetter
+  // listing a source file cannot change it.
+  const covered = new Set(
+    tasks.flatMap((t) =>
+      (t.files ?? t.filesInScope ?? []).filter(
+        (f) => t.role !== "bonesetter" || isBonesetterWritablePath(f)
+      )
+    )
+  );
   const missing = namedFiles.filter((f) => !covered.has(f));
   if (missing.length === 0) return { tasks, addedFiles: [] };
   const stitchers = tasks.filter((t) => t.role === "soul-stitcher");

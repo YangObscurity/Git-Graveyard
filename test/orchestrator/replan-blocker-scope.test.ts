@@ -114,6 +114,16 @@ describe("widenReplanScope", () => {
     assert.deepEqual(out.addedFiles, ["pydot/__init__.py"]);
   });
 
+  it("does not count a source file listed on a bonesetter as covered", () => {
+    const added = [
+      task("T5", "bonesetter", ["requirements.txt", "pydot/__init__.py"]),
+      task("T6", "soul-stitcher", ["test/pydot_unittest.py"], "T4"),
+    ];
+    const out = widenReplanScope(added, ["pydot/__init__.py"], ["test/pydot_unittest.py"], ["T4"]);
+    assert.equal(out.targetId, "T6");
+    assert.deepEqual(out.addedFiles, ["pydot/__init__.py"]);
+  });
+
   it("leaves a bonesetter-only re-plan alone", () => {
     const added = [task("T2", "bonesetter", ["requirements.txt"])];
     const out = widenReplanScope(added, ["pydot/__init__.py"], [], ["T1"]);
