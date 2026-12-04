@@ -307,7 +307,19 @@ interface FlowOptions {
   blockedAskWaitMs?: number;
   /** Answer given to the first blocked-task question, once it is raised. */
   ownerAnswer?: string;
+  /** Adds T5 (no dependencies) that always fails, after T2 in Pact order. */
+  withUnrelatedFailure?: boolean;
 }
+
+const UNRELATED_FAILING_TASK = `
+- [ ] T5. Unrelated cleanup
+  - role: soul-stitcher
+  - depends:
+  - files: docs/t5.txt
+  - accept: python -m unittest discover -s tests
+  - hard: no
+  - rules: M2
+`;
 
 const DEPENDENT_TASK = `
 - [ ] T4. Document the fix
@@ -397,7 +409,9 @@ async function runReplanFlow(opts: FlowOptions): Promise<FlowResult> {
         },
       };
     }
-    const initialPact = opts.withDependent ? INITIAL_PACT + DEPENDENT_TASK : INITIAL_PACT;
+    const initialPact =
+      (opts.withDependent ? INITIAL_PACT + DEPENDENT_TASK : INITIAL_PACT) +
+      (opts.withUnrelatedFailure ? UNRELATED_FAILING_TASK : "");
     const parsed = parsePact(initialPact);
     return {
       ok: true as const,
@@ -433,6 +447,9 @@ async function runReplanFlow(opts: FlowOptions): Promise<FlowResult> {
         data: { logRef, exitCode: 1, status: "failed", refs: [`cmd:${logRef}`] },
       });
       return { ok: false, taskId: ctx.taskId, reason: ASSERT_ERROR };
+    }
+    if (ctx.taskId === "T5") {
+      return { ok: false, taskId: ctx.taskId, reason: "unrelated failure" };
     }
     if (ctx.taskId === "T3" && opts.t3Fails) {
       return { ok: false, taskId: ctx.taskId, reason: "still failing" };
@@ -600,6 +617,23 @@ describe("RunOrchestrator: bounded re-plan flow", () => {
       (e) => e.kind === "ask.raised" && e.data?.taskId === "T4"
     );
     assert.equal(raised.length, 1);
+  });
+
+  it("an Owner re-plan targets the dependency named in the question, not the latest failure", async () => {
+    const result = await runReplanFlow({
+      maxReplans: 0,
+      withDependent: true,
+      withUnrelatedFailure: true,
+      blockedAskWaitMs: 20_000,
+      ownerAnswer: "re-plan",
+    });
+
+    assert.equal(result.scheduler!.getTask("T5")!.state, "failed");
+    const started = result.events.filter((e) => e.kind === "replan.started");
+    assert.equal(started.length, 1);
+    assert.equal(started[0].data?.taskId, "T2");
+    assert.equal(result.scheduler!.getTask("T3")!.state, "merged");
+    assert.equal(result.scheduler!.getTask("T4")!.state, "merged");
   });
 
   it("typed Owner guidance on the blocked-task question reaches the re-plan prompt", async () => {

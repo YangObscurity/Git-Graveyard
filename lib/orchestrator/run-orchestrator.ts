@@ -669,6 +669,8 @@ export class RunOrchestrator extends EventEmitter {
   private readonly replansInFlight: Set<string> = new Set();
   /** Owner guidance typed into a blocked-task question, fed to the next re-plan. */
   private readonly ownerReplanGuidance: Map<string, string[]> = new Map();
+  /** The failed dependency an Owner asked to re-plan, preferred by the next re-plan. */
+  private readonly ownerReplanTargets: Map<string, string> = new Map();
   /** Runs with an Owner answer the dispatcher has not acted on yet. */
   private readonly pendingBlockedAnswers: Set<string> = new Set();
   /** Bumped whenever the Owner answers a blocked-task question for a run. */
@@ -3003,7 +3005,14 @@ export class RunOrchestrator extends EventEmitter {
       if (remainingFailed.length === 0) {
         return false;
       }
-      const candidate = pickReplanTarget(allTasks, remainingFailed);
+      // The Owner named a failed dependency by answering its blocked-task
+      // question: re-plan that one first, otherwise pick automatically.
+      const ownerTargetId = this.ownerReplanTargets.get(runId);
+      const ownerTarget = ownerTargetId
+        ? remainingFailed.find((t) => t.id === ownerTargetId)
+        : undefined;
+      this.ownerReplanTargets.delete(runId);
+      const candidate = ownerTarget ?? pickReplanTarget(allTasks, remainingFailed);
       const environmentWall = this.detectUnresolvableEnvironmentWall(
         runId,
         scheduler,
@@ -5956,6 +5965,9 @@ srv.listen(8080, "0.0.0.0");
     const text =
       typeof answer === "string" ? answer.trim() : answer == null ? "" : JSON.stringify(answer);
     const lower = text.toLowerCase();
+    const blockedByTaskId = scheduler
+      .getOpenBlockedAsks()
+      .find((a) => a.askId === askId)?.blockedByTaskId;
     // An empty answer is not an answer: leave the question open.
     if (text.length === 0) {
       return false;
@@ -5963,11 +5975,17 @@ srv.listen(8080, "0.0.0.0");
     try {
       if (lower === "skip" || lower === "stop") {
         scheduler.answerAsk(askId, lower);
-      } else if (!scheduler.isBlockedAskDependencyFailed(askId)) {
-        // The dependency already recovered: the Scheduler's own re-plan path applies.
+      } else if (
+        !scheduler.isBlockedAskDependencyFailed(askId) ||
+        !scheduler.getFailedTasks().some((t) => t.id === blockedByTaskId)
+      ) {
+        // The dependency recovered, or it is skipped/abandoned rather than
+        // failed (a Necromancer re-plan only targets failed tasks): the
+        // Scheduler's own re-plan path applies.
         scheduler.answerAsk(askId, "re-plan");
       } else {
         scheduler.acknowledgeBlockedAsk(askId, "re-plan");
+        this.ownerReplanTargets.set(runId, blockedByTaskId as string);
         const hasGuidance = lower !== "re-plan" && lower !== "replan";
         if (hasGuidance) {
           const notes = this.ownerReplanGuidance.get(runId) ?? [];
@@ -6020,6 +6038,7 @@ srv.listen(8080, "0.0.0.0");
     this.ownerReplanGuidance.delete(runId);
     this.blockedAnswerCounts.delete(runId);
     this.pendingBlockedAnswers.delete(runId);
+    this.ownerReplanTargets.delete(runId);
     this.replansInFlight.delete(runId);
     const wake = this.blockedAskWakers.get(runId);
     this.blockedAskWakers.delete(runId);
@@ -6089,7 +6108,13 @@ srv.listen(8080, "0.0.0.0");
       this.blockedAskWakers.delete(runId);
     }
 
-    if (answered() || this.isRunHaltedForReplan(handle, scheduler)) {
+    if (this.isRunHaltedForReplan(handle, scheduler)) {
+      // A stop or kill ends the run: nothing can answer these any more.
+      this.pendingBlockedAnswers.delete(runId);
+      scheduler.closeOpenBlockedAsks("Closed: run stopped");
+      return true;
+    }
+    if (answered()) {
       this.pendingBlockedAnswers.delete(runId);
       return true;
     }
