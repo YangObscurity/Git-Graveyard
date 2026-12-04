@@ -375,6 +375,52 @@ export async function POST(request: Request): Promise<Response> {
   const queuePosition = fifoQueue.length + 1;
   const backendKind = process.env.EXECUTION_BACKEND ?? "instabox-docker";
 
+  // 8b. Spend one run of the invite code, now that every other admission check
+  // has passed. The store's conditional UPDATE refuses once the code is used up
+  // or revoked, so two concurrent starts cannot both take its last run.
+  const codeHash = details.codeHash ?? "";
+  const store = runStore as unknown as {
+    consumeInviteCodeRun?: (hash: string) => boolean;
+    releaseInviteCodeRun?: (hash: string) => boolean;
+  };
+  const countsRuns = codeHash !== "" && typeof store.consumeInviteCodeRun === "function";
+  if (countsRuns && !store.consumeInviteCodeRun!(codeHash)) {
+    // The code changed after the checks above (revoked, expired or spent by a
+    // concurrent start): report its current status, not a guess.
+    const now = lookupInviteCodeDetails(cleanInviteCode, runStore).status;
+    const refusal =
+      now === "revoked"
+        ? {
+            error: "Invite code has been revoked",
+            code: "REVOKED_INVITE_CODE",
+            status: "revoked",
+            message: "The submitted invite code has been revoked by the owner.",
+          }
+        : now === "expired"
+        ? {
+            error: "Invite code has expired",
+            code: "EXPIRED_INVITE_CODE",
+            status: "expired",
+            message: "The submitted invite code has expired.",
+          }
+        : {
+            error: "Invite code run limit reached",
+            code: "RUN_LIMIT_REACHED",
+            status: "used_up",
+            message: "The submitted invite code has no remaining runs.",
+          };
+    return Response.json(
+      { ok: false, ...refusal, reason: refusal.status },
+      { status: 403 }
+    );
+  }
+
+  let queuedRun: QueuedRun | undefined;
+  let eventStore: ReturnType<typeof resolveEventStore>;
+  // Only what this request itself did may be undone: a duplicate runId makes
+  // createRun throw, and the run already stored under that id must survive.
+  let runCreated = false;
+  try {
   // 9. Create run record with the run store (Requirement 31.6)
   runStore.createRun({
     runId,
@@ -392,9 +438,10 @@ export async function POST(request: Request): Promise<Response> {
       queuedAt: Date.now(),
     },
   });
+  runCreated = true;
 
   // 10. Append run to FIFO queue held in module memory (Requirement 31.6)
-  const queuedRun: QueuedRun = {
+  queuedRun = {
     runId,
     url: cleanUrl,
     sha: cleanSha,
@@ -408,7 +455,7 @@ export async function POST(request: Request): Promise<Response> {
   fifoQueue.push(queuedRun);
 
   // 11. Emit run.queued and run.queue_position event through EventStore (Requirement 31.6)
-  const eventStore = resolveEventStore(request, undefined, runStore);
+  eventStore = resolveEventStore(request, undefined, runStore);
   eventStore.append(
     redactEvent({
       runId,
@@ -435,6 +482,27 @@ export async function POST(request: Request): Promise<Response> {
       },
     }) as any
   );
+  } catch (err) {
+    // The run was never admitted: undo what was done, then give its invite run
+    // back before failing. Each undo step is best-effort so none hides the error.
+    const idx = queuedRun ? fifoQueue.indexOf(queuedRun) : -1;
+    if (idx !== -1) fifoQueue.splice(idx, 1);
+    if (runCreated) {
+      try {
+        (runStore as unknown as { deleteRun?: (id: string) => boolean }).deleteRun?.(runId);
+      } catch {
+        // ignore
+      }
+    }
+    if (countsRuns && typeof store.releaseInviteCodeRun === "function") {
+      try {
+        store.releaseInviteCodeRun(codeHash);
+      } catch {
+        // ignore
+      }
+    }
+    throw err;
+  }
 
   // 11b. Mirror the admitted run into the resolved FIFO queue so the Admin queue view
   // (`GET /api/admin/queue`) always reflects a run submitted through this route. The queue shares

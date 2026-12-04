@@ -50,7 +50,11 @@ import {
 import { GET as inviteGet, POST as invitePost } from "@/app/api/admin/invite-codes/route";
 import { GET as settingsGet, PATCH as settingsPatch } from "@/app/api/admin/settings/route";
 import { GET as queueGet, POST as queuePost } from "@/app/api/admin/queue/route";
-import { POST as startRunPost } from "@/app/api/start-run/route";
+import {
+  POST as startRunPost,
+  clearAdmissionQueue as clearRouteAdmissionQueue,
+  getAdmissionQueue,
+} from "@/app/api/start-run/route";
 import { POST as runActionPost } from "@/app/api/admin/runs/[runId]/route";
 import { GET as killGet, POST as killPost } from "@/app/api/admin/kill-switch/route";
 import { GET as promoGet, POST as promoPost } from "@/app/api/admin/promotion-audit/route";
@@ -3043,3 +3047,133 @@ describe("Kill switch stop_gracefully against a live RunOrchestrator + TaskDispa
 
 });
 
+
+describe("start-run spends invite-code runs", () => {
+  // Empty the queue array the route actually holds (keeping its identity).
+  function clearAdmissionQueue(): void {
+    clearRouteAdmissionQueue();
+  }
+
+  async function start(code: string, runId: string): Promise<Response> {
+    return startRunPost(
+      attach(startRunRequest({ url: "https://github.com/a/b", sha: "a".repeat(40), inviteCode: code, runId }))
+    );
+  }
+
+  it("counts each admitted run and refuses once the code is used up", async () => {
+    satisfyRequiredSettings(stores.settingsStore);
+    clearAdmissionQueue();
+    stores.runStore.createInviteCode({ code: "count-two", allowedRunCount: 2 });
+    assert.equal(stores.runStore.lookupInviteCode("count-two"), 2);
+
+    assert.equal((await start("count-two", "run-count-1")).status, 202);
+    assert.ok(getAdmissionQueue().some((entry) => entry.runId === "run-count-1"));
+    assert.equal(stores.runStore.lookupInviteCode("count-two"), 1);
+    assert.equal((await start("count-two", "run-count-2")).status, 202);
+    assert.equal(stores.runStore.lookupInviteCode("count-two"), 0);
+
+    const third = await start("count-two", "run-count-3");
+    assert.equal(third.status, 403);
+    assert.equal(((await third.json()) as { code: string }).code, "RUN_LIMIT_REACHED");
+    assert.equal(stores.runStore.getRun("run-count-3"), null);
+  });
+
+  it("does not spend a run on a start refused before admission", async () => {
+    // Required settings are not satisfied: the start is refused with 503.
+    clearAdmissionQueue();
+    stores.runStore.createInviteCode({ code: "count-refused", allowedRunCount: 1 });
+    const res = await start("count-refused", "run-refused-1");
+    assert.equal(res.status, 503);
+    assert.equal(stores.runStore.lookupInviteCode("count-refused"), 1);
+  });
+
+  it("gives the run back when creating the run fails", async () => {
+    satisfyRequiredSettings(stores.settingsStore);
+    clearAdmissionQueue();
+    stores.runStore.createInviteCode({ code: "count-release", allowedRunCount: 1 });
+    const original = stores.runStore.createRun.bind(stores.runStore);
+    (stores.runStore as unknown as { createRun: unknown }).createRun = () => {
+      throw new Error("disk full");
+    };
+    try {
+      await assert.rejects(start("count-release", "run-release-1"), /disk full/);
+    } finally {
+      (stores.runStore as unknown as { createRun: unknown }).createRun = original;
+    }
+    assert.equal(stores.runStore.lookupInviteCode("count-release"), 1);
+  });
+
+  it("undoes the whole start when writing its events fails", async () => {
+    satisfyRequiredSettings(stores.settingsStore);
+    clearAdmissionQueue();
+    stores.runStore.createInviteCode({ code: "count-events", allowedRunCount: 1 });
+    const original = stores.eventStore.append.bind(stores.eventStore);
+    (stores.eventStore as unknown as { append: unknown }).append = () => {
+      throw new Error("event log unavailable");
+    };
+    try {
+      await assert.rejects(start("count-events", "run-events-1"), /event log unavailable/);
+    } finally {
+      (stores.eventStore as unknown as { append: unknown }).append = original;
+    }
+    assert.equal(stores.runStore.getRun("run-events-1"), null);
+    assert.ok(!getAdmissionQueue().some((entry) => entry.runId === "run-events-1"));
+    assert.equal(stores.runStore.lookupInviteCode("count-events"), 1);
+  });
+
+  it("leaves an existing run alone when a start reuses its runId", async () => {
+    satisfyRequiredSettings(stores.settingsStore);
+    clearAdmissionQueue();
+    stores.runStore.createInviteCode({ code: "count-dup", allowedRunCount: 5 });
+    assert.equal((await start("count-dup", "run-dup-1")).status, 202);
+    assert.equal(stores.runStore.lookupInviteCode("count-dup"), 4);
+
+    // A second start with the same runId: createRun fails on the duplicate key.
+    let threw = false;
+    let status: number | null = null;
+    try {
+      status = (await start("count-dup", "run-dup-1")).status;
+    } catch {
+      threw = true;
+    }
+    assert.ok(threw || (status !== null && status >= 400), "the duplicate start is not admitted");
+    // The original run, its queue entry and the second run's spend are intact.
+    assert.ok(stores.runStore.getRun("run-dup-1"));
+    assert.equal(getAdmissionQueue().filter((entry) => entry.runId === "run-dup-1").length, 1);
+    assert.equal(stores.runStore.lookupInviteCode("count-dup"), 4);
+  });
+
+  it("reports a code revoked after the checks as revoked, not used up", async () => {
+    satisfyRequiredSettings(stores.settingsStore);
+    clearAdmissionQueue();
+    stores.runStore.createInviteCode({ code: "count-revoked", allowedRunCount: 3 });
+    const original = stores.runStore.consumeInviteCodeRun.bind(stores.runStore);
+    (stores.runStore as unknown as { consumeInviteCodeRun: unknown }).consumeInviteCodeRun = (
+      hash: string
+    ) => {
+      // The owner revokes the code between the admission checks and the spend.
+      stores.runStore.revokeInviteCode("count-revoked");
+      return original(hash);
+    };
+    try {
+      const res = await start("count-revoked", "run-revoked-1");
+      assert.equal(res.status, 403);
+      const body = (await res.json()) as { code: string; status: string };
+      assert.equal(body.code, "REVOKED_INVITE_CODE");
+      assert.equal(body.status, "revoked");
+    } finally {
+      (stores.runStore as unknown as { consumeInviteCodeRun: unknown }).consumeInviteCodeRun =
+        original;
+    }
+  });
+
+  it("never pushes a code past its limit, even when consumed directly", () => {
+    stores.runStore.createInviteCode({ code: "count-direct", allowedRunCount: 1 });
+    const hash = stores.runStore.lookupInviteCodeDetails("count-direct").codeHash as string;
+    assert.equal(stores.runStore.consumeInviteCodeRun(hash), true);
+    assert.equal(stores.runStore.consumeInviteCodeRun(hash), false);
+    assert.equal(stores.runStore.releaseInviteCodeRun(hash), true);
+    assert.equal(stores.runStore.releaseInviteCodeRun(hash), false);
+    assert.equal(stores.runStore.lookupInviteCode("count-direct"), 1);
+  });
+});
