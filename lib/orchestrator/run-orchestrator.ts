@@ -3562,12 +3562,21 @@ export class RunOrchestrator extends EventEmitter {
       .map((r) => `${r.after?.command ?? ""}\n${r.after?.output ?? ""}`)
       .join("\n");
     const blockerText = blockers.map((b) => b.text ?? "").join("\n");
-    if (!NON_ROOT_PRIVILEGE_WALL.test(`${failingOutput}\n${blockerText}`)) {
-      return "";
-    }
     // A fresh actionable language-level package gap the workers could still fix
     // with pip/npm means the wall is not what is blocking the final check.
     if (ACTIONABLE_PACKAGE_GAP.test(failingOutput)) {
+      return "";
+    }
+    // The final check itself failed on a non-root privilege wall, so the wall is
+    // real and unresolvable. Historical `blockerText` must NEVER override a
+    // non-empty, non-wall `failingOutput` (e.g. `AssertionError: 1 != 2`): an
+    // unrelated final-check failure still deserves a re-plan.
+    const wallFromFailingOutput = NON_ROOT_PRIVILEGE_WALL.test(failingOutput);
+    // An empty/unreported final-check failure immediately confirms the
+    // historical privilege wall recorded earlier in the run.
+    const wallFromEmptyOutput =
+      failingOutput.trim().length === 0 && NON_ROOT_PRIVILEGE_WALL.test(blockerText);
+    if (!wallFromFailingOutput && !wallFromEmptyOutput) {
       return "";
     }
     return "non-root sandbox blocked the final check via sudo/apt-get/dpkg with no in-sandbox remediation";

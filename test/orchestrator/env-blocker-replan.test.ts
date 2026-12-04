@@ -792,6 +792,116 @@ describe("WP-ENV-REPLAN: tryReplanAfterFinalCheck environment guard", () => {
     const started = host.eventStore.getEvents(runId, { kinds: ["replan.started"] });
     assert.equal(started.length, 1, "a fresh actionable failure must start a re-plan");
   });
+  it("does not let a historical privilege blocker mask an unrelated final-check failure", async () => {
+    const { host, orch } = await makeFixture();
+    const runId = "run-final-check-historical-priv-mask";
+    const scheduler = buildSupersedeLineage();
+
+    // A historical/merged task recorded an `environment` blocker whose text
+    // mentions `apt-get: permission denied`, but the run never recorded a
+    // pre-complete refusal (`unresolvableEnvironmentSkips` stays empty).
+    host.collaborationStore.recordBlocker({
+      blockerId: "blk-hist-priv",
+      text: "apt-get: permission denied while installing graphviz",
+      kind: "environment",
+      skeletonId: "skel-T1-0-1",
+      role: "soul-stitcher",
+      runId,
+      status: "reported",
+      createdAt: Date.now(),
+    } as any);
+    assert.equal(
+      (orch as any).unresolvableEnvironmentSkips.has(runId),
+      false,
+      "no pre-complete refusal should be recorded for this run"
+    );
+
+    let planRunnerCalls = 0;
+    (orch as any).options.planRunner = async () => {
+      planRunnerCalls += 1;
+      return { tasks: [] };
+    };
+    (orch as any).replanBudgets.set(runId, 3);
+
+    // The final check fails purely on an unrelated assertion: neither
+    // `ACTIONABLE_PACKAGE_GAP` nor `NON_ROOT_PRIVILEGE_WALL` is present.
+    await (orch as any).tryReplanAfterFinalCheck(
+      runId,
+      { scheduler } as any,
+      finalCheckWithOutput("AssertionError: 1 != 2")
+    );
+
+    assert.equal(
+      planRunnerCalls,
+      1,
+      "the historical privilege blocker must not mask the unrelated assertion failure"
+    );
+    const skips = host.eventStore
+      .getEvents(runId, { kinds: ["replan.skipped"] })
+      .map((e) => (e.data as Record<string, unknown>).reason);
+    assert.ok(
+      skips.every((r) => r !== "unresolvable_environment_blocker"),
+      `the historical privilege blocker must not emit an unresolvable skip: ${JSON.stringify(skips)}`
+    );
+  });
+
+  it("still skips when the final check itself re-observes the privilege wall", async () => {
+    for (const wallOutput of [
+      "apt-get: Permission denied",
+      "Blocked: command attempts sudo",
+    ]) {
+      const { host, orch } = await makeFixture();
+      const runId = `run-final-check-own-wall-${wallOutput.includes("sudo") ? "sudo" : "apt"}`;
+      const scheduler = buildSupersedeLineage();
+
+      // The same historical `environment` blocker is present alongside a
+      // final-check row that itself prints the privilege wall (and carries no
+      // `ACTIONABLE_PACKAGE_GAP`).
+      host.collaborationStore.recordBlocker({
+        blockerId: "blk-own-wall",
+        text: "apt-get: permission denied while installing graphviz",
+        kind: "environment",
+        skeletonId: "skel-T1-0-1",
+        role: "soul-stitcher",
+        runId,
+        status: "reported",
+        createdAt: Date.now(),
+      } as any);
+
+      let planRunnerCalls = 0;
+      (orch as any).options.planRunner = async () => {
+        planRunnerCalls += 1;
+        return { tasks: [] };
+      };
+      (orch as any).replanBudgets.set(runId, 3);
+
+      const handled = await (orch as any).tryReplanAfterFinalCheck(
+        runId,
+        { scheduler } as any,
+        finalCheckWithOutput(wallOutput)
+      );
+
+      assert.equal(handled, false);
+      assert.equal(
+        planRunnerCalls,
+        0,
+        `an own privilege wall (${wallOutput}) must not call the Planner`
+      );
+      const wallSkips = host.eventStore
+        .getEvents(runId, { kinds: ["replan.skipped"] })
+        .filter(
+          (e) =>
+            (e.data as Record<string, unknown>).reason ===
+            "unresolvable_environment_blocker"
+        );
+      assert.equal(wallSkips.length, 1, `(${wallOutput}) must skip as a wall`);
+      assert.equal(
+        (wallSkips[0].data as Record<string, unknown>).trigger,
+        "final_check"
+      );
+    }
+  });
+
 });
 
 describe("WP-ENV-REPLAN: tryReplanAfterFinalCheck honors the pre-complete refusal", () => {
