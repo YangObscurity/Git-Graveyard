@@ -1093,6 +1093,9 @@ describe("TaskDispatcher pending approval and ask wait/resume", () => {
     let attemptSeq = 0;
     let wardenCalls = 0;
     const retryPrompts: string[] = [];
+    let retryAuditFailure:
+      | { reasons: string[]; output: string; source?: string }
+      | undefined;
     const dispatcher = new TaskDispatcher({
       runId,
       scheduler,
@@ -1120,6 +1123,14 @@ describe("TaskDispatcher pending approval and ask wait/resume", () => {
               );
             } else {
               retryPrompts.push(args.taskText);
+              retryAuditFailure = (
+                dispatcher as never as {
+                  lastAuditFailure: Map<
+                    string,
+                    { reasons: string[]; output: string; source?: string }
+                  >;
+                }
+              ).lastAuditFailure.get("T1");
               fs.writeFileSync(
                 path.join(opts.cwd, "app.py"),
                 "x = range(3)\n",
@@ -1161,6 +1172,17 @@ describe("TaskDispatcher pending approval and ask wait/resume", () => {
     assert.ok(retryPrompts[0].includes("test/pydot_unittest.py"));
     assert.ok(retryPrompts[0].includes("report_blocker"));
 
+    // The pre-Warden scope rejection is stored when the retry (Attempt 2) starts.
+    assert.ok(retryAuditFailure);
+    assert.equal(retryAuditFailure!.source, "gate");
+    assert.ok(
+      retryAuditFailure!.reasons.some((r) => r.includes("outside task scope")),
+      `stored reasons must include the scope rejection: ${JSON.stringify(
+        retryAuditFailure!.reasons
+      )}`
+    );
+
+    // Attempt 2's custom `wardenRunner` approves, so the stale gate failure is cleared.
     const recorded = (
       dispatcher as never as {
         lastAuditFailure: Map<
@@ -1169,14 +1191,173 @@ describe("TaskDispatcher pending approval and ask wait/resume", () => {
         >;
       }
     ).lastAuditFailure.get("T1");
-    assert.ok(recorded);
-    assert.equal(recorded!.source, "gate");
+    assert.equal(recorded, undefined);
+  });
+
+  it("overwrites a stale pre-Warden gate rejection when a custom wardenRunner rejects a later attempt", async () => {
+    const runId = "run-scope-warden-overwrite";
+    const { tmpDir, gitDir, baseSha } = createTestRepo(runId);
+    tmpDirs.push(tmpDir);
+
+    const eventStore = new EventStore(":memory:");
+    openStores.push(eventStore);
+
+    const approvalManager = new ApprovalManager({ defaultWaitMs: 30_000 });
+    const collaborationStore = new CollaborationStore();
+    const scheduler = new Scheduler({
+      pact: [
+        "- [ ] T1. Fix app.py",
+        "  - role: soul-stitcher",
+        "  - depends:",
+        "  - files: app.py",
+        "  - accept: node --version",
+        "  - hard: no",
+        "  - rules: M1",
+      ].join("\n"),
+      runId,
+      maxAttempts: 3,
+    });
+    const gitService = new GitService({ runsDir: tmpDir });
+
+    const wardenReason = "Warden check failed on Attempt 2";
+    let attemptSeq = 0;
+    let wardenCalls = 0;
+    const attemptPrompts: string[] = [];
+    const auditFailuresAtAttemptStart: Array<
+      { source?: string; reasons: string[] } | undefined
+    > = [];
+
+    const dispatcher = new TaskDispatcher({
+      runId,
+      scheduler,
+      gitService,
+      eventStore,
+      runDir: tmpDir,
+      gitDir,
+      baseSha,
+      pollIntervalMs: 15,
+      approvalManager,
+      collaborationStore,
+      supervisorFactory: (opts) => {
+        attemptSeq += 1;
+        const thisAttempt = attemptSeq;
+        return {
+          skeletonId: opts.skeletonId,
+          raise: async () => ({ status: "raised" }),
+          dispatchTask: async (args: { taskId: string; taskText: string }) => {
+            attemptPrompts.push(args.taskText);
+            const recorded = (
+              dispatcher as never as {
+                lastAuditFailure: Map<
+                  string,
+                  { reasons: string[]; output: string; source?: string }
+                >;
+              }
+            ).lastAuditFailure.get("T1");
+            auditFailuresAtAttemptStart.push(
+              recorded
+                ? { source: recorded.source, reasons: [...recorded.reasons] }
+                : undefined
+            );
+            if (thisAttempt === 1) {
+              // Attempt 1 edits an out-of-scope file: the scope gate rejects the
+              // candidate before Warden review and records a "gate" failure.
+              fs.mkdirSync(path.join(opts.cwd, "test"), { recursive: true });
+              fs.writeFileSync(
+                path.join(opts.cwd, "test", "pydot_unittest.py"),
+                "TEST_DIR = './'\n",
+                "utf8"
+              );
+              return { stopReason: "end_turn" };
+            }
+            // Attempts 2 and 3 edit only the in-scope file and pass the scope gate.
+            fs.writeFileSync(
+              path.join(opts.cwd, "app.py"),
+              "x = range(3)\n",
+              "utf8"
+            );
+            collaborationStore.recordTaskResult({
+              taskId: "T1",
+              status: "completed",
+              summary: `Fixed app.py on attempt ${thisAttempt}`,
+              refs: ["app.py:1"],
+              skeletonId: opts.skeletonId,
+              role: opts.role,
+              runId,
+              recordedAt: Date.now(),
+            });
+            return { stopReason: "end_turn" };
+          },
+          finish: async () => {},
+          cancel: async () => {},
+          on: () => {},
+          off: () => {},
+        } as never;
+      },
+      wardenRunner: async (ctx) => {
+        wardenCalls += 1;
+        if (wardenCalls === 1) {
+          // The first Warden call is Attempt 2 (Attempt 1 was rejected pre-Warden).
+          const rejected = buildVerdictRecord(ctx.candidateSha, {
+            diff: ctx.diff,
+            candidateSha256: ctx.candidateSha256,
+            tree: ctx.candidateTree,
+            install: { ok: false, ref: "cmd:install", reason: wardenReason },
+            build: { ok: true, ref: "cmd:build" },
+            accept: { ok: true, ref: "cmd:accept" },
+            tests: { ok: true, ref: "cmd:tests" },
+            noTestWeakening: true,
+          });
+          return {
+            ...rejected,
+            reasons: [{ text: wardenReason, refs: ["cmd:install"] }],
+          };
+        }
+        return makeWardenApprove()(ctx);
+      },
+    });
+
+    const result = await dispatcher.run();
+    assert.equal(result.tasksMerged, 1);
+    assert.equal(result.tasksFailed, 0);
+    // Attempt 1 is rejected pre-Warden, Attempt 2 by the custom Warden, Attempt 3 merges.
+    assert.equal(wardenCalls, 2);
+    assert.equal(attemptSeq, 3);
+
+    // Attempt 2's prompt names Attempt 1's pre-Warden scope rejection.
     assert.ok(
-      recorded!.reasons.some((r) => r.includes("outside task scope")),
-      `stored reasons must include the scope rejection: ${JSON.stringify(
-        recorded!.reasons
-      )}`
+      attemptPrompts[1].includes("rejected before Warden review"),
+      "attempt 2 prompt must name the pre-Warden rejection"
     );
+    assert.ok(attemptPrompts[1].includes("test/pydot_unittest.py"));
+
+    // Attempt 3's prompt must name Attempt 2's Warden rejection, not the stale gate one.
+    assert.ok(
+      attemptPrompts[2].includes("rejected by the Warden"),
+      `attempt 3 prompt must name the Warden rejection: ${attemptPrompts[2]}`
+    );
+    assert.ok(attemptPrompts[2].includes(wardenReason));
+    assert.ok(
+      !attemptPrompts[2].includes("rejected before Warden review"),
+      "attempt 3 prompt must not retain the stale pre-Warden gate rejection"
+    );
+
+    // At Attempt 3 start the stored failure was overwritten with the Warden rejection.
+    assert.deepEqual(auditFailuresAtAttemptStart[2], {
+      source: "warden",
+      reasons: [wardenReason],
+    });
+
+    // A custom runner approval on Attempt 3 clears the failure entirely.
+    const finalFailure = (
+      dispatcher as never as {
+        lastAuditFailure: Map<
+          string,
+          { reasons: string[]; output: string; source?: string }
+        >;
+      }
+    ).lastAuditFailure.get("T1");
+    assert.equal(finalFailure, undefined);
   });
 
   it("buildTaskPrompt carries the scope-gate guidance and the pre-Warden rejection wording", () => {

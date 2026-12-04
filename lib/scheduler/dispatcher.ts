@@ -2774,16 +2774,27 @@ export class TaskDispatcher {
       let wardenRecordedFailureThisAttempt = false;
 
       const noteWardenRejection = (
-        record: WardenVerdictRecord | undefined
+        record: WardenVerdictRecord | undefined,
+        fromDefaultWarden: boolean
       ): void => {
         if (!record) return;
         const approved =
           typeof (record as { approved?: unknown }).approved === "boolean"
             ? (record as { approved: boolean }).approved
             : (record as { verdict?: string }).verdict === "approve";
-        if (approved !== false) return;
+        if (approved !== false) {
+          // A custom `wardenRunner`/`wardenReviewer` approval must clear any
+          // rejection left over from a prior attempt's pre-Warden gate (or an
+          // earlier Warden rejection), exactly like `defaultWardenReview`.
+          this.lastAuditFailure.delete(task.id);
+          return;
+        }
         wardenRecordedFailureThisAttempt = true;
-        if (!this.lastAuditFailure.has(task.id)) {
+        // A custom `wardenRunner`/`wardenReviewer` rejection is authoritative for
+        // this attempt: overwrite any stale "gate"/Warden failure from an earlier
+        // attempt. `defaultWardenReview` already persists a richer record (with
+        // the failing output) itself, so only repair its `source` when needed.
+        if (!fromDefaultWarden || !this.lastAuditFailure.has(task.id)) {
           const reasons = (record.reasons ?? [])
             .map((r: any) => (typeof r === "string" ? r : r?.text))
             .filter(
@@ -2796,7 +2807,7 @@ export class TaskDispatcher {
           });
         } else {
           const prev = this.lastAuditFailure.get(task.id);
-          if (prev && !prev.source) {
+          if (prev && prev.source !== "warden") {
             this.lastAuditFailure.set(task.id, { ...prev, source: "warden" });
           }
         }
@@ -2852,7 +2863,7 @@ export class TaskDispatcher {
             // A cancellation or graceful stop that landed during review must never proceed to merge.
             assertWardenReviewable("during");
             const record = this.normalizeVerdictRecord(rawResult, candidate);
-            noteWardenRejection(record);
+            noteWardenRejection(record, false);
             return record;
           }
 
@@ -2865,7 +2876,7 @@ export class TaskDispatcher {
             // A cancellation or graceful stop that landed during review must never proceed to merge.
             assertWardenReviewable("during");
             const record = this.normalizeVerdictRecord(rawResult, candidate);
-            noteWardenRejection(record);
+            noteWardenRejection(record, false);
             return record;
           }
 
@@ -2878,7 +2889,7 @@ export class TaskDispatcher {
           );
           // A cancellation or graceful stop that landed during review must never proceed to merge.
           assertWardenReviewable("during");
-          noteWardenRejection(record);
+          noteWardenRejection(record, true);
           return record;
         } finally {
           this.finishPromptBudgetMetering(wardenSkeletonId);
