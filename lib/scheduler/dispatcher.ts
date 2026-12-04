@@ -289,6 +289,68 @@ export interface TaskDispatcherOptions {
 }
 
 /**
+ * Why the previous attempt failed, as fed back into {@link buildTaskPrompt}.
+ */
+export interface TaskPromptAuditFailure {
+  reasons: readonly string[];
+  output: string;
+  source?: "warden" | "gate";
+}
+
+/** Input accepted by {@link buildTaskPrompt}. */
+export interface TaskPromptInput {
+  task: {
+    id: string;
+    title: string;
+    files?: readonly string[];
+    acceptanceCommand?: string;
+    accept?: string;
+  };
+  isPythonTask: boolean;
+  lastAuditFailure?: TaskPromptAuditFailure;
+}
+
+/**
+ * Builds the task prompt handed to a Skeleton for one attempt. Pure and exported
+ * so the scope-gate guidance and the pre-Warden rejection wording can be asserted
+ * directly without duplicating the formatting.
+ */
+export function buildTaskPrompt(input: TaskPromptInput): string {
+  const { task, isPythonTask, lastAuditFailure } = input;
+  const sandboxExamples = isPythonTask
+    ? '["pip", "install", "-r", "requirements.txt"], ["pip", "install", "-e", "."], ["python3", "-m", "unittest"], ["python3", "-m", "pytest"], ["python3", "--version"], or ["ls"]. Each task starts in a fresh container, so install declared dependencies first if needed before running tests.'
+    : '["npm", "install", "--ignore-scripts"], ["npm", "test"], ["npm", "run", "build"], ["node", "--version"], or ["ls"].';
+
+  return [
+    `Task ${task.id}: ${task.title}`,
+    task.files && task.files.length > 0
+      ? `Files in scope: ${task.files.join(", ")}`
+      : "",
+    task.acceptanceCommand || task.accept
+      ? `Acceptance command: ${task.acceptanceCommand ?? task.accept}`
+      : "",
+    `Work strictly inside your worktree (sandbox_exec starts in the workspace working directory — use relative paths rather than hardcoded /workspace prefixes). Make minimal, verified fixes using read/write and sandbox_exec, verify your Acceptance command${isPythonTask ? "" : " (and npm test when applicable)"} exits 0 via sandbox_exec BEFORE calling report_task_result, and NEVER weaken or skip existing tests.`,
+    `SCOPE GATE: \`Files in scope\` is enforced strictly by an automated scope gate before Warden review. Editing any file outside \`Files in scope\` is always rejected, even if the Owner replies affirmatively in \`ask\`. NEVER call \`ask\` to request permission to edit out-of-scope files or to change the acceptance command. If a verified fix genuinely requires editing file(s) outside \`Files in scope\`, do NOT edit those out-of-scope files and do NOT call \`ask\` or \`report_task_result\`; instead call \`report_blocker\` with \`kind: "scope"\` and a non-empty \`text\` naming the exact file path(s) needed and why, then stop so Necromancer automatically re-plans a superseding task with expanded scope.`,
+    ...(() => {
+      if (!lastAuditFailure) return [] as string[];
+      const prefix =
+        lastAuditFailure.source === "gate"
+          ? "Your previous attempt was rejected before Warden review"
+          : "Your previous attempt was rejected by the Warden";
+      return [
+        `${prefix}: ${lastAuditFailure.reasons.join("; ") || "no reason recorded"}.`,
+        lastAuditFailure.output
+          ? `Output of the failing checks (last lines):\n${"```"}\n${lastAuditFailure.output}\n${"```"}\nFix these exact failures; do not weaken or skip tests.`
+          : "",
+      ];
+    })(),
+    `IMPORTANT SANDBOX EXEC RULE: sandbox_exec starts directly in your workspace directory without a shell — use relative paths instead of hardcoded /workspace/... prefixes. Pass direct argv arrays such as ${sandboxExamples} NEVER wrap commands in "sh -c", "bash -c", "cd", or "&&" (shell wrappers trigger approval_pending and do not auto-run). Run one command per sandbox_exec call.`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+/**
  * Production TaskDispatcher driving deterministic scheduling, worktree provisioning,
  * worker session dispatch, Grimoire/Warden candidate submission, and merge gating.
  */
@@ -327,7 +389,7 @@ export class TaskDispatcher {
    */
   private readonly lastAuditFailure = new Map<
     string,
-    { reasons: string[]; output: string }
+    { reasons: string[]; output: string; source?: "warden" | "gate" }
   >();
 
   private isStoppedState = false;
@@ -2235,6 +2297,17 @@ export class TaskDispatcher {
     let workerError: any = null;
     let hitlContinuationExhausted = false;
 
+    // Snapshot the collaboration state BEFORE the worker runs so this attempt
+    // can tell a blocker/result it just recorded from one left by an earlier
+    // attempt (the skeletonId changes per attempt, the task id does not).
+    const collabStore = this.resolvePendingInteractionStores().collaborationStore;
+    let baselineTaskResult = collabStore?.getTaskResult?.(task.id, this.runId);
+    let baselineBlockerIds = new Set(
+      (collabStore?.getBlockers?.(this.runId) ?? [])
+        .filter((b) => b.skeletonId === skeletonId)
+        .map((b) => b.blockerId)
+    );
+
     try {
       if (!this.enforcePromptBudget(skeletonId)) {
         // Budget exhausted: never start a new worker prompt. Keep the worktree on disk, move the task
@@ -2379,41 +2452,28 @@ export class TaskDispatcher {
                 f
               )
             ));
-        const sandboxExamples = isPythonTask
-          ? '["pip", "install", "-r", "requirements.txt"], ["pip", "install", "-e", "."], ["python3", "-m", "unittest"], ["python3", "-m", "pytest"], ["python3", "--version"], or ["ls"]. Each task starts in a fresh container, so install declared dependencies first if needed before running tests.'
-          : '["npm", "install", "--ignore-scripts"], ["npm", "test"], ["npm", "run", "build"], ["node", "--version"], or ["ls"].';
+        const taskPromptText = buildTaskPrompt({
+          task,
+          isPythonTask,
+          lastAuditFailure: this.lastAuditFailure.get(task.id),
+        });
 
-        const taskPromptText = [
-          `Task ${task.id}: ${task.title}`,
-          task.files && task.files.length > 0
-            ? `Files in scope: ${task.files.join(", ")}`
-            : "",
-          task.acceptanceCommand || task.accept
-            ? `Acceptance command: ${task.acceptanceCommand ?? task.accept}`
-            : "",
-          `Work strictly inside your worktree (sandbox_exec starts in the workspace working directory — use relative paths rather than hardcoded /workspace prefixes). Make minimal, verified fixes using read/write and sandbox_exec, verify your Acceptance command${isPythonTask ? "" : " (and npm test when applicable)"} exits 0 via sandbox_exec BEFORE calling report_task_result, and NEVER weaken or skip existing tests.`,
-          ...(() => {
-            const prev = this.lastAuditFailure.get(task.id);
-            if (!prev) return [] as string[];
-            return [
-              `Your previous attempt was rejected by the Warden: ${prev.reasons.join("; ") || "no reason recorded"}.`,
-              prev.output
-                ? `Output of the failing checks (last lines):\n${"```"}\n${prev.output}\n${"```"}\nFix these exact failures; do not weaken or skip tests.`
-                : "",
-            ];
-          })(),
-          `IMPORTANT SANDBOX EXEC RULE: sandbox_exec starts directly in your workspace directory without a shell — use relative paths instead of hardcoded /workspace/... prefixes. Pass direct argv arrays such as ${sandboxExamples} NEVER wrap commands in "sh -c", "bash -c", "cd", or "&&" (shell wrappers trigger approval_pending and do not auto-run). Run one command per sandbox_exec call.`,
-        ]
-          .filter(Boolean)
-          .join("\n");
+        // Re-snapshot the baseline now that the supervisor has been constructed:
+        // `supervisorFactory` runs here, so a baseline task result it records must
+        // count as this attempt's starting point (not as a new result) and must be
+        // ignored by the interaction resume loop below.
+        baselineTaskResult = collabStore?.getTaskResult?.(task.id, this.runId);
+        baselineBlockerIds = new Set(
+          (collabStore?.getBlockers?.(this.runId) ?? [])
+            .filter((b) => b.skeletonId === skeletonId)
+            .map((b) => b.blockerId)
+        );
 
         this.budgetGovernor?.beginTurn(skeletonId);
         this.budgetGovernor?.recordPromptStart(skeletonId);
         try {
           await supervisor.raise();
           if (!activeTracking.stalled && !abortController.signal.aborted) {
-            const baselineTaskResult = this.resolvePendingInteractionStores()
-              .collaborationStore?.getTaskResult?.(task.id, this.runId);
             await supervisor.dispatchTask({
               taskId: task.id,
               taskText: taskPromptText,
@@ -2523,6 +2583,52 @@ export class TaskDispatcher {
       await this.cleanupWorktree(worktreeRes.worktreeDir, task.id);
       this.activeTasks.delete(task.id);
       this.tasksProcessed++;
+      return;
+    }
+
+    // Blocker fast-fail: a worker that reports a scope/environment blocker and
+    // does NOT record a task result this attempt cannot make progress by
+    // committing and retrying. Fail the task immediately so a re-plan
+    // (RunOrchestrator.tryReplanBeforeComplete) can expand the task's scope
+    // instead of looping on another scope rejection.
+    const newBlockersThisAttempt = (
+      collabStore?.getBlockers?.(this.runId) ?? []
+    ).filter(
+      (b) =>
+        b.skeletonId === skeletonId &&
+        !baselineBlockerIds.has(b.blockerId) &&
+        b.status !== "mitigated"
+    );
+    const scopeOrEnvironmentBlockers = newBlockersThisAttempt
+      .filter((b) => {
+        const kind = (b.kind ?? "").trim().toLowerCase();
+        return kind === "scope" || kind === "environment";
+      })
+      .sort((a, b) => a.createdAt - b.createdAt);
+    const latestTaskResult = collabStore?.getTaskResult?.(task.id, this.runId);
+    const baselineRecordedAt = (
+      baselineTaskResult as { recordedAt?: number } | undefined
+    )?.recordedAt;
+    const recordedTaskResultThisAttempt = Boolean(
+      latestTaskResult &&
+        (latestTaskResult !== baselineTaskResult ||
+          latestTaskResult.recordedAt !== baselineRecordedAt)
+    );
+    if (
+      scopeOrEnvironmentBlockers.length > 0 &&
+      !recordedTaskResultThisAttempt
+    ) {
+      const blocker =
+        scopeOrEnvironmentBlockers[scopeOrEnvironmentBlockers.length - 1];
+      const normalizedKind = (blocker.kind ?? "").trim().toLowerCase();
+      const reason = `Blocker reported (${normalizedKind}): ${blocker.text}`;
+      this.lastAuditFailure.delete(task.id);
+      task.rejectionReason = reason;
+      this.scheduler.failTask(task.id, reason);
+      this.tasksFailed++;
+      this.tasksProcessed++;
+      await this.cleanupWorktree(worktreeRes.worktreeDir, task.id);
+      this.activeTasks.delete(task.id);
       return;
     }
 
@@ -2662,6 +2768,39 @@ export class TaskDispatcher {
       };
 
       let lastAuditedCandidateSha: string | undefined;
+      // Set true whenever the Warden records an audit rejection for this attempt,
+      // so the pre-Warden (gate) branch below never overwrites it with a "gate"
+      // rejection the Warden did not actually make.
+      let wardenRecordedFailureThisAttempt = false;
+
+      const noteWardenRejection = (
+        record: WardenVerdictRecord | undefined
+      ): void => {
+        if (!record) return;
+        const approved =
+          typeof (record as { approved?: unknown }).approved === "boolean"
+            ? (record as { approved: boolean }).approved
+            : (record as { verdict?: string }).verdict === "approve";
+        if (approved !== false) return;
+        wardenRecordedFailureThisAttempt = true;
+        if (!this.lastAuditFailure.has(task.id)) {
+          const reasons = (record.reasons ?? [])
+            .map((r: any) => (typeof r === "string" ? r : r?.text))
+            .filter(
+              (r: unknown): r is string => typeof r === "string" && r.length > 0
+            );
+          this.lastAuditFailure.set(task.id, {
+            reasons,
+            output: "",
+            source: "warden",
+          });
+        } else {
+          const prev = this.lastAuditFailure.get(task.id);
+          if (prev && !prev.source) {
+            this.lastAuditFailure.set(task.id, { ...prev, source: "warden" });
+          }
+        }
+      };
 
       const wrappedWardenReviewer = async (
         run: any,
@@ -2712,7 +2851,9 @@ export class TaskDispatcher {
             const rawResult = await this.options.wardenRunner(wardenCtx);
             // A cancellation or graceful stop that landed during review must never proceed to merge.
             assertWardenReviewable("during");
-            return this.normalizeVerdictRecord(rawResult, candidate);
+            const record = this.normalizeVerdictRecord(rawResult, candidate);
+            noteWardenRejection(record);
+            return record;
           }
 
           if (this.options.wardenReviewer) {
@@ -2723,10 +2864,12 @@ export class TaskDispatcher {
             );
             // A cancellation or graceful stop that landed during review must never proceed to merge.
             assertWardenReviewable("during");
-            return this.normalizeVerdictRecord(rawResult, candidate);
+            const record = this.normalizeVerdictRecord(rawResult, candidate);
+            noteWardenRejection(record);
+            return record;
           }
 
-          const rawResult = await this.defaultWardenReview(
+          const record = await this.defaultWardenReview(
             task,
             candidate,
             acceptanceCommand,
@@ -2735,7 +2878,8 @@ export class TaskDispatcher {
           );
           // A cancellation or graceful stop that landed during review must never proceed to merge.
           assertWardenReviewable("during");
-          return rawResult;
+          noteWardenRejection(record);
+          return record;
         } finally {
           this.finishPromptBudgetMetering(wardenSkeletonId);
         }
@@ -2863,6 +3007,23 @@ export class TaskDispatcher {
         await this.cleanupWorktree(worktreeRes.worktreeDir, task.id);
         await this.cancelAllActiveTasks("merge_rollback_failed");
       } else {
+        if (!wardenRecordedFailureThisAttempt) {
+          // The candidate was rejected before Warden review (for example a scope
+          // check rejection). Record it so the retry's task prompt names the real
+          // pre-Warden reason instead of retrying blind.
+          const gateReasons =
+            submitResult.reasons && submitResult.reasons.length > 0
+              ? submitResult.reasons
+              : [
+                  submitResult.reason ??
+                    "Candidate rejected before Warden review",
+                ];
+          this.lastAuditFailure.set(task.id, {
+            reasons: gateReasons,
+            output: "",
+            source: "gate",
+          });
+        }
         if (task.attempts < task.maxAttempts) {
           this.scheduler.retryTask(task.id);
         } else {
@@ -3297,7 +3458,7 @@ export class TaskDispatcher {
             .map((r: any) => (typeof r === "string" ? r : r?.text))
             .filter((r: unknown): r is string => typeof r === "string" && r.length > 0);
           const output = redactText(auditOutputs.join("\n\n").split("\n").slice(-80).join("\n"));
-          this.lastAuditFailure.set(task.id, { reasons, output });
+          this.lastAuditFailure.set(task.id, { reasons, output, source: "warden" });
         } else {
           this.lastAuditFailure.delete(task.id);
         }
