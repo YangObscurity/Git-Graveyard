@@ -444,6 +444,25 @@ describe("crypt-map-model: superseded tasks (pydot run-1796395037903-23c03346)",
     assert.equal(map.altar.mergedTasks, 1);
   });
 
+  it("retires a Skeleton whose task was skipped, instead of leaving it active", () => {
+    const ev = makeMaker();
+    const events: RunEvent[] = [
+      ev("run.phase", { phase: "legion" }, { actor: "necromancer" }),
+      ev("pact.drafted", {
+        pactVersion: 1,
+        tasks: [{ id: "T1", title: "First try", role: "soul-stitcher" }],
+      }),
+      ev("task.state", { taskId: "T1", state: "running" }),
+      ev("skeleton.raised", { role: "soul-stitcher" }, { skeletonId: "sk-t1", taskId: "T1" }),
+      ev("task.state", { taskId: "T1", state: "skipped", reason: "Superseded by T4" }, { taskId: "T1" }),
+    ];
+    const map = buildCryptMap(events, events.length);
+    const t1 = map.plots.find((p) => p.taskId === "T1");
+    assert.equal(t1?.residents[0]?.retired, true);
+    assert.ok(map.roster.groups.retired.some((r) => r.id === "sk-t1"));
+    assert.ok(!map.roster.groups.active.some((r) => r.id === "sk-t1"));
+  });
+
   it("shows a skipped task as its prior state only before its skip is replayed", () => {
     const ev = makeMaker();
     const events: RunEvent[] = [

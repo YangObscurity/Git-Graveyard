@@ -305,6 +305,8 @@ const TERMINAL_TASK_STATES: ReadonlySet<string> = new Set([
   "rejected",
   "failed",
   "abandoned",
+  // A skipped (usually superseded) task never runs again: its Skeletons retire.
+  "skipped",
 ]);
 
 function isRunEvent(value: unknown): value is RunEvent {
