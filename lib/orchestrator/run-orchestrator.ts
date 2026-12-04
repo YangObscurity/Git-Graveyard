@@ -3074,6 +3074,30 @@ export class RunOrchestrator extends EventEmitter {
     if (!added.some((t) => typeof t.supersedes === "string" && t.supersedes.trim().length > 0)) {
       added = added.map((t) => ({ ...t, supersedes: evidence.replacedIds.join(", ") }));
     }
+    // The failed task's blockers and rejections name the repository files its
+    // fix needs. A Planner that leaves them out repeats the same failure, so
+    // give them to the replacement task deterministically.
+    const widened = widenReplanScope(
+      added,
+      evidence.namedFiles,
+      evidence.failedTaskFiles,
+      evidence.replacedIds
+    );
+    added = widened.tasks;
+    if (widened.addedFiles.length > 0) {
+      this.emitEvent({
+        runId,
+        kind: "necromancer.decision",
+        actor: "necromancer",
+        data: {
+          decision: "replan_scope_widened",
+          text: `Added files the blocker named to ${widened.targetId}: ${widened.addedFiles.join(", ")}`,
+          taskId: widened.targetId,
+          files: widened.addedFiles,
+          refs: [],
+        },
+      });
+    }
 
     const approval = await this.decideReplanApproval(runId, handle, added);
     if (!approval.approved) {
@@ -3280,7 +3304,13 @@ export class RunOrchestrator extends EventEmitter {
     scheduler: Scheduler,
     task: ScheduledTask,
     deathCertificate?: DeathCertificate
-  ): { prompt: string; coverageTasks: PactTask[]; replacedIds: string[] } {
+  ): {
+    prompt: string;
+    coverageTasks: PactTask[];
+    replacedIds: string[];
+    namedFiles: string[];
+    failedTaskFiles: string[];
+  } {
     const merged = scheduler.getMergedTasks();
     const coverageTasks: PactTask[] = scheduler
       .getTasks()
@@ -3440,6 +3470,17 @@ export class RunOrchestrator extends EventEmitter {
       prompt: lines.join("\n"),
       coverageTasks,
       replacedIds: [...new Set([task.id, ...chain])],
+      namedFiles: findRepoSourceFilesNamedIn(
+        [
+          ...reasons,
+          ...blockers,
+          ...[task.id, ...chain].map(
+            (id) => allTasks.find((t) => t.id === id)?.rejectionReason ?? ""
+          ),
+        ],
+        files
+      ),
+      failedTaskFiles: [...taskFiles],
     };
   }
 
@@ -6180,6 +6221,69 @@ srv.listen(8080, "0.0.0.0");
 // -----------------------------------------------------------------------------
 
 export const DEFAULT_WEB_MAX_REPLANS = 2;
+
+const REPLAN_SOURCE_FILE =
+  /\.(?:py|pyi|pyx|js|mjs|cjs|jsx|ts|mts|cts|tsx|go|rs|rb|java|kt|scala|c|h|cc|cpp|hpp|cs|php|swift)$/i;
+const REPLAN_MANIFEST_FILE =
+  /(?:^|\/)(?:requirements[\w.-]*\.txt|setup\.py|setup\.cfg|pyproject\.toml|Pipfile|package\.json|tox\.ini|Cargo\.toml|go\.mod|Gemfile)$/;
+
+/**
+ * Repository source and manifest files (paths that exist at HEAD) that the given
+ * texts name exactly. Data files and fixtures are left out on purpose: a blocker
+ * that names a fixture must not hand the next task the means to edit test data.
+ */
+export function findRepoSourceFilesNamedIn(
+  texts: readonly string[],
+  repoFiles: readonly string[]
+): string[] {
+  const haystack = texts.join("\n");
+  if (!haystack.trim()) return [];
+  const found: string[] = [];
+  for (const file of repoFiles) {
+    if (!REPLAN_SOURCE_FILE.test(file) && !REPLAN_MANIFEST_FILE.test(file)) continue;
+    const escaped = file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (new RegExp(`(?:^|[^\\w./-])${escaped}(?![\\w/-])`).test(haystack)) {
+      found.push(file);
+    }
+  }
+  return found;
+}
+
+/**
+ * Adds the `namedFiles` no added task covers to the replacement `soul-stitcher`
+ * task: the one that supersedes the failed task (then the one sharing the most
+ * files with it). Bonesetter-only re-plans are left alone, since a bonesetter
+ * cannot write source files.
+ */
+export function widenReplanScope(
+  added: readonly PactTask[],
+  namedFiles: readonly string[],
+  failedTaskFiles: readonly string[],
+  replacedIds: readonly string[]
+): { tasks: PactTask[]; addedFiles: string[]; targetId?: string } {
+  const tasks = added.map((t) => ({ ...t }));
+  const covered = new Set(tasks.flatMap((t) => t.files ?? t.filesInScope ?? []));
+  const missing = namedFiles.filter((f) => !covered.has(f));
+  if (missing.length === 0) return { tasks, addedFiles: [] };
+  const stitchers = tasks.filter((t) => t.role === "soul-stitcher");
+  if (stitchers.length === 0) return { tasks, addedFiles: [] };
+  const failedSet = new Set(failedTaskFiles);
+  const overlap = (t: PactTask): number =>
+    (t.files ?? t.filesInScope ?? []).filter((f) => failedSet.has(f)).length;
+  const supersedesFailed = (t: PactTask): boolean =>
+    String(t.supersedes ?? "")
+      .split(/[\s,]+/)
+      .some((id) => replacedIds.includes(id));
+  const ranked = [...stitchers].sort(
+    (a, b) =>
+      Number(supersedesFailed(b)) - Number(supersedesFailed(a)) || overlap(b) - overlap(a)
+  );
+  const target = ranked[0];
+  const files = [...new Set([...(target.files ?? target.filesInScope ?? []), ...missing])];
+  target.files = files;
+  target.filesInScope = [...files];
+  return { tasks, addedFiles: missing, targetId: target.id };
+}
 
 /** Default wait for an Owner answer to a blocked-task question on web runs. */
 export const DEFAULT_BLOCKED_ASK_WAIT_MS = 10 * 60 * 1000;

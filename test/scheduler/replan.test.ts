@@ -309,6 +309,8 @@ interface FlowOptions {
   ownerAnswer?: string;
   /** Adds T5 (no dependencies) that always fails, after T2 in Pact order. */
   withUnrelatedFailure?: boolean;
+  /** Extra text appended to T2's failure reason (for example, a file its fix needs). */
+  t2ReasonSuffix?: string;
 }
 
 const UNRELATED_FAILING_TASK = `
@@ -446,7 +448,11 @@ async function runReplanFlow(opts: FlowOptions): Promise<FlowResult> {
         taskId: ctx.taskId,
         data: { logRef, exitCode: 1, status: "failed", refs: [`cmd:${logRef}`] },
       });
-      return { ok: false, taskId: ctx.taskId, reason: ASSERT_ERROR };
+      return {
+        ok: false,
+        taskId: ctx.taskId,
+        reason: ASSERT_ERROR + (opts.t2ReasonSuffix ?? ""),
+      };
     }
     if (ctx.taskId === "T5") {
       return { ok: false, taskId: ctx.taskId, reason: "unrelated failure" };
@@ -589,6 +595,23 @@ describe("RunOrchestrator: bounded re-plan flow", () => {
     assert.equal(t2.state, "skipped");
     assert.equal(t2.rejectionReason, "Superseded by T3");
     assert.equal(result.scheduler!.getTask("T3")!.state, "merged");
+  });
+
+  it("adds a repository file the failed task's reason names to the replacement task's scope", async () => {
+    const result = await runReplanFlow({
+      t2ReasonSuffix: " The fix also needs setup.py, which is not in Files in scope.",
+    });
+
+    assert.equal(result.replanCount, 1);
+    const t3 = result.scheduler!.getTask("T3")!;
+    assert.ok(t3.files.includes("setup.py"), `T3 files: ${t3.files.join(", ")}`);
+    assert.ok(t3.files.includes("tests/test_pyfin.py"));
+    const widened = result.events.find(
+      (e) => e.kind === "necromancer.decision" && e.data?.decision === "replan_scope_widened"
+    );
+    assert.ok(widened);
+    assert.deepEqual(widened!.data.files, ["setup.py"]);
+    assert.equal(result.outcome, "resurrected");
   });
 
   it("stays partial when maxReplans is 0 (re-plan disabled)", async () => {
