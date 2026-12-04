@@ -50,7 +50,11 @@ import {
 import { GET as inviteGet, POST as invitePost } from "@/app/api/admin/invite-codes/route";
 import { GET as settingsGet, PATCH as settingsPatch } from "@/app/api/admin/settings/route";
 import { GET as queueGet, POST as queuePost } from "@/app/api/admin/queue/route";
-import { POST as startRunPost } from "@/app/api/start-run/route";
+import {
+  POST as startRunPost,
+  clearAdmissionQueue as clearRouteAdmissionQueue,
+  getAdmissionQueue,
+} from "@/app/api/start-run/route";
 import { POST as runActionPost } from "@/app/api/admin/runs/[runId]/route";
 import { GET as killGet, POST as killPost } from "@/app/api/admin/kill-switch/route";
 import { GET as promoGet, POST as promoPost } from "@/app/api/admin/promotion-audit/route";
@@ -3045,8 +3049,9 @@ describe("Kill switch stop_gracefully against a live RunOrchestrator + TaskDispa
 
 
 describe("start-run spends invite-code runs", () => {
+  // Empty the queue array the route actually holds (keeping its identity).
   function clearAdmissionQueue(): void {
-    (globalThis as unknown as { __admissionQueue?: unknown[] }).__admissionQueue = [];
+    clearRouteAdmissionQueue();
   }
 
   async function start(code: string, runId: string): Promise<Response> {
@@ -3062,6 +3067,7 @@ describe("start-run spends invite-code runs", () => {
     assert.equal(stores.runStore.lookupInviteCode("count-two"), 2);
 
     assert.equal((await start("count-two", "run-count-1")).status, 202);
+    assert.ok(getAdmissionQueue().some((entry) => entry.runId === "run-count-1"));
     assert.equal(stores.runStore.lookupInviteCode("count-two"), 1);
     assert.equal((await start("count-two", "run-count-2")).status, 202);
     assert.equal(stores.runStore.lookupInviteCode("count-two"), 0);
@@ -3111,9 +3117,7 @@ describe("start-run spends invite-code runs", () => {
       (stores.eventStore as unknown as { append: unknown }).append = original;
     }
     assert.equal(stores.runStore.getRun("run-events-1"), null);
-    const queue = (globalThis as unknown as { __admissionQueue?: Array<{ runId: string }> })
-      .__admissionQueue;
-    assert.ok(!queue?.some((entry) => entry.runId === "run-events-1"));
+    assert.ok(!getAdmissionQueue().some((entry) => entry.runId === "run-events-1"));
     assert.equal(stores.runStore.lookupInviteCode("count-events"), 1);
   });
 
