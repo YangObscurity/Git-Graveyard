@@ -1142,7 +1142,17 @@ export async function handleReportBlocker(
   context: ToolExecutionContext,
   options?: CollaborationToolsOptions
 ): Promise<ReportBlockerResult | CollaborationToolRefusal> {
-  if (!params || typeof params.text !== "string" || !params.text.trim()) {
+  const rawText =
+    typeof params?.text === "string" && params.text.trim().length > 0
+      ? params.text.trim()
+      : undefined;
+  const rawReasonAlias =
+    typeof (params as { reason?: unknown } | null | undefined)?.reason === "string"
+      ? String((params as { reason?: unknown }).reason).trim()
+      : "";
+  const resolvedText =
+    rawText && rawText.length > 0 ? rawText : rawReasonAlias;
+  if (!resolvedText) {
     if (options?.throwOnError) {
       throw new Error("Invalid report_blocker: text and kind must be strings");
     }
@@ -1166,7 +1176,7 @@ export async function handleReportBlocker(
   const blockerId = `blk-${crypto.randomBytes(6).toString("hex")}`;
   const store = options?.collaborationStore ?? defaultCollaborationStore;
 
-  const redactedText = redactText(params.text.trim());
+  const redactedText = redactText(resolvedText);
   const redactedKind = redactText(params.kind.trim());
 
   const blocker: ReportedBlocker = {

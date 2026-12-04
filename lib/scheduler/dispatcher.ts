@@ -2611,6 +2611,7 @@ export class TaskDispatcher {
     )?.recordedAt;
     const recordedTaskResultThisAttempt = Boolean(
       latestTaskResult &&
+        latestTaskResult.skeletonId === skeletonId &&
         (latestTaskResult !== baselineTaskResult ||
           latestTaskResult.recordedAt !== baselineRecordedAt)
     );

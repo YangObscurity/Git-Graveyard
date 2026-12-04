@@ -1065,6 +1065,102 @@ describe("TaskDispatcher pending approval and ask wait/resume", () => {
     assert.equal(scheduler.getTask("T1")?.state, "merged");
   });
 
+  it("still fast-fails on attempt 1 when a stale other-Skeleton task result is recorded alongside this attempt's scope blocker", async () => {
+    const runId = "run-scope-blocker-stale-result";
+    const { tmpDir, gitDir, baseSha } = createTestRepo(runId);
+    tmpDirs.push(tmpDir);
+
+    const eventStore = new EventStore(":memory:");
+    openStores.push(eventStore);
+
+    const approvalManager = new ApprovalManager({ defaultWaitMs: 30_000 });
+    const collaborationStore = new CollaborationStore();
+    const scheduler = new Scheduler({
+      pact: [
+        "- [ ] T1. Fix app.py",
+        "  - role: soul-stitcher",
+        "  - depends:",
+        "  - files: app.py",
+        "  - accept: node --version",
+        "  - hard: no",
+        "  - rules: M1",
+      ].join("\n"),
+      runId,
+      maxAttempts: 3,
+    });
+    const gitService = new GitService({ runsDir: tmpDir });
+
+    const blockerText =
+      "test/pydot_unittest.py sets TEST_DIR = './' and must be edited";
+    let wardenCalls = 0;
+    let currentSkeletonId = "";
+    const dispatcher = new TaskDispatcher({
+      runId,
+      scheduler,
+      gitService,
+      eventStore,
+      runDir: tmpDir,
+      gitDir,
+      baseSha,
+      pollIntervalMs: 15,
+      approvalManager,
+      collaborationStore,
+      supervisorFactory: (opts) => {
+        currentSkeletonId = opts.skeletonId;
+        return {
+          skeletonId: opts.skeletonId,
+          raise: async () => ({ status: "raised" }),
+          dispatchTask: async () => {
+            collaborationStore.recordBlocker({
+              blockerId: `blk-${opts.skeletonId}`,
+              text: blockerText,
+              kind: "scope",
+              skeletonId: opts.skeletonId,
+              role: opts.role,
+              runId,
+              status: "reported",
+              createdAt: Date.now(),
+            } as never);
+            // A late/stale report_task_result from a *previous* attempt's Skeleton
+            // carries a different skeletonId, and getTaskResult is keyed by taskId,
+            // so it must never be mistaken for this attempt's own result.
+            collaborationStore.recordTaskResult({
+              taskId: "T1",
+              status: "completed",
+              summary: "Stale result from a previous attempt's Skeleton",
+              refs: ["app.py:1"],
+              skeletonId: "skel-T1-0-stale",
+              role: opts.role,
+              runId,
+              recordedAt: Date.now(),
+            });
+            return { stopReason: "end_turn" };
+          },
+          finish: async () => {},
+          cancel: async () => {},
+          on: () => {},
+          off: () => {},
+        } as never;
+      },
+      wardenRunner: async (ctx) => {
+        wardenCalls += 1;
+        return makeWardenApprove()(ctx);
+      },
+    });
+
+    const result = await dispatcher.run();
+    const task = scheduler.getTask("T1");
+    assert.notEqual(currentSkeletonId, "skel-T1-0-stale");
+    assert.equal(result.tasksFailed, 1);
+    assert.equal(result.tasksMerged, 0);
+    assert.equal(task?.state, "failed");
+    assert.equal(task?.attempts, 1);
+    assert.equal(task?.maxAttempts, 3);
+    assert.equal(wardenCalls, 0);
+    assert.ok(task?.rejectionReason?.includes("Blocker reported (scope):"));
+    assert.ok(task?.rejectionReason?.includes(blockerText));
+  });
+
   it("feeds a pre-Warden scope rejection into the retry prompt and lastAuditFailure", async () => {
     const runId = "run-scope-gate-retry";
     const { tmpDir, gitDir, baseSha } = createTestRepo(runId);

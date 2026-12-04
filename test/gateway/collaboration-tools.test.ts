@@ -477,6 +477,59 @@ test("report_blocker: records blocker text and kind for mitigation (Requirement 
   assert.equal(invalidKind.code, "INVALID_BLOCKER_KIND");
 });
 
+test("report_blocker: accepts the reason alias and persists trimmed redacted text (Cubic PRRT_kwDOVl9tQs6_ph8v)", async () => {
+  const store = new CollaborationStore();
+  const context: ToolExecutionContext = {
+    skeletonId: "skel-bone",
+    role: "Bonesetter",
+    bearerToken: "token-bone",
+    runId: "run-blk-alias",
+  };
+
+  // `text` is the primary field and is trimmed before it is stored.
+  const viaText: any = await handleReportBlocker(
+    { kind: "scope", text: "  out-of-scope file: test/pydot_unittest.py  " },
+    context,
+    { collaborationStore: store }
+  );
+  assert.equal(viaText.recorded, true);
+  assert.equal(viaText.text, "out-of-scope file: test/pydot_unittest.py");
+  assert.equal(viaText.kind, "scope");
+
+  // `reason` is accepted as a fallback alias for `text`.
+  const viaReason: any = await handleReportBlocker(
+    { kind: "scope", reason: "  qa fixture edits setup.py  " } as any,
+    context,
+    { collaborationStore: store }
+  );
+  assert.equal(viaReason.recorded, true);
+  assert.equal(viaReason.text, "qa fixture edits setup.py");
+  assert.equal(viaReason.kind, "scope");
+
+  const blockers = store.getBlockers("run-blk-alias");
+  assert.equal(blockers.length, 2);
+  assert.equal(blockers[0].text, "out-of-scope file: test/pydot_unittest.py");
+  assert.equal(blockers[1].text, "qa fixture edits setup.py");
+
+  // Neither text nor reason -> INVALID_BLOCKER_TEXT.
+  const noText: any = await handleReportBlocker(
+    { kind: "scope" } as any,
+    context,
+    { collaborationStore: store }
+  );
+  assert.equal(noText.status, "refused");
+  assert.equal(noText.code, "INVALID_BLOCKER_TEXT");
+
+  // The reason alias alone still requires `kind`.
+  const noKind: any = await handleReportBlocker(
+    { reason: "environment is broken" } as any,
+    context,
+    { collaborationStore: store }
+  );
+  assert.equal(noKind.status, "refused");
+  assert.equal(noKind.code, "INVALID_BLOCKER_KIND");
+});
+
 test("ack_message: marks message as Acknowledged (Requirement 19.16)", async () => {
   const store = new CollaborationStore();
   const emittedEvents: Array<{ kind: string; runId: string; actor: string; data: Record<string, unknown> }> = [];
