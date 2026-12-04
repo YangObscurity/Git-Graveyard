@@ -417,14 +417,17 @@ export function isImportUnlockProgress(
   ) {
     return false;
   }
+  // The baseline must have run something (an empty suite is not "dead on
+  // import") and every counted test must have failed.
   const baselineDeadOnImport =
-    before.passed === 0 && before.failed >= before.total;
+    before.total > 0 && before.passed === 0 && before.failed >= before.total;
   const newlyRunnable = after.total - before.total;
+  // Unlocking the suite must pass more of the newly runnable tests than it
+  // fails: a candidate that unlocks 100 tests but fails 90 is not progress.
   return (
     baselineDeadOnImport &&
-    after.passed > 0 &&
     newlyRunnable > 0 &&
-    after.failed - before.failed < newlyRunnable
+    after.passed - before.passed > after.failed - before.failed
   );
 }
 

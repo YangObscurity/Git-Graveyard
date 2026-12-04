@@ -1921,13 +1921,28 @@ export class Scheduler {
         refs: [],
       },
     };
+    this.writeAskClosedEvent(envelope, 0);
+  }
+
+  /**
+   * Writes an ask-close event, retrying a failed write twice: without it the run
+   * view keeps showing a question that is already resolved in memory.
+   */
+  private writeAskClosedEvent(envelope: EventEnvelope, attempt: number): void {
+    const retry = (): void => {
+      if (attempt >= 2) return;
+      const timer = setTimeout(() => this.writeAskClosedEvent(envelope, attempt + 1), 25);
+      if (typeof (timer as any).unref === "function") {
+        (timer as any).unref();
+      }
+    };
     try {
-      const res = this._emit(envelope);
-      if (res && typeof (res as Promise<unknown>).catch === "function") {
-        (res as Promise<unknown>).catch(() => {});
+      const res = this._emit?.(envelope);
+      if (res && typeof (res as Promise<unknown>).then === "function") {
+        (res as Promise<unknown>).then(undefined, retry);
       }
     } catch {
-      // Best-effort audit write; the ask is already resolved in memory.
+      retry();
     }
   }
 

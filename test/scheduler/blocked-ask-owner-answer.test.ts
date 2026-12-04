@@ -5,7 +5,10 @@
 // - `python3 -c "import ..."` smoke checks stopped for a human approval.
 
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { after, describe, it } from "node:test";
 import type { EventEnvelope } from "../../lib/events/types";
 import type { PactTask } from "../../lib/pact/pact-parser";
 import { Scheduler } from "../../lib/scheduler/scheduler";
@@ -16,7 +19,17 @@ import {
 import {
   classifyCommand,
   isSafePythonSmokeCheck,
+  isWorktreePyCompile,
 } from "../../lib/gateway/command-policy";
+
+// A worktree holding the repository's own modules: `pydot/` and `test/`.
+const WORKTREE = fs.mkdtempSync(path.join(os.tmpdir(), "gg-smoke-"));
+fs.mkdirSync(path.join(WORKTREE, "pydot"));
+fs.writeFileSync(path.join(WORKTREE, "pydot", "__init__.py"), "");
+fs.mkdirSync(path.join(WORKTREE, "test"));
+fs.writeFileSync(path.join(WORKTREE, "test", "pydot_unittest.py"), "");
+after(() => fs.rmSync(WORKTREE, { recursive: true, force: true }));
+const inWorktree = { worktreeRoot: WORKTREE, cwd: WORKTREE };
 import {
   normalizeInlineAcceptCommands,
   rewriteInlineAcceptCommand,
@@ -60,6 +73,19 @@ describe("Warden: import-unlock progress is not a regression", () => {
     assert.match(String(res.reason), /failing tests increased from 1 to 2/);
   });
 
+  it("rejects an empty baseline and an unlock that fails most new tests", () => {
+    // No tests at all is not "dead on import".
+    assert.equal(
+      checkNoTestWeakening({ total: 0, passed: 0, failed: 0 }, { total: 5, passed: 3, failed: 2 }).ok,
+      false
+    );
+    // Unlocking 100 tests and failing 90 of them is not progress.
+    assert.equal(
+      isImportUnlockProgress({ total: 1, passed: 0, failed: 1 }, { total: 100, passed: 10, failed: 90 }),
+      false
+    );
+  });
+
   it("still rejects when nothing new runs or nothing passes", () => {
     assert.equal(
       checkNoTestWeakening({ total: 1, passed: 0, failed: 1 }, { total: 1, passed: 0, failed: 2 }).ok,
@@ -72,37 +98,83 @@ describe("Warden: import-unlock progress is not a regression", () => {
   });
 });
 
-describe("Command policy: side-effect-free python -c smoke checks run unattended", () => {
-  it("allows import / assert / print one-liners", () => {
+describe("Command policy: strict allowlisted python -c smoke checks run unattended", () => {
+  it("allows import / assert / print one-liners over the repository's own modules", () => {
     for (const code of [
       "import test.pydot_unittest",
       "import test.pydot_unittest, pydot; assert pydot.graph_from_dot_data('digraph G { a -> b }')",
       "from pydot import Dot; print(Dot)",
     ]) {
-      assert.equal(isSafePythonSmokeCheck(code), true, code);
-      assert.equal(classifyCommand(["python3", "-c", code]).classification, "allowed", code);
+      assert.equal(isSafePythonSmokeCheck(code, WORKTREE), true, code);
+      assert.equal(classifyCommand(["python3", "-c", code], inWorktree).classification, "allowed", code);
     }
   });
 
-  it("keeps OS, process, file, network and dynamic code behind approval or blocked", () => {
+  it("allows nothing without a worktree", () => {
+    assert.equal(isSafePythonSmokeCheck("import pydot", undefined), false);
+    assert.equal(
+      classifyCommand(["python3", "-c", "import pydot"]).classification,
+      "needs_approval"
+    );
+  });
+
+  it("refuses standard-library imports, dunder chains, unknown names and dynamic code", () => {
     const cases: Array<[string, string]> = [
+      ["import posix; assert posix.execv('/bin/sh', ['sh'])", "needs_approval"],
+      ["assert ().__class__.__bases__[0].__subclasses__()", "needs_approval"],
       ["import subprocess; subprocess.run(['ls'])", "needs_approval"],
+      ["import json; print(json)", "needs_approval"],
+      ["import pydot; assert pydot.os.system('id')", "needs_approval"],
+      ["import pydot; assert (lambda: pydot)()", "needs_approval"],
+      ["import pydot; assert [x for x in pydot.Dot()]", "needs_approval"],
+      ["import pydot; print(f'{pydot}')", "needs_approval"],
       ["open('x','w').write('y')", "needs_approval"],
-      ["__import__('os').system('id')", "needs_approval"],
       ["import os; print(os.environ)", "blocked"],
     ];
     for (const [code, expected] of cases) {
-      assert.equal(isSafePythonSmokeCheck(code), false, code);
-      assert.equal(classifyCommand(["python3", "-c", code]).classification, expected, code);
+      assert.equal(isSafePythonSmokeCheck(code, WORKTREE), false, code);
+      assert.equal(
+        classifyCommand(["python3", "-c", code], inWorktree).classification,
+        expected,
+        code
+      );
     }
+  });
+
+  it("allows py_compile only for .py files inside the worktree", () => {
+    assert.equal(isWorktreePyCompile(["pydot/__init__.py"], WORKTREE, WORKTREE), true);
+    assert.equal(isWorktreePyCompile(["../outside.py"], WORKTREE, WORKTREE), false);
+    assert.equal(isWorktreePyCompile(["/etc/passwd.py"], WORKTREE, WORKTREE), false);
+    assert.equal(isWorktreePyCompile(["setup.cfg"], WORKTREE, WORKTREE), false);
+    assert.equal(
+      classifyCommand(["python3", "-m", "py_compile", "pydot/__init__.py"], inWorktree).classification,
+      "allowed"
+    );
+    assert.equal(
+      classifyCommand(["python3", "-m", "py_compile", "../outside.py"], inWorktree).classification,
+      "needs_approval"
+    );
   });
 });
 
 describe("Planner: inline accept commands that would stop for approval are rewritten", () => {
   it("keeps an allowlisted import smoke check", () => {
     assert.equal(
-      rewriteInlineAcceptCommand('python3 -c "import test.pydot_unittest"', ["test/pydot_unittest.py"]),
+      rewriteInlineAcceptCommand('python3 -c "import test.pydot_unittest"', ["test/pydot_unittest.py"], {
+        worktreeRoot: WORKTREE,
+      }),
       null
+    );
+  });
+
+  it("shell-quotes test paths and keeps the project's pytest runner", () => {
+    assert.equal(
+      rewriteInlineAcceptCommand(
+        "python3 -c \"import subprocess\"",
+        ["tests/test_a;rm -rf x.py"],
+        { recordedTestCommand: "python -m pytest -q" }
+      ),
+      "python3 -m pytest -v 'tests/test_a;rm -rf x.py'"
     );
   });
 
@@ -173,9 +245,10 @@ describe("Scheduler: blocked-task asks are closed and acknowledged, not left dan
     assert.equal(scheduler.getTask("T2")?.state, "blocked");
     assert.equal(ask!.resolved, true);
 
-    // Any later dependency evaluation (here: another task finishing) must not
-    // raise "Task T2 is blocked because dependency T1 became failed" again.
-    scheduler.failTask("T3", "unrelated");
+    // A later full dependency evaluation (addTasks runs evaluateAllDependencies)
+    // must not raise "Task T2 is blocked because dependency T1 became failed" again.
+    const added = scheduler.addTasks([task("T4", [], ["d.py"])]);
+    assert.equal(added.added.length, 1);
     const raisedForT2 = events.filter(
       (e) => e.kind === "ask.raised" && (e.data as any).taskId === "T2"
     );

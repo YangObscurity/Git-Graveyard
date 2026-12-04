@@ -901,16 +901,35 @@ const PYTHON_TEST_FILE = /(?:^|\/)(?:test_[^/]*|[^/]*_test|[^/]*_unittest|tests?
  * Returns the allowlisted replacement for an inline-interpreter acceptance
  * command, or `null` when the command is fine as written.
  */
+export interface InlineAcceptRewriteOptions {
+  /** Worktree the command runs in; lets allowlisted smoke checks stay as written. */
+  worktreeRoot?: string;
+  /** The project's recorded test command; picks pytest over unittest when it uses pytest. */
+  recordedTestCommand?: string;
+}
+
+/** POSIX shell single-quote one argument. */
+function shellQuote(arg: string): string {
+  return /^[\w./-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'"'"'`)}'`;
+}
+
 export function rewriteInlineAcceptCommand(
   accept: string,
-  files: readonly string[]
+  files: readonly string[],
+  options: InlineAcceptRewriteOptions = {}
 ): string | null {
   const cmd = accept.trim();
   // A one-liner the command policy already runs unattended (an import/assert
   // smoke check) is kept as the Planner wrote it.
   try {
     const argv = tokenizeSimpleCommand(cmd).map((w) => removeQuotes(w));
-    if (argv.length > 0 && classifyCommand(argv).classification === "allowed") {
+    if (
+      argv.length > 0 &&
+      classifyCommand(argv, {
+        worktreeRoot: options.worktreeRoot,
+        cwd: options.worktreeRoot,
+      }).classification === "allowed"
+    ) {
       return null;
     }
   } catch {
@@ -920,9 +939,14 @@ export function rewriteInlineAcceptCommand(
     const testFiles = files.filter(
       (f) => PYTHON_TEST_FILE.test(f) || /(?:^|\/)tests?\/[^/]+\.py$/i.test(f)
     ).filter((f) => !/(?:^|\/)__init__\.py$/.test(f));
+    // Keep the project's own runner: a pytest-style suite run under unittest
+    // collects nothing and exits 5.
+    const usesPytest =
+      /\bpytest\b/.test(options.recordedTestCommand ?? "") || /\bpytest\b/.test(cmd);
+    const runner = usesPytest ? "python3 -m pytest" : "python3 -m unittest";
     return testFiles.length > 0
-      ? `python3 -m unittest -v ${testFiles.join(" ")}`
-      : "python3 -m unittest";
+      ? `${runner} -v ${testFiles.map(shellQuote).join(" ")}`
+      : runner;
   }
   if (INLINE_NODE_ACCEPT.test(cmd)) {
     return "npm test";
@@ -931,19 +955,27 @@ export function rewriteInlineAcceptCommand(
 }
 
 /** Applies {@link rewriteInlineAcceptCommand} to every task and re-renders the Pact. */
-export function normalizeInlineAcceptCommands(parsed: {
-  markdown: string;
-  tasks: PactTask[];
-}): { markdown: string; tasks: PactTask[] } {
+export function normalizeInlineAcceptCommands(
+  parsed: {
+    markdown: string;
+    tasks: PactTask[];
+  },
+  options: InlineAcceptRewriteOptions = {}
+): { markdown: string; tasks: PactTask[] } {
   let changed = false;
   const tasks = parsed.tasks.map((t) => {
     const current = String(t.acceptanceCommand ?? t.accept ?? "");
-    const next = rewriteInlineAcceptCommand(current, t.files ?? t.filesInScope ?? []);
+    const next = rewriteInlineAcceptCommand(current, t.files ?? t.filesInScope ?? [], options);
     if (next === null) return t;
     changed = true;
     return { ...t, acceptanceCommand: next, accept: next };
   });
-  return changed ? { markdown: renderPact(tasks), tasks } : parsed;
+  const hasSupersedes = tasks.some(
+    (t) => typeof t.supersedes === "string" && t.supersedes.trim().length > 0
+  );
+  return changed
+    ? { markdown: renderPact(tasks, { includeSupersedes: hasSupersedes }), tasks }
+    : parsed;
 }
 
 async function executePlannerWorkflow(
@@ -1068,7 +1100,11 @@ async function executePlannerWorkflow(
   // 3b. Inline interpreter one-liners (`python3 -c`, `node -e`) are never on the
   // sandbox allowlist, so every run of such an `- accept:` stops for a human
   // approval. Rewrite them to the allowlisted test runner for the task's scope.
-  parsedPact = normalizeInlineAcceptCommands(parsedPact);
+  const recordedTest = (options.deathCertificate as any)?.test?.command;
+  parsedPact = normalizeInlineAcceptCommands(parsedPact, {
+    worktreeRoot: options.worktreeDir ?? options.repoPath,
+    recordedTestCommand: typeof recordedTest === "string" ? recordedTest : undefined,
+  });
 
   // 4. Verify DeathCertificate failure coverage via PactService.verifyDeathCertificateCoverage (fail-closed).
   // Re-plan mode verifies coverage over the union of the already-merged tasks and the added tasks.

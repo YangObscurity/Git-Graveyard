@@ -5956,6 +5956,10 @@ srv.listen(8080, "0.0.0.0");
     const text =
       typeof answer === "string" ? answer.trim() : answer == null ? "" : JSON.stringify(answer);
     const lower = text.toLowerCase();
+    // An empty answer is not an answer: leave the question open.
+    if (text.length === 0) {
+      return false;
+    }
     try {
       if (lower === "skip" || lower === "stop") {
         scheduler.answerAsk(askId, lower);
@@ -5964,14 +5968,20 @@ srv.listen(8080, "0.0.0.0");
         scheduler.answerAsk(askId, "re-plan");
       } else {
         scheduler.acknowledgeBlockedAsk(askId, "re-plan");
-        if (lower !== "re-plan" && lower !== "replan" && text.length > 0) {
+        const hasGuidance = lower !== "re-plan" && lower !== "replan";
+        if (hasGuidance) {
           const notes = this.ownerReplanGuidance.get(runId) ?? [];
           notes.push(redactText(text).slice(0, 2000));
           this.ownerReplanGuidance.set(runId, notes);
         }
-        // A re-plan already in progress will supersede the failed dependency;
-        // otherwise grant the one re-plan the Owner asked for.
-        if (!this.replansInFlight.has(runId) && (this.replanBudgets.get(runId) ?? 0) <= 0) {
+        // A re-plan already in progress will supersede the failed dependency, so
+        // a bare "re-plan" needs no extra budget. Typed guidance arriving while
+        // the Planner is already running cannot reach that prompt: keep one
+        // re-plan for it so the next dead end uses it.
+        if (
+          (this.replanBudgets.get(runId) ?? 0) <= 0 &&
+          (!this.replansInFlight.has(runId) || hasGuidance)
+        ) {
           this.replanBudgets.set(runId, 1);
         }
         this.emitEvent({

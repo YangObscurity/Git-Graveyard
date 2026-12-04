@@ -771,38 +771,129 @@ export function isEnvironmentDump(
 }
 
 const PYTHON_SMOKE_FORBIDDEN =
-  /\b(?:os|sys|subprocess|socket|ssl|urllib\d?|http|requests|httpx|aiohttp|ftplib|smtplib|telnetlib|shutil|pathlib|glob|tempfile|ctypes|cffi|pty|signal|importlib|builtins|pickle|marshal|multiprocessing|threading|asyncio|webbrowser|open|eval|exec|compile|__import__|getattr|setattr|delattr|globals|locals|vars|input|breakpoint|environ|getenv|putenv|system|popen|spawn|fork|kill|remove|unlink|rmdir|rmtree|rename|replace|write|writelines|chmod|chown)\b|__/;
+  /\b(?:os|posix|nt|sys|subprocess|socket|ssl|urllib\d?|http|requests|httpx|aiohttp|ftplib|smtplib|telnetlib|shutil|pathlib|glob|tempfile|ctypes|cffi|pty|signal|importlib|builtins|pickle|marshal|multiprocessing|threading|asyncio|webbrowser|open|eval|exec|execv|execve|compile|getattr|setattr|delattr|globals|locals|vars|input|breakpoint|environ|getenv|putenv|system|popen|spawn|fork|kill|remove|unlink|rmdir|rmtree|rename|replace|write|writelines|chmod|chown)\b/;
+
+/** Names an `assert`/`print` expression may use besides the names it imported. */
+const PYTHON_SMOKE_SAFE_NAMES = new Set([
+  "True", "False", "None", "and", "or", "not", "in", "is", "if", "else",
+  "len", "isinstance", "str", "int", "float", "bool", "list", "dict",
+  "tuple", "set", "repr", "type",
+]);
+
+/** True when `top` names a module or package at the root of the worktree. */
+function isWorktreeModule(worktreeRoot: string, top: string): boolean {
+  try {
+    const file = path.join(worktreeRoot, `${top}.py`);
+    if (fs.existsSync(file) && fs.statSync(file).isFile()) return true;
+    const dir = path.join(worktreeRoot, top);
+    return fs.existsSync(dir) && fs.statSync(dir).isDirectory();
+  } catch {
+    return false;
+  }
+}
 
 /**
- * True when a `python -c` program is a side-effect-free smoke check: only
- * `import x`, `from x import y`, `assert ...` and `print(...)` statements, with
- * no OS, process, network, file, reflection or dynamic-code names. Importing the
- * repository's own modules runs its code exactly as the already-allowed
- * `python -m unittest` does, so this adds no new capability.
+ * True when a `python -c` program is a strict allowlisted smoke check:
+ * - statements are only `import m`, `from m import n`, `assert <expr>` and
+ *   `print(<expr>)`;
+ * - every imported module is the repository's own (a top-level `.py` file or
+ *   package in `worktreeRoot`), so it runs exactly the code the already-allowed
+ *   `python -m unittest` runs, and nothing from the standard library;
+ * - expressions use only those imported names, a few pure builtins, literals,
+ *   attribute access, calls, comparisons and arithmetic; no dunder names, no
+ *   lambdas or comprehensions, and no OS/process/network/file names anywhere.
+ * Without a `worktreeRoot` nothing qualifies.
  */
-export function isSafePythonSmokeCheck(code: string): boolean {
+export function isSafePythonSmokeCheck(code: string, worktreeRoot?: string): boolean {
+  if (!worktreeRoot) return false;
   const src = code.trim();
   if (!src || src.length > 600) return false;
-  if (PYTHON_SMOKE_FORBIDDEN.test(src)) return false;
-  const statements = src
+  // Strip string literals first so their text cannot hide or fake syntax.
+  const stripped = src.replace(/'(?:[^'\\n]|\.)*'|"(?:[^"\\n]|\.)*"/g, '""');
+  if (/[\@`$]|__|:=|\blambda\b|\bfor\b|\bwhile\b|\bdef\b|\bclass\b/.test(stripped)) {
+    return false;
+  }
+  if (!/^[\w\s.,()[\]{}:=!<>+\-*/%"';]*$/.test(stripped)) return false;
+  if (PYTHON_SMOKE_FORBIDDEN.test(stripped)) return false;
+
+  const statements = stripped
     .split(/[;\n]/)
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0);
+    .map((st) => st.trim())
+    .filter((st) => st.length > 0);
   if (statements.length === 0) return false;
-  const moduleName = String.raw`[A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)*`;
+
+  const moduleName = String.raw`[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*`;
   const importStmt = new RegExp(
-    String.raw`^import\s+${moduleName}(?:\s+as\s+\w+)?(?:\s*,\s*${moduleName}(?:\s+as\s+\w+)?)*$`
+    String.raw`^import\s+(${moduleName}(?:\s+as\s+\w+)?(?:\s*,\s*${moduleName}(?:\s+as\s+\w+)?)*)$`
   );
   const fromStmt = new RegExp(
-    String.raw`^from\s+\.{0,2}${moduleName}?\s+import\s+(?:\w+(?:\s+as\s+\w+)?)(?:\s*,\s*\w+(?:\s+as\s+\w+)?)*$`
+    String.raw`^from\s+(${moduleName})\s+import\s+(\w+(?:\s+as\s+\w+)?(?:\s*,\s*\w+(?:\s+as\s+\w+)?)*)$`
   );
-  return statements.every(
-    (s) =>
-      importStmt.test(s) ||
-      fromStmt.test(s) ||
-      /^assert\s+\S/.test(s) ||
-      /^print\s*\(.*\)$/.test(s)
-  );
+  const bound = new Set<string>();
+  const exprs: string[] = [];
+
+  for (const st of statements) {
+    const imp = importStmt.exec(st);
+    if (imp) {
+      for (const part of imp[1].split(",")) {
+        const [mod, alias] = part.trim().split(/\s+as\s+/);
+        const top = mod.split(".")[0];
+        if (!isWorktreeModule(worktreeRoot, top)) return false;
+        bound.add(alias ? alias.trim() : top);
+      }
+      continue;
+    }
+    const from = fromStmt.exec(st);
+    if (from) {
+      if (!isWorktreeModule(worktreeRoot, from[1].split(".")[0])) return false;
+      for (const part of from[2].split(",")) {
+        const [name, alias] = part.trim().split(/\s+as\s+/);
+        bound.add((alias ?? name).trim());
+      }
+      continue;
+    }
+    const assertMatch = /^assert\s+(\S.*)$/.exec(st);
+    if (assertMatch) {
+      exprs.push(assertMatch[1]);
+      continue;
+    }
+    const printMatch = /^print\s*\((.*)\)$/.exec(st);
+    if (printMatch) {
+      exprs.push(printMatch[1]);
+      continue;
+    }
+    return false;
+  }
+
+  // Every bare name (not an attribute after a dot, not inside a number) must be
+  // an imported name or an allowlisted builtin.
+  for (const expr of exprs) {
+    const names = expr.match(/(?<![\w.])[A-Za-z_]\w*/g) ?? [];
+    for (const name of names) {
+      if (!bound.has(name) && !PYTHON_SMOKE_SAFE_NAMES.has(name)) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * True when every argument after `python -m py_compile` is a relative `.py`
+ * path that resolves inside `worktreeRoot`.
+ */
+export function isWorktreePyCompile(
+  args: readonly string[],
+  worktreeRoot?: string,
+  cwd?: string
+): boolean {
+  if (!worktreeRoot || args.length === 0) return false;
+  const root = path.resolve(worktreeRoot);
+  const base = path.resolve(cwd ?? worktreeRoot);
+  return args.every((arg) => {
+    if (!/\.py$/i.test(arg) || arg.startsWith("-") || path.isAbsolute(arg)) return false;
+    const resolved = path.resolve(base, arg);
+    const rel = path.relative(root, resolved);
+    return rel.length > 0 && !rel.startsWith("..") && !path.isAbsolute(rel);
+  });
 }
 
 /**
@@ -957,7 +1048,8 @@ export function checkHardBlocks(argv: readonly string[] | string[]): {
  */
 export function checkAllowedRules(
   argv: readonly string[] | string[],
-  policy?: CommandPolicyData
+  policy?: CommandPolicyData,
+  context?: { worktreeRoot?: string; cwd?: string }
 ): { allowed: boolean; ruleId?: string } {
   if (argv.length === 0) {
     return { allowed: false };
@@ -1080,8 +1172,13 @@ export function checkAllowedRules(
     return { allowed: true, ruleId: "python-unittest" };
   }
 
-  // python -m py_compile <files>: syntax check only
-  if ((cmd === "python" || cmd === "python3") && sub1 === "-m" && sub2 === "py_compile") {
+  // python -m py_compile <files>: syntax check of worktree sources only
+  if (
+    (cmd === "python" || cmd === "python3") &&
+    sub1 === "-m" &&
+    sub2 === "py_compile" &&
+    isWorktreePyCompile(argv.slice(3), context?.worktreeRoot, context?.cwd)
+  ) {
     return { allowed: true, ruleId: "python-py-compile" };
   }
 
@@ -1091,7 +1188,7 @@ export function checkAllowedRules(
     (cmd === "python" || cmd === "python3") &&
     sub1 === "-c" &&
     argv.length === 3 &&
-    isSafePythonSmokeCheck(argv[2] ?? "")
+    isSafePythonSmokeCheck(argv[2] ?? "", context?.worktreeRoot)
   ) {
     return { allowed: true, ruleId: "python-c-smoke-check" };
   }
@@ -1216,7 +1313,10 @@ export function classifyCommand(
   }
 
   // 5. Check allowed command rules (Requirement 20.3)
-  const allowedCheck = checkAllowedRules(argvCopy, policy);
+  const allowedCheck = checkAllowedRules(argvCopy, policy, {
+    worktreeRoot: options?.worktreeRoot,
+    cwd: options?.cwd,
+  });
   if (allowedCheck.allowed) {
     return {
       classification: "allowed",

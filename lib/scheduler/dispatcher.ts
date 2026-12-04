@@ -2195,7 +2195,29 @@ export class TaskDispatcher {
     }
     try {
       return (await hook()) === true;
-    } catch {
+    } catch (err) {
+      // The run drains now: record why, and close the open questions so no
+      // stale "Needs you" outlives the run.
+      const message = err instanceof Error ? err.message : String(err);
+      try {
+        this.emitEvent({
+          runId: this.runId,
+          kind: "necromancer.decision",
+          actor: "necromancer",
+          data: {
+            decision: "blocked_answer_wait_failed",
+            text: redactText(message).slice(0, 400),
+            refs: [],
+          },
+        } as EventInput);
+      } catch {
+        // Best-effort audit write.
+      }
+      try {
+        this.scheduler.closeOpenBlockedAsks("Closed: waiting for an answer failed");
+      } catch {
+        // Nothing more to do; the run completes normally.
+      }
       return false;
     }
   }
