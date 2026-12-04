@@ -222,7 +222,10 @@
         "poetry",
         "git",
         "npx",
-        "tsc"
+        "tsc",
+        "dot",
+        "pkg-config",
+        "sqlite3"
       ],
       "flags": [
         "-v",
