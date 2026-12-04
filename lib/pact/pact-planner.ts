@@ -351,8 +351,9 @@ ${signalLines}
 1. Every failure listed in the Death Certificate must be addressed by at least one task matching its ruleId (in \`rules:\`), its repository file path (in \`files:\`), or its step keyword (\`install\`, \`build\`, \`test\`, \`retry\`) in the task title.
    Always list the actual repository file paths to modify in \`files:\` — never list only a \`cmd:\` reference, because \`files:\` is enforced as the edit scope allow-list.
    For a failure without a ruleId (shown as [UNKNOWN]), include its step keyword in the task title (e.g., "test", "build", "install") or, if it names a repository file path, include that path in \`files:\`.
-2. Roles must be strictly either "bonesetter" (for dependency/package updates) or "soul-stitcher" (for code/API fixes).
-3. Include non-removable requirements:
+2. Roles must be strictly either "bonesetter" (ONLY for root manifest/lockfile-only tasks: package.json, package-lock.json, yarn.lock, pnpm-lock.yaml, requirements.txt, pyproject.toml, Pipfile, Pipfile.lock, poetry.lock, npm-shrinkwrap.json) or "soul-stitcher" (for source, test, setup.py, nested paths, or mixed manifest+code edits). Never assign "bonesetter" to a task that edits .py/.js/.ts or nested paths.
+3. If an earlier "bonesetter" manifest task has a downstream "soul-stitcher" task repairing broken source or test code, set \`- accept:\` on the "bonesetter" task to verify the dependency install (for example \`pip install -r requirements.txt\` or \`npm install --ignore-scripts\`), not the downstream test suite.
+4. Include non-removable requirements:
    - Grimoire syntax/gate task
    - Warden final check task
    - Scribe report task

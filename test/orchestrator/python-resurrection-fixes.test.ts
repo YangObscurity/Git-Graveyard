@@ -377,4 +377,118 @@ describe("Python resurrection, Grimoire hydration, CommandPolicy, and Scheduler 
     assert.equal(scheduler.getTask("T1")!.state, "skipped");
     assert.equal(scheduler.getTask("T2")!.state, "skipped");
   });
+
+  it("createLivePlannerSessionClient promotes bonesetter tasks with non-manifest files to soul-stitcher and preserves supersedes", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "live-role-norm-"));
+    const host = new RuntimeHost({
+      skipReconcile: true,
+      runStore: new RunStore(path.join(tmp, "runs.db")),
+      eventStore: new EventStore(path.join(tmp, "events.db")),
+      logStore: new LogStore({ dir: path.join(tmp, "logs") }),
+      closeStoresOnShutdown: true,
+    });
+    const orch = new RunOrchestrator({ host, runsDir: path.join(tmp, "runs") });
+    try {
+      const captured: string[] = [];
+      const chunks: string[] = [];
+      const replanSupervisor = {
+        dispatchTask: async (args: { taskText: string }) => {
+          captured.push(args.taskText);
+          chunks.push(
+            "```markdown\n" +
+              "- [ ] T3. Repair requirements and test aliases together\n" +
+              "  - role: bonesetter\n" +
+              "  - depends:\n" +
+              "  - files: requirements.txt, tests/test_pyfin.py\n" +
+              "  - accept: python3 -m unittest -v tests/__init__.py tests/test_pyfin.py\n" +
+              "  - hard: no\n" +
+              "  - rules: M1, M2\n" +
+              "  - supersedes: T1, T2\n" +
+              "```\n"
+          );
+        },
+      };
+
+      const replanClient = (orch as any).createLivePlannerSessionClient(
+        replanSupervisor,
+        tmp,
+        chunks,
+        undefined,
+        { allowSupersedes: true, existingTaskIds: ["T1", "T2"], isReplan: true }
+      );
+      const rendered = await replanClient.prompt("Re-plan evidence");
+      assert.match(captured[0], /role: soul-stitcher/i);
+      assert.match(rendered, /- role: soul-stitcher/);
+      assert.match(rendered, /- supersedes: T1, T2/);
+      assert.doesNotMatch(rendered, /- role: bonesetter/);
+    } finally {
+      await orch.shutdown().catch(() => {});
+      await host.stop({ closeStores: true }).catch(() => {});
+      try {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      } catch {}
+    }
+  });
+
+  it("buildReplanEvidence includes blocked dependents files and Scheduler deduplicates blocked asks", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "replan-blocked-dedup-"));
+    const host = new RuntimeHost({
+      skipReconcile: true,
+      runStore: new RunStore(path.join(tmp, "runs.db")),
+      eventStore: new EventStore(path.join(tmp, "events.db")),
+      logStore: new LogStore({ dir: path.join(tmp, "logs") }),
+      closeStoresOnShutdown: true,
+    });
+    const orch = new RunOrchestrator({ host, runsDir: path.join(tmp, "runs") });
+    try {
+      const scheduler = new Scheduler({
+        tasks: [
+          makeTask({
+            id: "T1",
+            role: "bonesetter",
+            files: ["requirements.txt"],
+            filesInScope: ["requirements.txt"],
+          }),
+          makeTask({
+            id: "T2",
+            role: "soul-stitcher",
+            dependencies: ["T1"],
+            files: ["setup.py", "pyfin/pyfin.py", "tests/test_pyfin.py"],
+            filesInScope: ["setup.py", "pyfin/pyfin.py", "tests/test_pyfin.py"],
+          }),
+        ],
+        approvedTaskIds: ["T1", "T2"],
+      });
+      scheduler.dispatchTask("T1");
+      scheduler.markInReview("T1");
+      scheduler.rejectTask("T1", { reason: "failed acceptance", retry: false });
+      scheduler.failTask("T1", "failed acceptance");
+      assert.equal(scheduler.getPendingAsks().length, 1);
+
+      const ev = (orch as any).buildReplanEvidence(
+        "run-dedup-1",
+        scheduler,
+        scheduler.getTask("T1")
+      );
+      assert.match(ev.prompt, /T2 \(soul-stitcher\).*setup\.py, pyfin\/pyfin\.py, tests\/test_pyfin\.py/);
+      assert.match(ev.prompt, /role: soul-stitcher/);
+
+      // Re-evaluating dependencies during addTasks must not emit a duplicate ask for already-blocked T2.
+      scheduler.addTasks([
+        makeTask({
+          id: "T3",
+          role: "soul-stitcher",
+          supersedes: "T1, T2",
+          files: ["requirements.txt", "setup.py", "pyfin/pyfin.py", "tests/test_pyfin.py"],
+        }),
+      ]);
+      assert.equal(scheduler.getPendingAsks().length, 1);
+    } finally {
+      await orch.shutdown().catch(() => {});
+      await host.stop({ closeStores: true }).catch(() => {});
+      try {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      } catch {}
+    }
+  });
 });

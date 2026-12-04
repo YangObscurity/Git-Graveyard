@@ -1705,8 +1705,10 @@ export class Scheduler {
         this.transitionTask(task, "blocked", {
           reason: `Dependency ${failingDepId} is failed, abandoned, or skipped`,
         });
-        const depState = this._taskMap.get(failingDepId)?.state ?? "failed";
-        this.raiseAskForBlockedTask(task, failingDepId, depState);
+        if (!this.hasOpenBlockedAsk(task.id, failingDepId)) {
+          const depState = this._taskMap.get(failingDepId)?.state ?? "failed";
+          this.raiseAskForBlockedTask(task, failingDepId, depState);
+        }
       } else if (this.areAllDependenciesMerged(task)) {
         this.transitionTask(task, "ready", {
           reason: "All dependencies merged",
@@ -1722,6 +1724,15 @@ export class Scheduler {
   // ---------------------------------------------------------------------------
   // User Asks (Requirement 23.4)
   // ---------------------------------------------------------------------------
+
+  private hasOpenBlockedAsk(taskId: string, blockedByTaskId: string): boolean {
+    return this._asks.some(
+      (a) =>
+        !a.resolved &&
+        a.taskId === taskId &&
+        a.blockedByTaskId === blockedByTaskId
+    );
+  }
 
   private raiseAskForBlockedTask(
     task: ScheduledTask,
