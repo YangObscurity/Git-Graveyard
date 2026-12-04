@@ -21,7 +21,10 @@ import { afterEach, describe, it } from "node:test";
 import { classifyCommand } from "../../lib/gateway/command-policy";
 import { buildPlannerPrompt } from "../../lib/pact/pact-planner";
 import { createDeathCertificate } from "../../lib/exhume/death-certificate";
+import { handleReportBlocker } from "../../lib/gateway/collaboration-tools";
+import type { ToolExecutionContext } from "../../lib/gateway/types";
 import {
+  isEnvironmentBlocker,
   isUnresolvableEnvironmentBlocker,
   RunOrchestrator,
   type StructuredBlockerReport,
@@ -193,9 +196,39 @@ describe("WP-ENV-REPLAN: Planner non-root sandbox guidance", () => {
     assert.match(prompt, /apt-get install/);
     assert.match(prompt, /dpkg/);
     assert.match(prompt, /report_blocker/);
+    // `handleReportBlocker` requires `kind`; the prompt must never tell the
+    // worker to use `category: "environment"` (which it rejects).
+    assert.match(prompt, /kind: "environment"/);
+    assert.match(prompt, /INVALID_BLOCKER_KIND/);
     assert.match(prompt, /category: "environment"/);
+    // npm/pip/poetry are the allowed language-level package managers, and the
+    // detected one (`pip` here) is preferred.
+    assert.match(prompt, /`pip` \/ `npm` \/ `poetry`/);
+    assert.match(prompt, /preferring the detected `pip`/);
     // The existing requirements are untouched.
     assert.match(prompt, /## Requirements for the Pact \(tasks\.md\)/);
+  });
+
+  it("prefers the poetry package manager when the Death Certificate detected it", () => {
+    const dc = createDeathCertificate({
+      runId: "run-poetry",
+      baseSha: "b".repeat(40),
+      primaryLanguage: "python",
+      packageManager: "poetry",
+      install: { step: "install", command: "poetry install", status: "passed", exitCode: 0 },
+      build: { step: "build", command: "build", status: "not run", reason: "no build script" },
+      test: { step: "test", command: "pytest", status: "failed", exitCode: 1 },
+      rows: [],
+    });
+    const prompt = buildPlannerPrompt({
+      runId: "run-poetry",
+      deathCertificate: dc,
+      repoPath: "/tmp/repo",
+      baseSha: dc.baseSha,
+    });
+    assert.match(prompt, /`pip` \/ `npm` \/ `poetry`/);
+    assert.match(prompt, /preferring the detected `poetry`/);
+    assert.match(prompt, /kind: "environment"/);
   });
 });
 
@@ -230,8 +263,8 @@ describe("WP-ENV-REPLAN: buildReplanEvidence carries superseded blocker history"
 describe("WP-ENV-REPLAN: isUnresolvableEnvironmentBlocker", () => {
   it("halts on repeated environment blockers across the supersede lineage", () => {
     const blockers: StructuredBlockerReport[] = [
-      { taskId: "T3", category: "environment", text: "no libfoo" },
-      { taskId: "T1", category: "environment", text: "no libfoo" },
+      { taskId: "T3", kind: "environment", text: "no libfoo" },
+      { taskId: "T1", kind: "environment", text: "no libfoo" },
     ];
     assert.equal(
       isUnresolvableEnvironmentBlocker({ taskId: "T3", chain: ["T1"], blockers }),
@@ -257,11 +290,70 @@ describe("WP-ENV-REPLAN: isUnresolvableEnvironmentBlocker", () => {
       isUnresolvableEnvironmentBlocker({
         taskId: "T1",
         chain: [],
-        blockers: [{ taskId: "T1", category: "environment" }],
+        blockers: [{ taskId: "T1", kind: "environment" }],
         output:
           "Hard-blocked command: sudo\napt-get install -y graphviz # permission denied; are you root?",
       }),
       true
+    );
+  });
+
+  it("halts on the gateway hard-block wording 'Blocked: command attempts sudo'", () => {
+    // The gateway emits `Blocked: command attempts sudo or privilege escalation`
+    // (not `Hard-blocked command: sudo`), so the privilege-wall pattern must
+    // match both forms.
+    assert.equal(
+      isUnresolvableEnvironmentBlocker({
+        taskId: "T1",
+        chain: [],
+        blockers: [{ taskId: "T1", kind: "environment" }],
+        output: "Blocked: command attempts sudo or privilege escalation",
+      }),
+      true
+    );
+    assert.equal(
+      isUnresolvableEnvironmentBlocker({
+        taskId: "T3",
+        chain: ["T1"],
+        blockers: [{ taskId: "T3", kind: "environment" }],
+        rejectionReasons: ["Blocked: command attempts sudo or privilege escalation"],
+      }),
+      true
+    );
+  });
+
+  it("uses blocker report text as privilege-wall evidence with no output", () => {
+    assert.equal(
+      isUnresolvableEnvironmentBlocker({
+        taskId: "T1",
+        chain: [],
+        blockers: [
+          {
+            taskId: "T1",
+            kind: "environment",
+            text: "Hard-blocked command: sudo apt-get install graphviz",
+          },
+        ],
+      }),
+      true
+    );
+  });
+
+  it("does NOT halt when a privilege wall coexists with an actionable module gap", () => {
+    // The `apt-get` lock error is a privilege wall, but the failure also carries
+    // an actionable `No module named ...` gap the workers can still install; a
+    // re-plan must remain possible.
+    assert.equal(
+      isUnresolvableEnvironmentBlocker({
+        taskId: "T3",
+        chain: ["T1"],
+        blockers: [{ taskId: "T3", kind: "environment" }],
+        rejectionReasons: [
+          "E: Could not open lock file /var/lib/dpkg/lock-frontend - open (13: Permission denied)",
+        ],
+        output: "ModuleNotFoundError: No module named 'pyparsing'",
+      }),
+      false
     );
   });
 
@@ -280,7 +372,7 @@ describe("WP-ENV-REPLAN: isUnresolvableEnvironmentBlocker", () => {
       isUnresolvableEnvironmentBlocker({
         taskId: "T3",
         chain: ["T1"],
-        blockers: [{ taskId: "T3", category: "environment" }],
+        blockers: [{ taskId: "T3", kind: "environment" }],
         rejectionReasons: ["pytest is not installed: No module named pytest"],
         output: "FAILED tests/test_dot.py::test_parse - AssertionError",
       }),
@@ -393,6 +485,354 @@ describe("WP-ENV-REPLAN: tryReplanBeforeComplete environment guard", () => {
     );
     const started = host.eventStore.getEvents(runId, { kinds: ["replan.started"] });
     assert.equal(started.length, 1, "a normal failure must still start a re-plan");
+  });
+});
+
+describe("WP-ENV-REPLAN: tryReplanAfterFinalCheck environment guard", () => {
+  function finalCheckWithOutput(output: string): unknown {
+    return {
+      ok: false,
+      passed: false,
+      installPassed: true,
+      buildPassed: true,
+      hasBuild: true,
+      testsPassed: false,
+      hasTests: true,
+      details: {
+        beforeAfterRows: [
+          {
+            key: "tests",
+            label: "Tests",
+            after: {
+              status: "failed",
+              command: "python3 -m unittest",
+              output,
+              exitCode: 1,
+            },
+          },
+        ],
+      },
+    };
+  }
+
+  it("skips when an unresolvable environment blocker persists into the final check", async () => {
+    const { host, orch } = await makeFixture();
+    const runId = "run-final-check-env-wall";
+    const scheduler = buildSupersedeLineage();
+
+    host.collaborationStore.recordBlocker({
+      blockerId: "blk-fc-t3",
+      text: "libfoo-dev unavailable; apt-get install denied for non-root user",
+      kind: "environment",
+      skeletonId: "skel-T3-0-1",
+      role: "soul-stitcher",
+      runId,
+      status: "reported",
+      createdAt: Date.now(),
+    } as any);
+
+    let planRunnerCalls = 0;
+    (orch as any).options.planRunner = async () => {
+      planRunnerCalls += 1;
+      return { tasks: [] };
+    };
+    (orch as any).replanBudgets.set(runId, 3);
+
+    const handled = await (orch as any).tryReplanAfterFinalCheck(
+      runId,
+      { scheduler } as any,
+      finalCheckWithOutput("Blocked: command attempts sudo or privilege escalation")
+    );
+
+    assert.equal(handled, false);
+    assert.equal(planRunnerCalls, 0, "an environment wall must not call the Planner");
+    assert.equal(
+      (orch as any).replanBudgets.get(runId),
+      3,
+      "budget must be untouched"
+    );
+
+    const skipped = host.eventStore.getEvents(runId, { kinds: ["replan.skipped"] });
+    assert.equal(skipped.length, 1);
+    const data = skipped[0].data as Record<string, unknown>;
+    assert.equal(data.reason, "unresolvable_environment_blocker");
+    assert.equal(data.trigger, "final_check");
+    assert.equal(typeof data.detail, "string");
+
+    const started = host.eventStore.getEvents(runId, { kinds: ["replan.started"] });
+    assert.equal(started.length, 0, "no re-plan should start for an unresolvable wall");
+  });
+
+  it("still re-plans a fresh actionable failure during the final check", async () => {
+    const { host, orch } = await makeFixture();
+    const runId = "run-final-check-fresh-gap";
+    const scheduler = buildSupersedeLineage();
+
+    // The run carries an old environment-wall blocker, but the final check fails
+    // on a brand-new actionable module gap the workers can still install.
+    host.collaborationStore.recordBlocker({
+      blockerId: "blk-fc-fresh",
+      text: "apt-get install denied; are you root?",
+      kind: "environment",
+      skeletonId: "skel-T3-0-1",
+      role: "soul-stitcher",
+      runId,
+      status: "reported",
+      createdAt: Date.now(),
+    } as any);
+
+    let planRunnerCalls = 0;
+    (orch as any).options.planRunner = async () => {
+      planRunnerCalls += 1;
+      return { tasks: [] };
+    };
+    (orch as any).replanBudgets.set(runId, 3);
+
+    const handled = await (orch as any).tryReplanAfterFinalCheck(
+      runId,
+      { scheduler } as any,
+      finalCheckWithOutput("ModuleNotFoundError: No module named 'newdep'")
+    );
+
+    assert.equal(handled, false);
+    assert.equal(
+      planRunnerCalls,
+      1,
+      "a fresh actionable failure must still reach the Planner"
+    );
+
+    const reasons = host.eventStore
+      .getEvents(runId, { kinds: ["replan.skipped"] })
+      .map((e) => (e.data as Record<string, unknown>).reason);
+    assert.ok(
+      reasons.every((r) => r !== "unresolvable_environment_blocker"),
+      `a fresh package gap must not trigger the environment guard: ${JSON.stringify(reasons)}`
+    );
+    const started = host.eventStore.getEvents(runId, { kinds: ["replan.started"] });
+    assert.equal(started.length, 1, "a fresh actionable failure must start a re-plan");
+  });
+});
+
+describe("WP-ENV-REPLAN: tryReplanAfterFinalCheck honors the pre-complete refusal", () => {
+  it("skips after tryReplanBeforeComplete already refused the same wall", async () => {
+    const { host, orch } = await makeFixture();
+    const runId = "run-before-after-env-wall";
+    const scheduler = buildSupersedeLineage();
+
+    host.collaborationStore.recordBlocker({
+      blockerId: "blk-ba-t1",
+      text: "libfoo-dev unavailable; apt-get install denied for non-root user",
+      kind: "environment",
+      skeletonId: "skel-T1-0-1",
+      role: "soul-stitcher",
+      runId,
+      status: "reported",
+      createdAt: Date.now(),
+    } as any);
+    host.collaborationStore.recordBlocker({
+      blockerId: "blk-ba-t3",
+      text: "libfoo-dev unavailable; apt-get install denied for non-root user",
+      kind: "environment",
+      skeletonId: "skel-T3-0-1",
+      role: "soul-stitcher",
+      runId,
+      status: "reported",
+      createdAt: Date.now(),
+    } as any);
+
+    let planRunnerCalls = 0;
+    (orch as any).options.planRunner = async () => {
+      planRunnerCalls += 1;
+      return { tasks: [] };
+    };
+    (orch as any).replanBudgets.set(runId, 3);
+
+    const before = await (orch as any).tryReplanBeforeComplete(runId, {
+      scheduler,
+    } as any);
+    assert.equal(before, false);
+    assert.equal(planRunnerCalls, 0, "the pre-complete guard must refuse the wall");
+
+    // The final check would otherwise look re-plannable (no new failing rows),
+    // but the run already refused the wall and must not bypass it here.
+    const handled = await (orch as any).tryReplanAfterFinalCheck(
+      runId,
+      { scheduler } as any,
+      {
+        ok: false,
+        passed: false,
+        installPassed: true,
+        buildPassed: true,
+        testsPassed: false,
+        hasTests: false,
+        details: { beforeAfterRows: [] },
+      }
+    );
+    assert.equal(handled, false);
+    assert.equal(planRunnerCalls, 0, "the final check must not bypass the refusal");
+    assert.equal((orch as any).replanBudgets.get(runId), 3, "budget must be untouched");
+
+    const skipped = host.eventStore.getEvents(runId, { kinds: ["replan.skipped"] });
+    const finalCheckSkips = skipped.filter(
+      (e) => (e.data as Record<string, unknown>).trigger === "final_check"
+    );
+    assert.equal(finalCheckSkips.length, 1);
+    assert.equal(
+      (finalCheckSkips[0].data as Record<string, unknown>).reason,
+      "unresolvable_environment_blocker"
+    );
+  });
+  it("re-plans a fresh actionable final-check gap despite the pre-complete refusal (F1)", async () => {
+    const { host, orch } = await makeFixture();
+    const runId = "run-before-after-fresh-gap";
+    const scheduler = buildSupersedeLineage();
+
+    // Two `kind: environment` blockers on T1/T3 make the pre-complete guard
+    // refuse the wall and record the refusal in `unresolvableEnvironmentSkips`.
+    host.collaborationStore.recordBlocker({
+      blockerId: "blk-f1-t1",
+      text: "libfoo-dev unavailable; apt-get install denied for non-root user",
+      kind: "environment",
+      skeletonId: "skel-T1-0-1",
+      role: "soul-stitcher",
+      runId,
+      status: "reported",
+      createdAt: Date.now(),
+    } as any);
+    host.collaborationStore.recordBlocker({
+      blockerId: "blk-f1-t3",
+      text: "libfoo-dev unavailable; apt-get install denied for non-root user",
+      kind: "environment",
+      skeletonId: "skel-T3-0-1",
+      role: "soul-stitcher",
+      runId,
+      status: "reported",
+      createdAt: Date.now(),
+    } as any);
+
+    let planRunnerCalls = 0;
+    (orch as any).options.planRunner = async () => {
+      planRunnerCalls += 1;
+      return { tasks: [] };
+    };
+    (orch as any).replanBudgets.set(runId, 3);
+
+    const before = await (orch as any).tryReplanBeforeComplete(runId, {
+      scheduler,
+    } as any);
+    assert.equal(before, false);
+    assert.equal(planRunnerCalls, 0, "the pre-complete guard must refuse the wall");
+    assert.equal(
+      (orch as any).unresolvableEnvironmentSkips.has(runId),
+      true,
+      "the refusal must be recorded for the final check to consult"
+    );
+
+    // The final check now fails on a brand-new actionable module gap that the
+    // workers can still install with pip; it is not the environment wall and
+    // must reach the Planner.
+    const handled = await (orch as any).tryReplanAfterFinalCheck(
+      runId,
+      { scheduler } as any,
+      {
+        ok: false,
+        passed: false,
+        installPassed: true,
+        buildPassed: true,
+        testsPassed: false,
+        hasTests: true,
+        details: {
+          beforeAfterRows: [
+            {
+              key: "tests",
+              label: "Tests",
+              after: {
+                status: "failed",
+                command: "python3 -m unittest",
+                output: "ModuleNotFoundError: No module named 'newdep'",
+                exitCode: 1,
+              },
+            },
+          ],
+        },
+      }
+    );
+
+    assert.equal(
+      planRunnerCalls,
+      1,
+      "a fresh final-check gap must reach the Planner despite the earlier refusal"
+    );
+    assert.notEqual(handled, undefined);
+    assert.equal(
+      (orch as any).replanBudgets.get(runId),
+      2,
+      "the re-plan budget must be consumed when the final check re-plans"
+    );
+    const started = host.eventStore.getEvents(runId, { kinds: ["replan.started"] });
+    assert.equal(started.length, 1, "a fresh actionable failure must start a re-plan");
+
+    const finalCheckSkips = host.eventStore
+      .getEvents(runId, { kinds: ["replan.skipped"] })
+      .filter((e) => (e.data as Record<string, unknown>).trigger === "final_check");
+    assert.ok(
+      finalCheckSkips.every(
+        (e) =>
+          (e.data as Record<string, unknown>).reason !==
+          "unresolvable_environment_blocker"
+      ),
+      `the final check must not emit an unresolvable_environment_blocker skip: ${JSON.stringify(
+        finalCheckSkips.map((e) => (e.data as Record<string, unknown>).reason)
+      )}`
+    );
+  });
+
+});
+
+describe("WP-ENV-REPLAN: real handleReportBlocker integration", () => {
+  it("persists ReportedBlocker.kind and rejects a missing kind", async () => {
+    const { host, orch } = await makeFixture();
+    const runId = "run-real-blocker";
+    const context: ToolExecutionContext = {
+      skeletonId: "skel-T2-0-1",
+      role: "Soul-stitcher",
+      bearerToken: "tok-real-blocker",
+      runId,
+    };
+
+    const res = await handleReportBlocker(
+      {
+        text: "libfoo-dev unavailable; apt-get install denied for non-root user",
+        kind: "environment",
+      },
+      context,
+      { collaborationStore: host.collaborationStore }
+    );
+    assert.equal((res as any).recorded, true);
+    assert.equal((res as any).kind, "environment");
+
+    // The store persists the real `ReportedBlocker.kind`, which both
+    // `isEnvironmentBlocker` and `collectStructuredBlockers` read.
+    const stored = host.collaborationStore.getBlockers(runId);
+    assert.equal(stored.length, 1);
+    assert.equal(stored[0].kind, "environment");
+    assert.equal(isEnvironmentBlocker(stored[0]), true);
+
+    const structured = (orch as any).collectStructuredBlockers(runId);
+    assert.equal(structured.length, 1);
+    assert.equal(structured[0].taskId, "T2");
+    assert.equal(isEnvironmentBlocker(structured[0]), true);
+
+    // A call that omits `kind` (the review finding) is refused with
+    // INVALID_BLOCKER_KIND, so `category: "environment"` alone persists nothing.
+    const refused: any = await handleReportBlocker(
+      { text: "libfoo-dev unavailable", category: "environment" } as any,
+      context,
+      { collaborationStore: host.collaborationStore }
+    );
+    assert.equal(refused.status, "refused");
+    assert.equal(refused.code, "INVALID_BLOCKER_KIND");
+    assert.equal(host.collaborationStore.getBlockers(runId).length, 1);
   });
 });
 

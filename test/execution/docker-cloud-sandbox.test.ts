@@ -2709,6 +2709,91 @@ describe("cloud sandbox image digest-pinning validation", () => {
     );
   });
 });
+describe("cloud sandbox server-managed image ids (images/tmpl_<id>)", () => {
+  const PTN = PINNED_IMAGE;
+  const resolveOrchestrator = (
+    options: { boxImage?: string },
+    backend: unknown
+  ): string => {
+    const fn = (
+      RunOrchestrator.prototype as unknown as {
+        resolveBoxImage: (b: unknown) => string;
+      }
+    ).resolveBoxImage;
+    return fn.call({ options }, backend);
+  };
+  const cloud = { kind: "docker-cloud-sandbox" };
+
+  it("accepts a server-managed image id but still rejects mutable tags", () => {
+    const prev = process.env.DOCKER_SANDBOX_IMAGE;
+    delete process.env.DOCKER_SANDBOX_IMAGE;
+    try {
+      assert.equal(
+        resolveOrchestrator({ boxImage: "images/tmpl_abc123" }, cloud),
+        "images/tmpl_abc123"
+      );
+      // A mutable tag and an OCI-shaped `images/foo` reference are still refused.
+      assert.throws(
+        () => resolveOrchestrator({ boxImage: "node:22-bookworm" }, cloud),
+        /must be digest-pinned/
+      );
+      assert.throws(
+        () => resolveOrchestrator({ boxImage: "images/foo" }, cloud),
+        /must be digest-pinned/
+      );
+      // A digest-pinned reference still passes through unchanged.
+      assert.equal(resolveOrchestrator({ boxImage: PTN }, cloud), PTN);
+    } finally {
+      if (prev === undefined) delete process.env.DOCKER_SANDBOX_IMAGE;
+      else process.env.DOCKER_SANDBOX_IMAGE = prev;
+    }
+  });
+
+  it("validates a server-managed image id from DOCKER_SANDBOX_IMAGE too", () => {
+    const prev = process.env.DOCKER_SANDBOX_IMAGE;
+    try {
+      process.env.DOCKER_SANDBOX_IMAGE = "images/tmpl_deadbeef12";
+      assert.equal(resolveOrchestrator({}, cloud), "images/tmpl_deadbeef12");
+      process.env.DOCKER_SANDBOX_IMAGE = "images/foo";
+      assert.throws(() => resolveOrchestrator({}, cloud), /must be digest-pinned/);
+    } finally {
+      if (prev === undefined) delete process.env.DOCKER_SANDBOX_IMAGE;
+      else process.env.DOCKER_SANDBOX_IMAGE = prev;
+    }
+  });
+
+  it("forwards imageSource: 'managed' from provision for a server-managed image id", async () => {
+    const client = new FakeCloudClient();
+    const backend = makeBackend(client, allProbesPass());
+    await backend.create({ idempotencyKey: "managed-1", image: "images/tmpl_abc123" });
+    const sent = client.created[0] as SandboxSpec & { imageSource?: string };
+    assert.equal(sent.image, "images/tmpl_abc123");
+    assert.equal(sent.imageSource, "managed");
+
+    // A non-template `images/...` reference keeps the default registry
+    // interpretation so the existing OCI `images/foo` behaviour is preserved.
+    const client2 = new FakeCloudClient();
+    const backend2 = makeBackend(client2, allProbesPass());
+    await backend2.create({ idempotencyKey: "managed-2", image: "images/foo" });
+    const sent2 = client2.created[0] as SandboxSpec & { imageSource?: string };
+    assert.equal(sent2.image, "images/foo");
+    assert.equal(sent2.imageSource, undefined);
+
+    // An explicit caller `imageSource` is always honoured, never overridden.
+    const client3 = new FakeCloudClient();
+    const backend3 = makeBackend(client3, allProbesPass());
+    const spec3: SandboxSpec & { imageSource: "managed" } = {
+      idempotencyKey: "managed-3",
+      image: "images/custom-1",
+      imageSource: "managed",
+    };
+    await backend3.create(spec3);
+    const sent3 = client3.created[0] as SandboxSpec & { imageSource?: string };
+    assert.equal(sent3.imageSource, "managed");
+  });
+});
+
+
 
 describe("backend-factory: env-driven docker-cloud-sandbox selection", () => {
   it("uses DOCKER_USERNAME/DOCKER_PAT when no client is injected", () => {
