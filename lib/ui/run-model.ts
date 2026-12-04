@@ -156,6 +156,8 @@ export interface RunTask {
    * reached; its open asks are the recorded explanation and stay visible.
    */
   hitlExhausted?: boolean;
+  /** Reason recorded with the task's latest state (for example "Superseded by T4"). */
+  reason?: string;
 }
 
 export interface RunChannelEntry {
@@ -770,6 +772,7 @@ function applyOne(draft: Draft, event: RunEvent) {
           ? { verdict: str(data.verdict) ?? str(data.wardenVerdict) ?? null }
           : {}),
         ...(hitlExhausted ? { hitlExhausted: true } : {}),
+        ...(reason ? { reason } : {}),
       });
       break;
     }

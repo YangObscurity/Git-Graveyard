@@ -444,7 +444,7 @@ describe("crypt-map-model: superseded tasks (pydot run-1796395037903-23c03346)",
     assert.equal(map.altar.mergedTasks, 1);
   });
 
-  it("shows a skipped task as Pending only before its skip is replayed", () => {
+  it("shows a skipped task as its prior state only before its skip is replayed", () => {
     const ev = makeMaker();
     const events: RunEvent[] = [
       ev("task.state", { taskId: "T1", state: "failed", reason: "x" }, { taskId: "T1" }),

@@ -1560,7 +1560,11 @@ function finalizeCryptMap(state: CryptFoldState): CryptMap {
       residents: plotResidents,
       status,
       ...(status === "skipped" &&
-      /^superseded\b/i.test(state.taskStateAtSeq.get(taskId)?.reason ?? "")
+      /^superseded\b/i.test(
+        // The recorded state may come from the run view when no task.state
+        // event set it; its reason then comes from the same place.
+        state.taskStateAtSeq.get(taskId)?.reason ?? runTask?.reason ?? ""
+      )
         ? { superseded: true }
         : {}),
       wardenBadge: state.wardenBadges.get(taskId) ?? null,
