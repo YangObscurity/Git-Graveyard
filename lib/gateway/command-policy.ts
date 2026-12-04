@@ -770,6 +770,41 @@ export function isEnvironmentDump(
   return false;
 }
 
+const PYTHON_SMOKE_FORBIDDEN =
+  /\b(?:os|sys|subprocess|socket|ssl|urllib\d?|http|requests|httpx|aiohttp|ftplib|smtplib|telnetlib|shutil|pathlib|glob|tempfile|ctypes|cffi|pty|signal|importlib|builtins|pickle|marshal|multiprocessing|threading|asyncio|webbrowser|open|eval|exec|compile|__import__|getattr|setattr|delattr|globals|locals|vars|input|breakpoint|environ|getenv|putenv|system|popen|spawn|fork|kill|remove|unlink|rmdir|rmtree|rename|replace|write|writelines|chmod|chown)\b|__/;
+
+/**
+ * True when a `python -c` program is a side-effect-free smoke check: only
+ * `import x`, `from x import y`, `assert ...` and `print(...)` statements, with
+ * no OS, process, network, file, reflection or dynamic-code names. Importing the
+ * repository's own modules runs its code exactly as the already-allowed
+ * `python -m unittest` does, so this adds no new capability.
+ */
+export function isSafePythonSmokeCheck(code: string): boolean {
+  const src = code.trim();
+  if (!src || src.length > 600) return false;
+  if (PYTHON_SMOKE_FORBIDDEN.test(src)) return false;
+  const statements = src
+    .split(/[;\n]/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+  if (statements.length === 0) return false;
+  const moduleName = String.raw`[A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)*`;
+  const importStmt = new RegExp(
+    String.raw`^import\s+${moduleName}(?:\s+as\s+\w+)?(?:\s*,\s*${moduleName}(?:\s+as\s+\w+)?)*$`
+  );
+  const fromStmt = new RegExp(
+    String.raw`^from\s+\.{0,2}${moduleName}?\s+import\s+(?:\w+(?:\s+as\s+\w+)?)(?:\s*,\s*\w+(?:\s+as\s+\w+)?)*$`
+  );
+  return statements.every(
+    (s) =>
+      importStmt.test(s) ||
+      fromStmt.test(s) ||
+      /^assert\s+\S/.test(s) ||
+      /^print\s*\(.*\)$/.test(s)
+  );
+}
+
 /**
  * Evaluates whether an argv matches any Hard_Block rule.
  * Requirements: 20.4, 29.10, 29.11, 29.12.
@@ -1043,6 +1078,22 @@ export function checkAllowedRules(
   // python -m unittest
   if ((cmd === "python" || cmd === "python3") && sub1 === "-m" && sub2 === "unittest") {
     return { allowed: true, ruleId: "python-unittest" };
+  }
+
+  // python -m py_compile <files>: syntax check only
+  if ((cmd === "python" || cmd === "python3") && sub1 === "-m" && sub2 === "py_compile") {
+    return { allowed: true, ruleId: "python-py-compile" };
+  }
+
+  // python -c "<import/assert/print smoke check>": workers verify an import or a
+  // parse with a one-liner. Only side-effect-free code is allowed unattended.
+  if (
+    (cmd === "python" || cmd === "python3") &&
+    sub1 === "-c" &&
+    argv.length === 3 &&
+    isSafePythonSmokeCheck(argv[2] ?? "")
+  ) {
+    return { allowed: true, ruleId: "python-c-smoke-check" };
   }
 
   // Version commands for toolchain binaries

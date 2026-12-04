@@ -286,6 +286,14 @@ export interface TaskDispatcherOptions {
    * task triggers a re-plan instead of draining the run as partial.
    */
   onBeforeComplete?: () => Promise<boolean> | boolean;
+  /**
+   * Invoked when nothing runs, nothing can start, no automatic re-plan is
+   * possible, and the Scheduler still has an open "Task X is blocked because
+   * dependency Y failed" question. Return `true` once the Owner's answer changed
+   * the run (a re-plan was granted, a task was skipped, or a stop was requested)
+   * so the loop runs again; `false` lets the run drain as before.
+   */
+  onBlockedDeadEnd?: () => Promise<boolean> | boolean;
 }
 
 /**
@@ -2154,6 +2162,9 @@ export class TaskDispatcher {
           ) {
             continue;
           }
+          if (await this.maybeAwaitBlockedAnswer()) {
+            continue;
+          }
           return this.buildResult("idle");
         }
         await this.delay(this.pollIntervalMs);
@@ -2177,6 +2188,18 @@ export class TaskDispatcher {
    * the hook appended new tasks and the loop must keep dispatching. A hook error
    * never crashes the loop; the run completes normally instead.
    */
+  private async maybeAwaitBlockedAnswer(): Promise<boolean> {
+    const hook = this.options.onBlockedDeadEnd;
+    if (typeof hook !== "function") {
+      return false;
+    }
+    try {
+      return (await hook()) === true;
+    } catch {
+      return false;
+    }
+  }
+
   private async maybeReplanBeforeComplete(): Promise<boolean> {
     const hook = this.options.onBeforeComplete;
     if (typeof hook !== "function") {

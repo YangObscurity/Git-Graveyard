@@ -7,6 +7,11 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { isBonesetterWritablePath } from "../agents/bonesetter";
 import {
+  classifyCommand,
+  removeQuotes,
+  tokenizeSimpleCommand,
+} from "../gateway/command-policy";
+import {
   CLAUDE_OPUS_5_5_MODEL_ID,
   MODEL_TIER_OPUS,
 } from "../agents/model-allowlist";
@@ -355,6 +360,7 @@ ${signalLines}
 Task containers run as an unprivileged non-root Linux user (uid != 0). There is no \`sudo\` and no write
 access to the system package manager: \`apt-get install\`, \`apt install\`, and \`dpkg\` are NOT available.
 - Never assign or prescribe \`sudo\`, \`apt-get install\`, \`apt install\`, or \`dpkg\` in task plans, \`- accept:\` checks, or acceptance commands.
+- Prefer \`python3 -m unittest <test file>\`, \`python3 -m pytest <test file>\`, or \`npm test\` in \`- accept:\`. A \`python3 -c\` one-liner is only allowed when it holds nothing but \`import\`/\`from ... import\`/\`assert\`/\`print(...)\` statements (no \`os\`, \`subprocess\`, \`open\`, network or \`eval\`); never use \`node -e\`.
 - Install dependencies with language-level package managers only (\`pip\` / \`npm\` / \`poetry\`${detectedPackageManager ? `, preferring the detected \`${detectedPackageManager}\`` : ""}), or fix source/test/config files or apply a repository workaround.
 - If a required OS binary or system library is genuinely unavailable in the sandbox and cannot be installed with \`pip\`/\`npm\`/\`poetry\`, do not plan an OS install: the worker must call \`report_blocker\` with a non-empty \`text\` (the blocker details) and \`kind: "environment"\` — NEVER \`category: "environment"\`, because \`handleReportBlocker\` rejects a call that omits \`kind\` with \`INVALID_BLOCKER_KIND\`.
 
@@ -886,6 +892,60 @@ async function emitPlannerEvent(
 /**
  * Core orchestration logic for generatePactWithPlanner and revisePactWithPlanner.
  */
+const INLINE_PYTHON_ACCEPT =
+  /(?:^|[\s;&|(])(?:python(?:\d+(?:\.\d+)?)?)\s+(?:-[A-Za-z]*\s+)*-[A-Za-z]*c\b/;
+const INLINE_NODE_ACCEPT = /(?:^|[\s;&|(])node\s+(?:-[A-Za-z]*\s+)*-(?:e|p|-eval|-print)\b/;
+const PYTHON_TEST_FILE = /(?:^|\/)(?:test_[^/]*|[^/]*_test|[^/]*_unittest|tests?)\.py$/i;
+
+/**
+ * Returns the allowlisted replacement for an inline-interpreter acceptance
+ * command, or `null` when the command is fine as written.
+ */
+export function rewriteInlineAcceptCommand(
+  accept: string,
+  files: readonly string[]
+): string | null {
+  const cmd = accept.trim();
+  // A one-liner the command policy already runs unattended (an import/assert
+  // smoke check) is kept as the Planner wrote it.
+  try {
+    const argv = tokenizeSimpleCommand(cmd).map((w) => removeQuotes(w));
+    if (argv.length > 0 && classifyCommand(argv).classification === "allowed") {
+      return null;
+    }
+  } catch {
+    // Unparseable: fall through to the rewrite.
+  }
+  if (INLINE_PYTHON_ACCEPT.test(cmd)) {
+    const testFiles = files.filter(
+      (f) => PYTHON_TEST_FILE.test(f) || /(?:^|\/)tests?\/[^/]+\.py$/i.test(f)
+    ).filter((f) => !/(?:^|\/)__init__\.py$/.test(f));
+    return testFiles.length > 0
+      ? `python3 -m unittest -v ${testFiles.join(" ")}`
+      : "python3 -m unittest";
+  }
+  if (INLINE_NODE_ACCEPT.test(cmd)) {
+    return "npm test";
+  }
+  return null;
+}
+
+/** Applies {@link rewriteInlineAcceptCommand} to every task and re-renders the Pact. */
+export function normalizeInlineAcceptCommands(parsed: {
+  markdown: string;
+  tasks: PactTask[];
+}): { markdown: string; tasks: PactTask[] } {
+  let changed = false;
+  const tasks = parsed.tasks.map((t) => {
+    const current = String(t.acceptanceCommand ?? t.accept ?? "");
+    const next = rewriteInlineAcceptCommand(current, t.files ?? t.filesInScope ?? []);
+    if (next === null) return t;
+    changed = true;
+    return { ...t, acceptanceCommand: next, accept: next };
+  });
+  return changed ? { markdown: renderPact(tasks), tasks } : parsed;
+}
+
 async function executePlannerWorkflow(
   options: PactPlannerOptions,
   isRevision: boolean
@@ -1004,6 +1064,11 @@ async function executePlannerWorkflow(
   } else {
     parsedPact = synthesizeDefaultPact(options);
   }
+
+  // 3b. Inline interpreter one-liners (`python3 -c`, `node -e`) are never on the
+  // sandbox allowlist, so every run of such an `- accept:` stops for a human
+  // approval. Rewrite them to the allowlisted test runner for the task's scope.
+  parsedPact = normalizeInlineAcceptCommands(parsedPact);
 
   // 4. Verify DeathCertificate failure coverage via PactService.verifyDeathCertificateCoverage (fail-closed).
   // Re-plan mode verifies coverage over the union of the already-merged tasks and the added tasks.
