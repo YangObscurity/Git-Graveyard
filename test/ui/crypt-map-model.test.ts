@@ -463,6 +463,17 @@ describe("crypt-map-model: superseded tasks (pydot run-1796395037903-23c03346)",
     assert.ok(!map.roster.groups.active.some((r) => r.id === "sk-t1"));
   });
 
+  it("does not carry an older Superseded reason onto a later state without one", () => {
+    const ev = makeMaker();
+    const events: RunEvent[] = [
+      ev("task.state", { taskId: "T1", state: "failed", reason: "Superseded by T4" }, { taskId: "T1" }),
+      ev("task.state", { taskId: "T1", state: "skipped" }, { taskId: "T1" }),
+    ];
+    const t1 = buildCryptMap(events, events.length).plots.find((p) => p.taskId === "T1");
+    assert.equal(t1?.status, "skipped");
+    assert.equal(t1?.superseded, undefined);
+  });
+
   it("shows a skipped task as its prior state only before its skip is replayed", () => {
     const ev = makeMaker();
     const events: RunEvent[] = [

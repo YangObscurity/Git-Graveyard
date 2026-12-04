@@ -774,6 +774,11 @@ function applyOne(draft: Draft, event: RunEvent) {
         ...(hitlExhausted ? { hitlExhausted: true } : {}),
         ...(reason ? { reason } : {}),
       });
+      // A later state without a reason clears an older one.
+      if (!reason) {
+        const task = draft.tasks.find((t) => t.taskId === taskId);
+        if (task) delete task.reason;
+      }
       break;
     }
 
