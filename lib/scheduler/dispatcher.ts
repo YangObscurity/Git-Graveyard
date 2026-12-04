@@ -1197,24 +1197,12 @@ export class TaskDispatcher {
     const consumedAskIds = new Set<string>();
     const timedOutAskIds = new Set<string>();
 
-    const isCurrentTurnTaskResult = (res: unknown): boolean => {
-      if (!res || (res as { skeletonId?: string }).skeletonId !== skeletonId) {
-        return false;
-      }
-      if (!baselineTaskResult) {
-        return true;
-      }
-      if (res === baselineTaskResult) {
-        return false;
-      }
-      const cur = res as { recordedAt?: number; status?: string; summary?: string };
-      const base = baselineTaskResult as { recordedAt?: number; status?: string; summary?: string };
-      return (
-        cur.recordedAt !== base.recordedAt ||
-        cur.status !== base.status ||
-        cur.summary !== base.summary
+    const isCurrentTurnTaskResult = (res: unknown): boolean =>
+      Boolean(
+        res &&
+          (res as { skeletonId?: string }).skeletonId === skeletonId &&
+          res !== baselineTaskResult
       );
-    };
 
     const isAbortedOrHalted = (): boolean =>
       abortController.signal.aborted ||
