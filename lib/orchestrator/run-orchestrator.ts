@@ -62,6 +62,7 @@ import {
   type ForkChecker,
 } from "../git/git-service";
 import { parseRepoInput } from "../grimoire/normalize";
+import { isBonesetterWritablePath } from "../agents/bonesetter";
 import { engineVersion } from "../engine/engine-version";
 import { evaluateReportOutcome } from "../lifecycle/outcome-evaluator";
 import {
@@ -3042,6 +3043,14 @@ export class RunOrchestrator extends EventEmitter {
         `These tasks are blocked because they depend on ${task.id}; cover their work in the ` +
           `added tasks too: ${blockedDependents.join(", ")}.`
       );
+      for (const depId of blockedDependents) {
+        const bt = allTasks.find((x) => x.id === depId);
+        if (!bt) continue;
+        const btFiles = bt.filesInScope.length ? bt.filesInScope : bt.files;
+        lines.push(
+          `  - ${bt.id} (${bt.role}): ${bt.title} [files: ${btFiles.join(", ") || "(none)"}; accept: ${bt.acceptanceCommand || bt.accept || "(none)"}]`
+        );
+      }
     }
     lines.push("");
     lines.push("## Failed task");
@@ -3072,9 +3081,11 @@ export class RunOrchestrator extends EventEmitter {
     }
     lines.push(
       "Scope rule: a task may change ONLY the files in its `files`. Every file that a " +
-        "rejection reason or blocker above names as outside the scope, or as the source of " +
-        "the failure, MUST be listed in the `files` of the task that fixes it, or that task " +
-        "fails again. Give the added task every file its acceptance command needs changed."
+        "rejection reason, blocker, or blocked dependent task above names MUST be listed in the " +
+        "`files` of the task that fixes it, or that task fails again. Give the added task every " +
+        "file its acceptance command needs changed. Also, `bonesetter` can write ONLY root " +
+        "manifest/lockfiles (`requirements.txt`, `pyproject.toml`, `package.json`, `package-lock.json`, etc.) " +
+        "— any task touching `setup.py`, `.py`/`.js`/`.ts` source/test files, or nested paths MUST use `- role: soul-stitcher`."
     );
     lines.push("");
     lines.push("## Tasks merged so far");
@@ -4463,7 +4474,8 @@ export class RunOrchestrator extends EventEmitter {
               "2. Put ONLY your additional `- [ ] T<n>. ...` replacement tasks and indented fields (including `- supersedes: <ids>`) inside a single ```markdown ... ``` fence, with NO prose, headings, or trailing `Rules:` section inside the fence.",
               "3. New task IDs must continue after the highest existing task ID and may depend only on merged tasks or earlier tasks in this re-plan batch.",
               "4. Use a single direct command for `- accept:` on every task (do NOT use shell `&&` chains or require files outside the git repository).",
-              languageReplanRule,
+              "5. Assign `- role: soul-stitcher` whenever a task edits `setup.py`, `.py`/`.js`/`.ts` source/test files, nested paths, or both manifests and source/tests. Use `bonesetter` ONLY for root manifest/lockfile-only tasks. When splitting a prerequisite `bonesetter` manifest-only task before a downstream `soul-stitcher` source/test repair, set `- accept:` on that prerequisite task to dependency installation only (for example, `pip install -r requirements.txt` or `npm install --ignore-scripts`), not tests requiring the downstream edits.",
+              languageReplanRule.replace(/^5\.\s+/, "6. "),
             ]
               .filter(Boolean)
               .join("\n\n")
@@ -4475,10 +4487,10 @@ export class RunOrchestrator extends EventEmitter {
               "2. Put ONLY the `- [ ] T1. ...` task list and indented fields inside a single ```markdown ... ``` fence, with NO prose, headings, or trailing `Rules:` section inside the fence.",
               "3. Every failure listed in the Death Certificate must match at least one task by ruleId, file path, or failure step keyword ('test', 'build', 'install', or 'retry') in the task title.",
               isPython
-                ? "4. OVERRIDE REQUIREMENT #3 ABOVE FOR LIVE EXECUTION: This is a Python repository — NEVER create package.json, package-lock.json, or 'npm test'. Output ONLY actionable code/dependency repair task(s) (prefer a SINGLE 'soul-stitcher' task covering requirements*.txt, setup.py, setup.cfg, pyproject.toml, Pipfile, and Python source/test files, or 'bonesetter' ONLY if root Python manifest changes alone make tests pass). Do NOT include separate no-op 'Grimoire syntax/gate', 'Warden final check', or 'Scribe report' placeholder tasks — RunOrchestrator executes Grimoire, Warden final check, and Scribe report automatically and every task in tasks.md must produce a non-empty git diff."
+                ? "4. OVERRIDE REQUIREMENT #3 ABOVE FOR LIVE EXECUTION: This is a Python repository — NEVER create package.json, package-lock.json, or 'npm test'. Output ONLY actionable code/dependency repair task(s) (prefer a SINGLE 'soul-stitcher' task covering requirements.txt, setup.py, setup.cfg, pyproject.toml, Pipfile, and Python source/test files when tests require both dependency pins and Python 2->3 code/test repairs together; use 'bonesetter' ONLY if root manifest changes alone without setup.py/.py edits satisfy its acceptance command). Do NOT include separate no-op 'Grimoire syntax/gate', 'Warden final check', or 'Scribe report' placeholder tasks — RunOrchestrator executes Grimoire, Warden final check, and Scribe report automatically and every task in tasks.md must produce a non-empty git diff."
                 : "4. OVERRIDE REQUIREMENT #3 ABOVE FOR LIVE EXECUTION: Output ONLY actionable code/dependency repair task(s) (prefer a SINGLE 'soul-stitcher' task covering package.json, package-lock.json, and source/test files, or 'bonesetter' ONLY if root manifest/lockfile changes alone make 'npm test' pass). Do NOT include separate no-op 'Grimoire syntax/gate', 'Warden final check', or 'Scribe report' placeholder tasks — RunOrchestrator executes Grimoire, Warden final check, and Scribe report automatically and every task in tasks.md must produce a non-empty git diff.",
               isPython
-                ? `5. Use a single direct Python test command allowed by CommandPolicy for '- accept:' on every task — prefer '${normalizedPythonTestCmd}' (or 'python3 -m unittest' / 'python3 -m pytest'; NEVER 'npm test', NEVER bare 'python', NEVER shell '&&' chains, and NEVER require files outside the git repository).`
+                ? `5. Use a single direct Python command allowed by CommandPolicy for '- accept:' on every task — for a single 'soul-stitcher' task or the final downstream task, prefer '${normalizedPythonTestCmd}' (or 'python3 -m unittest' / 'python3 -m pytest'; NEVER 'npm test', NEVER bare 'python', NEVER shell '&&' chains, and NEVER require files outside the git repository). If you split a prerequisite 'bonesetter' manifest-only task before a downstream 'soul-stitcher' code/test repair task, set '- accept:' on that prerequisite 'bonesetter' task to verify dependency installation only (e.g. 'pip install -r requirements.txt'), NOT tests that require the later task's source edits.`
                 : "5. Use a single direct command for '- accept:' on every task — prefer 'npm test' (do NOT use shell '&&' chains or require non-existent files like 'spec/tasks.md').",
               "6. Workers execute commands inside sandbox_exec with direct argv only — NEVER plan acceptance criteria that require files outside the git repository.",
             ]
@@ -4515,29 +4527,53 @@ export class RunOrchestrator extends EventEmitter {
 
         // Strip trailing pipeline-phase placeholders (Grimoire gate / Warden final check / Scribe report)
         // when actionable repair tasks exist: merge gating rejects empty diffs, while RunOrchestrator
-        // executes Grimoire, Warden, and Scribe phases natively.
-        if (!parseOptions?.isReplan && parsed.ok && parsed.tasks.length > 1) {
-          const actionable = parsed.tasks.filter((t) => !isNonRemovableTask(t));
-          if (actionable.length > 0 && actionable.length < parsed.tasks.length) {
-            const cov = verifyDeathCertificateCoverage(
-              actionable,
-              deathCertificate as any
-            );
-            if (cov.ok) {
-              const keepIds = new Set(actionable.map((t) => t.id));
-              const cleaned = actionable.map((t) => {
-                const deps = (t.dependencies ?? t.depends ?? []).filter((d) =>
-                  keepIds.has(d)
-                );
-                return {
-                  ...t,
-                  dependencies: deps,
-                  depends: deps,
-                  dependsOn: deps,
-                };
-              });
-              candidate = renderPact(cleaned);
+        // executes Grimoire, Warden, and Scribe phases natively. Also normalize any bonesetter task
+        // carrying non-manifest files (setup.py, source/test files, nested paths) to soul-stitcher
+        // so live execution never fails on Bonesetter's strict root-manifest write boundary.
+        if (parsed.ok) {
+          let workingTasks = parsed.tasks;
+          let changed = false;
+
+          if (!parseOptions?.isReplan && workingTasks.length > 1) {
+            const actionable = workingTasks.filter((t) => !isNonRemovableTask(t));
+            if (actionable.length > 0 && actionable.length < workingTasks.length) {
+              const cov = verifyDeathCertificateCoverage(
+                actionable,
+                deathCertificate as any
+              );
+              if (cov.ok) {
+                const keepIds = new Set(actionable.map((t) => t.id));
+                workingTasks = actionable.map((t) => {
+                  const deps = (t.dependencies ?? t.depends ?? []).filter((d) =>
+                    keepIds.has(d)
+                  );
+                  return {
+                    ...t,
+                    dependencies: deps,
+                    depends: deps,
+                    dependsOn: deps,
+                  };
+                });
+                changed = true;
+              }
             }
+          }
+
+          workingTasks = workingTasks.map((t) => {
+            if (
+              t.role === "bonesetter" &&
+              (t.files ?? []).some((f) => !isBonesetterWritablePath(f))
+            ) {
+              changed = true;
+              return { ...t, role: "soul-stitcher" as const };
+            }
+            return t;
+          });
+
+          if (changed) {
+            candidate = renderPact(workingTasks, {
+              includeSupersedes: Boolean(parseOptions?.allowSupersedes),
+            });
           }
         }
         return candidate;

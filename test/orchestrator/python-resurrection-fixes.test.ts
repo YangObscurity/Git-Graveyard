@@ -17,7 +17,7 @@ import { EventStore } from "../../lib/events/event-store";
 import { LogStore } from "../../lib/events/log-store";
 import { Scheduler } from "../../lib/scheduler/scheduler";
 import type { PactTask } from "../../lib/pact/pact-parser";
-import { isCommandBlocked } from "../../lib/pact/pact-parser";
+import { isCommandBlocked, parsePact } from "../../lib/pact/pact-parser";
 import { buildRunView } from "../../lib/ui/run-model";
 import { certificateFromRun } from "../../lib/ui/certificate";
 
@@ -376,5 +376,191 @@ describe("Python resurrection, Grimoire hydration, CommandPolicy, and Scheduler 
     });
     assert.equal(scheduler.getTask("T1")!.state, "skipped");
     assert.equal(scheduler.getTask("T2")!.state, "skipped");
+  });
+
+  it("createLivePlannerSessionClient promotes bonesetter tasks with non-manifest files to soul-stitcher and preserves supersedes", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "live-role-norm-"));
+    const host = new RuntimeHost({
+      skipReconcile: true,
+      runStore: new RunStore(path.join(tmp, "runs.db")),
+      eventStore: new EventStore(path.join(tmp, "events.db")),
+      logStore: new LogStore({ dir: path.join(tmp, "logs") }),
+      closeStoresOnShutdown: true,
+    });
+    const orch = new RunOrchestrator({ host, runsDir: path.join(tmp, "runs") });
+    try {
+      const captured: string[] = [];
+      const chunks: string[] = [];
+      const replanSupervisor = {
+        dispatchTask: async (args: { taskText: string }) => {
+          captured.push(args.taskText);
+          chunks.push(
+            "```markdown\n" +
+              "- [ ] T3. Repair requirements and test aliases together\n" +
+              "  - role: bonesetter\n" +
+              "  - depends:\n" +
+              "  - files: requirements.txt, tests/test_pyfin.py\n" +
+              "  - accept: python3 -m unittest -v tests/__init__.py tests/test_pyfin.py\n" +
+              "  - hard: no\n" +
+              "  - rules: M1, M2\n" +
+              "  - supersedes: T1, T2\n" +
+              "```\n"
+          );
+        },
+      };
+
+      const replanClient = (orch as any).createLivePlannerSessionClient(
+        replanSupervisor,
+        tmp,
+        chunks,
+        undefined,
+        { allowSupersedes: true, existingTaskIds: ["T1", "T2"], isReplan: true }
+      );
+      const rendered = await replanClient.prompt("Re-plan evidence");
+      assert.match(captured[0], /ONLY for root manifest\/lockfile-only tasks/);
+      assert.match(rendered, /- role: soul-stitcher/);
+      assert.match(rendered, /- supersedes: T1, T2/);
+      assert.doesNotMatch(rendered, /- role: bonesetter/);
+      const parsed = parsePact(rendered, {
+        allowSupersedes: true,
+        existingTaskIds: ["T1", "T2"],
+      });
+      assert.equal(parsed.ok, true);
+      assert.equal(parsed.tasks[0]?.role, "soul-stitcher");
+      assert.equal(parsed.tasks[0]?.supersedes, "T1, T2");
+    } finally {
+      await orch.shutdown().catch(() => {});
+      await host.stop({ closeStores: true }).catch(() => {});
+      try {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      } catch {}
+    }
+  });
+
+  it("buildReplanEvidence includes blocked dependents files and Scheduler deduplicates blocked asks", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "replan-blocked-dedup-"));
+    const host = new RuntimeHost({
+      skipReconcile: true,
+      runStore: new RunStore(path.join(tmp, "runs.db")),
+      eventStore: new EventStore(path.join(tmp, "events.db")),
+      logStore: new LogStore({ dir: path.join(tmp, "logs") }),
+      closeStoresOnShutdown: true,
+    });
+    const orch = new RunOrchestrator({ host, runsDir: path.join(tmp, "runs") });
+    try {
+      const scheduler = new Scheduler({
+        tasks: [
+          makeTask({
+            id: "T1",
+            role: "bonesetter",
+            files: ["requirements.txt"],
+            filesInScope: ["requirements.txt"],
+          }),
+          makeTask({
+            id: "T2",
+            role: "soul-stitcher",
+            dependencies: ["T1"],
+            files: ["setup.py", "pyfin/pyfin.py", "tests/test_pyfin.py"],
+            filesInScope: ["setup.py", "pyfin/pyfin.py", "tests/test_pyfin.py"],
+          }),
+        ],
+        approvedTaskIds: ["T1", "T2"],
+      });
+      scheduler.dispatchTask("T1");
+      scheduler.markInReview("T1");
+      scheduler.rejectTask("T1", { reason: "failed acceptance", retry: false });
+      scheduler.failTask("T1", "failed acceptance");
+      assert.equal(scheduler.getPendingAsks().length, 1);
+
+      const ev = (orch as any).buildReplanEvidence(
+        "run-dedup-1",
+        scheduler,
+        scheduler.getTask("T1")
+      );
+      assert.match(ev.prompt, /T2 \(soul-stitcher\).*setup\.py, pyfin\/pyfin\.py, tests\/test_pyfin\.py/);
+      assert.match(ev.prompt, /role: soul-stitcher/);
+
+      // Re-evaluating dependencies during addTasks must not emit a duplicate ask for already-blocked T2.
+      scheduler.addTasks([
+        makeTask({
+          id: "T3",
+          role: "soul-stitcher",
+          supersedes: "T1, T2",
+          files: ["requirements.txt", "setup.py", "pyfin/pyfin.py", "tests/test_pyfin.py"],
+        }),
+      ]);
+      assert.equal(scheduler.getPendingAsks().length, 1);
+
+      // When emitting ask.raised fails initially, a subsequent evaluateAllDependencies retries it
+      // until emission succeeds and then deduplicates further evaluations.
+      let failFirstBlockedEmit = true;
+      const askEmissions: string[] = [];
+      const retryScheduler = new Scheduler({
+        tasks: [
+          makeTask({ id: "T1", role: "bonesetter", files: ["requirements.txt"] }),
+          makeTask({ id: "T2", role: "soul-stitcher", dependencies: ["T1"], files: ["app.py"] }),
+        ],
+        approvedTaskIds: ["T1", "T2"],
+        emit: (ev) => {
+          if (ev.kind === "ask.raised") {
+            if (failFirstBlockedEmit) {
+              failFirstBlockedEmit = false;
+              throw new Error("transient emit failure");
+            }
+            askEmissions.push(String((ev.data as any)?.askId ?? ""));
+          }
+        },
+      });
+      retryScheduler.dispatchTask("T1");
+      retryScheduler.markInReview("T1");
+      retryScheduler.rejectTask("T1", { reason: "failed acceptance", retry: false });
+      retryScheduler.failTask("T1", "failed acceptance");
+      assert.equal(retryScheduler.getPendingAsks().length, 1);
+      assert.equal(askEmissions.length, 0);
+
+      // First addTasks retries the unconfirmed ask; second addTasks suppresses duplicate emission.
+      retryScheduler.addTasks([makeTask({ id: "T3", supersedes: "T1, T2", files: ["app.py"] })]);
+      assert.equal(askEmissions.length, 1);
+      assert.equal(retryScheduler.getPendingAsks().length, 1);
+      retryScheduler.addTasks([makeTask({ id: "T4", files: ["app.py"] })]);
+      assert.equal(askEmissions.length, 1);
+
+      // Async Promise rejection removes in-flight status and schedules a bounded retry,
+      // while confirmed async emissions remain deduplicated.
+      let failFirstAsyncEmit = true;
+      const asyncAskEmissions: string[] = [];
+      const asyncScheduler = new Scheduler({
+        tasks: [
+          makeTask({ id: "T1", role: "bonesetter", files: ["requirements.txt"] }),
+          makeTask({ id: "T2", role: "soul-stitcher", dependencies: ["T1"], files: ["app.py"] }),
+        ],
+        approvedTaskIds: ["T1", "T2"],
+        emit: async (ev) => {
+          if (ev.kind === "ask.raised") {
+            if (failFirstAsyncEmit) {
+              failFirstAsyncEmit = false;
+              throw new Error("transient async rejection");
+            }
+            asyncAskEmissions.push(String((ev.data as any)?.askId ?? ""));
+          }
+        },
+      });
+      asyncScheduler.dispatchTask("T1");
+      asyncScheduler.markInReview("T1");
+      asyncScheduler.rejectTask("T1", { reason: "failed acceptance", retry: false });
+      asyncScheduler.failTask("T1", "failed acceptance");
+      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(asyncAskEmissions.length, 1);
+      assert.equal(asyncScheduler.getPendingAsks().length, 1);
+      asyncScheduler.addTasks([makeTask({ id: "T3", supersedes: "T1, T2", files: ["app.py"] })]);
+      await Promise.resolve();
+      assert.equal(asyncAskEmissions.length, 1);
+    } finally {
+      await orch.shutdown().catch(() => {});
+      await host.stop({ closeStores: true }).catch(() => {});
+      try {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      } catch {}
+    }
   });
 });

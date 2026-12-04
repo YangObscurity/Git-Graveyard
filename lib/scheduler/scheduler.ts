@@ -53,6 +53,9 @@ export class Scheduler {
   private _tasks: ScheduledTask[] = [];
   private _taskMap: Map<string, ScheduledTask> = new Map();
   private _asks: SchedulerAsk[] = [];
+  private _confirmedBlockedAsks: Set<string> = new Set();
+  private _inFlightBlockedAsks: Set<string> = new Set();
+  private _blockedAskRetries: Map<string, number> = new Map();
 
   private _approvedTaskIds?: Set<string>;
   private _pactApproved: boolean = true;
@@ -148,6 +151,9 @@ export class Scheduler {
     this._tasks = [];
     this._taskMap.clear();
     this._asks = [];
+    this._confirmedBlockedAsks.clear();
+    this._inFlightBlockedAsks.clear();
+    this._blockedAskRetries.clear();
 
     // First pass: create ScheduledTask instances preserving order
     for (let index = 0; index < rawTasks.length; index++) {
@@ -1705,8 +1711,10 @@ export class Scheduler {
         this.transitionTask(task, "blocked", {
           reason: `Dependency ${failingDepId} is failed, abandoned, or skipped`,
         });
-        const depState = this._taskMap.get(failingDepId)?.state ?? "failed";
-        this.raiseAskForBlockedTask(task, failingDepId, depState);
+        if (!this.hasOpenBlockedAsk(task.id, failingDepId)) {
+          const depState = this._taskMap.get(failingDepId)?.state ?? "failed";
+          this.raiseAskForBlockedTask(task, failingDepId, depState);
+        }
       } else if (this.areAllDependenciesMerged(task)) {
         this.transitionTask(task, "ready", {
           reason: "All dependencies merged",
@@ -1723,16 +1731,69 @@ export class Scheduler {
   // User Asks (Requirement 23.4)
   // ---------------------------------------------------------------------------
 
+  private hasOpenBlockedAsk(taskId: string, blockedByTaskId: string): boolean {
+    return this._asks.some(
+      (a) =>
+        !a.resolved &&
+        a.taskId === taskId &&
+        a.blockedByTaskId === blockedByTaskId &&
+        (this._confirmedBlockedAsks.has(a.askId) ||
+          this._inFlightBlockedAsks.has(a.askId))
+    );
+  }
+
+  private scheduleBlockedAskRetry(
+    taskId: string,
+    blockedByTaskId: string,
+    askId: string
+  ): void {
+    const prev = this._blockedAskRetries.get(askId) ?? 0;
+    if (prev >= 2) {
+      return;
+    }
+    this._blockedAskRetries.set(askId, prev + 1);
+    const timer = setTimeout(() => {
+      const task = this._taskMap.get(taskId);
+      const ask = this._asks.find((a) => a.askId === askId);
+      if (
+        !task ||
+        task.state !== "blocked" ||
+        !ask ||
+        ask.resolved ||
+        this._confirmedBlockedAsks.has(askId) ||
+        this._inFlightBlockedAsks.has(askId)
+      ) {
+        return;
+      }
+      const depState = this._taskMap.get(blockedByTaskId)?.state ?? "failed";
+      this.raiseAskForBlockedTask(task, blockedByTaskId, depState);
+    }, 25);
+    if (typeof (timer as any).unref === "function") {
+      (timer as any).unref();
+    }
+  }
+
   private raiseAskForBlockedTask(
     task: ScheduledTask,
     blockedByTaskId: string,
     depState: TaskState = "failed"
   ): SchedulerAsk {
-    const askId = `ask-blocked-${task.id}-${this.nextSeq()}`;
-    const question = `Task ${task.id} is blocked because dependency ${blockedByTaskId} became ${depState}. How to proceed?`;
-    const options = ["re-plan", "skip", "stop"];
+    const existing = this._asks.find(
+      (a) =>
+        !a.resolved &&
+        a.taskId === task.id &&
+        a.blockedByTaskId === blockedByTaskId
+    );
+    if (existing && this.hasOpenBlockedAsk(task.id, blockedByTaskId)) {
+      return existing;
+    }
+    const askId = existing?.askId ?? `ask-blocked-${task.id}-${this.nextSeq()}`;
+    const question =
+      existing?.question ??
+      `Task ${task.id} is blocked because dependency ${blockedByTaskId} became ${depState}. How to proceed?`;
+    const options = existing?.options ?? ["re-plan", "skip", "stop"];
 
-    const ask: SchedulerAsk = {
+    const ask: SchedulerAsk = existing ?? {
       askId,
       taskId: task.id,
       blockedByTaskId,
@@ -1742,7 +1803,9 @@ export class Scheduler {
       resolved: false,
     };
 
-    this._asks.push(ask);
+    if (!existing) {
+      this._asks.push(ask);
+    }
 
     if (this._emit) {
       const envelope: EventEnvelope = {
@@ -1761,16 +1824,32 @@ export class Scheduler {
           refs: [],
         },
       };
+      this._inFlightBlockedAsks.add(askId);
       try {
         const res = this._emit(envelope);
         if (res && typeof (res as any).then === "function") {
-          (res as Promise<unknown>).catch(() => {
-            // Rejection handler attached so an async _emit rejection never triggers unhandledRejection
-          });
+          (res as Promise<unknown>).then(
+            () => {
+              this._inFlightBlockedAsks.delete(askId);
+              this._confirmedBlockedAsks.add(askId);
+            },
+            () => {
+              this._inFlightBlockedAsks.delete(askId);
+              this._confirmedBlockedAsks.delete(askId);
+              this.scheduleBlockedAskRetry(task.id, blockedByTaskId, askId);
+            }
+          );
+        } else {
+          this._inFlightBlockedAsks.delete(askId);
+          this._confirmedBlockedAsks.add(askId);
         }
       } catch {
-        // Synchronous throw ignored for ask.raised
+        // Synchronous throw leaves ask unconfirmed so evaluateAllDependencies can retry.
+        this._inFlightBlockedAsks.delete(askId);
+        this._confirmedBlockedAsks.delete(askId);
       }
+    } else {
+      this._confirmedBlockedAsks.add(askId);
     }
 
     return ask;
