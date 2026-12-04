@@ -125,7 +125,39 @@ describe("widenReplanScope", () => {
     assert.deepEqual(added[0].files, ["test/__init__.py", "test/pydot_unittest.py"]);
   });
 
-  it("prefers the task that supersedes the failed one, and skips files already covered", () => {
+  it("prefers the task that supersedes the failed one over more file overlap", () => {
+    // T5 shares both failed-task files but supersedes nothing; T6 shares none
+    // but replaces T4. Overlap alone would pick T5.
+    const added = [
+      task("T5", "soul-stitcher", ["test/__init__.py", "test/pydot_unittest.py"]),
+      task("T6", "soul-stitcher", ["docs/notes.py"], "T4"),
+    ];
+    const out = widenReplanScope(
+      added,
+      ["pydot/__init__.py"],
+      ["test/__init__.py", "test/pydot_unittest.py"],
+      ["T4"]
+    );
+    assert.equal(out.targetId, "T6");
+  });
+
+  it("prefers replacing the current failure over replacing an earlier task in its chain", () => {
+    // T4 is the current failure, T2 an ancestor. T5 replaces T2 and shares more
+    // files; T6 replaces T4 and must still win.
+    const added = [
+      task("T5", "soul-stitcher", ["test/__init__.py", "test/pydot_unittest.py"], "T2"),
+      task("T6", "soul-stitcher", ["docs/notes.py"], "T4"),
+    ];
+    const out = widenReplanScope(
+      added,
+      ["pydot/__init__.py"],
+      ["test/__init__.py", "test/pydot_unittest.py"],
+      ["T4", "T2"]
+    );
+    assert.equal(out.targetId, "T6");
+  });
+
+  it("skips files an added task already covers", () => {
     const added = [
       task("T5", "soul-stitcher", ["docs/notes.py"]),
       task("T6", "soul-stitcher", ["test/pydot_unittest.py"], "T4"),

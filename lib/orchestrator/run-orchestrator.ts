@@ -3473,6 +3473,7 @@ export class RunOrchestrator extends EventEmitter {
       namedFiles: findRepoSourceFilesNamedIn(
         [
           ...reasons,
+          tail,
           ...blockers,
           ...[task.id, ...chain].map(
             (id) => allTasks.find((t) => t.id === id)?.rejectionReason ?? ""
@@ -6284,13 +6285,16 @@ export function widenReplanScope(
   const failedSet = new Set(failedTaskFiles);
   const overlap = (t: PactTask): number =>
     (t.files ?? t.filesInScope ?? []).filter((f) => failedSet.has(f)).length;
-  const supersedesFailed = (t: PactTask): boolean =>
-    String(t.supersedes ?? "")
-      .split(/[\s,]+/)
-      .some((id) => replacedIds.includes(id));
+  // `replacedIds` lists the current failed task first, then its superseded
+  // ancestors: replacing the current failure outranks replacing an ancestor.
+  const currentFailedId = replacedIds[0];
+  const supersedeRank = (t: PactTask): number => {
+    const ids = String(t.supersedes ?? "").split(/[\s,]+/);
+    if (currentFailedId !== undefined && ids.includes(currentFailedId)) return 2;
+    return ids.some((id) => replacedIds.includes(id)) ? 1 : 0;
+  };
   const ranked = [...stitchers].sort(
-    (a, b) =>
-      Number(supersedesFailed(b)) - Number(supersedesFailed(a)) || overlap(b) - overlap(a)
+    (a, b) => supersedeRank(b) - supersedeRank(a) || overlap(b) - overlap(a)
   );
   const target = ranked[0];
   const files = [...new Set([...(target.files ?? target.filesInScope ?? []), ...missing])];
