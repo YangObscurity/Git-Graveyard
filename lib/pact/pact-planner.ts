@@ -347,6 +347,13 @@ ${failureLines}
 ## Static Analysis Signals
 ${signalLines}
 
+## Sandbox Execution Constraints (unprivileged non-root)
+Task containers run as an unprivileged non-root Linux user (uid != 0). There is no \`sudo\` and no write
+access to the system package manager: \`apt-get install\`, \`apt install\`, and \`dpkg\` are NOT available.
+- Never assign or prescribe \`sudo\`, \`apt-get install\`, \`apt install\`, or \`dpkg\` in task plans, \`- accept:\` checks, or acceptance commands.
+- Install dependencies with language-level package managers only (\`pip\` / \`npm\`), or fix source/test/config files or apply a repository workaround.
+- If a required OS binary or system library is genuinely unavailable in the sandbox and cannot be installed with \`pip\`/\`npm\`, do not plan an OS install: the worker must call \`report_blocker\` with \`category: "environment"\`.
+
 ## Requirements for the Pact (tasks.md)
 1. Every failure listed in the Death Certificate must be addressed by at least one task matching its ruleId (in \`rules:\`), its repository file path (in \`files:\`), or its step keyword (\`install\`, \`build\`, \`test\`, \`retry\`) in the task title.
    Always list the actual repository file paths to modify in \`files:\` — never list only a \`cmd:\` reference, because \`files:\` is enforced as the edit scope allow-list.
