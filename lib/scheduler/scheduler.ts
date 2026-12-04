@@ -1784,6 +1784,9 @@ export class Scheduler {
         a.taskId === task.id &&
         a.blockedByTaskId === blockedByTaskId
     );
+    if (existing && this.hasOpenBlockedAsk(task.id, blockedByTaskId)) {
+      return existing;
+    }
     const askId = existing?.askId ?? `ask-blocked-${task.id}-${this.nextSeq()}`;
     const question =
       existing?.question ??
