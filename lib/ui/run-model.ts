@@ -366,6 +366,20 @@ const TERMINAL_SKELETON_STATES = new Set([
   "laid_to_rest",
   "abandoned",
   "rejected",
+  "retired",
+]);
+
+/**
+ * Task states that mean the task is genuinely over. `rejected` is deliberately
+ * absent: a rejected task is retried, so asks raised by its still-live Skeleton
+ * must stay actionable until the retry actually gives up.
+ */
+const TERMINAL_TASK_STATES = new Set([
+  "merged",
+  "failed",
+  "abandoned",
+  "skipped",
+  "superseded",
 ]);
 
 const SUCCESSFUL_RUN_OUTCOMES = new Set([
@@ -1256,15 +1270,66 @@ export function buildRunView(events: readonly unknown[]): RunView {
   return applyRunEvents(createRunView(), events);
 }
 
+/**
+ * True when the Skeleton/task an item points at is no longer live work, so the
+ * item can no longer be answered and must not linger as a "Needs you" prompt.
+ *
+ * Missing references keep the item open: an orchestrator-level `push_confirm`
+ * ask (no Skeleton) or an exhume-stage approval (no matching Skeleton/task in
+ * the view) must stay visible. `rejected` skeletons/tasks are not terminal, so a
+ * task being retried keeps its active asks.
+ */
+function isDeadWork(
+  item: { skeletonId?: string; taskId?: string },
+  skeletonsById: Map<string, RunSkeleton>,
+  tasksById: Map<string, RunTask>
+): boolean {
+  if (item.taskId) {
+    const task = tasksById.get(item.taskId);
+    if (task && TERMINAL_TASK_STATES.has(task.state.toLowerCase())) {
+      return true;
+    }
+  }
+  if (item.skeletonId) {
+    const skeleton = skeletonsById.get(item.skeletonId);
+    if (skeleton) {
+      if (TERMINAL_SKELETON_STATES.has(skeleton.state.toLowerCase())) {
+        return true;
+      }
+      // A Skeleton whose every referenced task is over can never run again, even
+      // while its own state still reads as active. A Skeleton with no tasks (a
+      // planner, or an orchestrator-level actor) is left open.
+      if (
+        skeleton.taskIds.length > 0 &&
+        skeleton.taskIds.every((id) => tasksById.has(id)) &&
+        skeleton.taskIds.every((id) =>
+          TERMINAL_TASK_STATES.has(tasksById.get(id)!.state.toLowerCase())
+        )
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /** Nothing can be answered once the run has concluded, so nothing is pending. */
 export function pendingApprovals(view: RunView): RunApproval[] {
   if (view.phase === "done") return [];
-  return view.approvals.filter((a) => a.status === "pending");
+  const skeletonsById = new Map(view.skeletons.map((s) => [s.skeletonId, s] as const));
+  const tasksById = new Map(view.tasks.map((t) => [t.taskId, t] as const));
+  return view.approvals.filter(
+    (a) => a.status === "pending" && !isDeadWork(a, skeletonsById, tasksById)
+  );
 }
 
 export function openAsks(view: RunView): RunAsk[] {
   if (view.phase === "done") return [];
-  return view.asks.filter((a) => a.status === "open");
+  const skeletonsById = new Map(view.skeletons.map((s) => [s.skeletonId, s] as const));
+  const tasksById = new Map(view.tasks.map((t) => [t.taskId, t] as const));
+  return view.asks.filter(
+    (a) => a.status === "open" && !isDeadWork(a, skeletonsById, tasksById)
+  );
 }
 
 /** Seconds since the run left the queue; 0 while queued or when unknown. */

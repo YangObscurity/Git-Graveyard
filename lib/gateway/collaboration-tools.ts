@@ -218,6 +218,39 @@ export class CollaborationStore {
     return true;
   }
 
+  /**
+   * Closes every still-queued ask raised by a Skeleton that has exited.
+   *
+   * A failed, superseded or retired Skeleton must not keep leaving prompts in the
+   * Owner's "Needs you" queue forever: once its dispatch turn is over nothing can
+   * consume the answer, so each matching ask is answered with a safe, redacted
+   * close reason. Run-owned `push_confirm` asks are left untouched (they belong to
+   * the run, not the Skeleton), as are asks for other Skeletons or runs.
+   *
+   * Returns the closed asks (same records, now `status: "answered"`) so callers
+   * can emit the matching `ask.answered` events.
+   */
+  closeQueuedAsksForSkeleton(
+    skeletonId: string,
+    options?: { runId?: string; reason?: string; deliveryMethod?: "steer" | "prompt" }
+  ): QueuedAsk[] {
+    const reason =
+      options?.reason ?? "Closed: skeleton exited before ask was answered";
+    const deliveryMethod = options?.deliveryMethod ?? "prompt";
+    const matched: QueuedAsk[] = [];
+    for (const ask of this.asks.values()) {
+      if (ask.status !== "queued") continue;
+      if (ask.skeletonId !== skeletonId) continue;
+      if (options?.runId && ask.runId !== options.runId) continue;
+      if ((ask as QueuedAsk & { kind?: string }).kind === "push_confirm") continue;
+      matched.push(ask);
+    }
+    for (const ask of matched) {
+      this.answerAsk(ask.askId, reason, deliveryMethod);
+    }
+    return matched;
+  }
+
   // --- Task Proposals (Requirement 19.13 & N-B12) ---
 
   recordProposal(proposal: TaskProposal & { reasons?: string[]; reason?: string }): TaskProposal {
@@ -988,6 +1021,16 @@ export async function handleAsk(
   const askId = `ask-${crypto.randomBytes(6).toString("hex")}`;
   const store = options?.collaborationStore ?? defaultCollaborationStore;
 
+  // A taskId may ride along on the execution context even though it is not part
+  // of the exported type, so it is read defensively. When present it is projected
+  // onto the ask.raised event so the UI can link the ask to its task, not only to
+  // its Skeleton.
+  const contextTaskId =
+    typeof (context as { taskId?: unknown } | undefined)?.taskId === "string" &&
+    (context as { taskId?: string }).taskId!.trim().length > 0
+      ? (context as { taskId?: string }).taskId!.trim()
+      : undefined;
+
   const queuedAsk: QueuedAsk = {
     askId,
     question,
@@ -1010,11 +1053,13 @@ export async function handleAsk(
         askId,
         question,
         refs: [],
+        ...(contextTaskId ? { taskId: contextTaskId } : {}),
       },
       payload: {
         askId,
         question,
         refs: [],
+        ...(contextTaskId ? { taskId: contextTaskId } : {}),
       },
     });
   }
