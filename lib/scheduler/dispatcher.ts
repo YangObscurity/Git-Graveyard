@@ -2200,7 +2200,7 @@ export class TaskDispatcher {
       // stale "Needs you" outlives the run.
       const message = err instanceof Error ? err.message : String(err);
       try {
-        this.emitEvent({
+        const res = this.emitEvent({
           runId: this.runId,
           kind: "necromancer.decision",
           actor: "necromancer",
@@ -2210,6 +2210,9 @@ export class TaskDispatcher {
             refs: [],
           },
         } as EventInput);
+        if (res && typeof (res as Promise<void>).catch === "function") {
+          (res as Promise<void>).catch(() => {});
+        }
       } catch {
         // Best-effort audit write.
       }

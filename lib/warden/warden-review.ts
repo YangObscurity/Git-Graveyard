@@ -427,6 +427,7 @@ export function isImportUnlockProgress(
   return (
     baselineDeadOnImport &&
     newlyRunnable > 0 &&
+    after.passed > 0 &&
     after.passed - before.passed > after.failed - before.failed
   );
 }
