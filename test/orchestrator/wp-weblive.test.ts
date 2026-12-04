@@ -450,7 +450,9 @@ describe("WP-WEBLIVE: web live-run backend timeouts, manual Pact approval, and r
     assert.equal(approvedEvents[0].actor, "user");
   });
 
-  it("Item 2: unattended pact_review parks cleanly when pactIdleLimitMs expires and supports resume", async () => {
+  // Bounded: the keep-alive handle below would otherwise let a regression
+  // that never parks hang the run until the CI job times out.
+  it("Item 2: unattended pact_review parks cleanly when pactIdleLimitMs expires and supports resume", { timeout: 60_000 }, async (t) => {
     const runId = "run-weblive-pact-idle";
     const repoCtx = createTestRepo(runId);
     tmpDirs.push(repoCtx.tmpDir);
@@ -536,6 +538,13 @@ describe("WP-WEBLIVE: web live-run backend timeouts, manual Pact approval, and r
       finalCheckRunner: makeFinalCheckRunner(),
     });
     activeOrchestrators.push(orchestrator);
+
+    // The Pact idle timer is unref'd by design, so nothing else keeps the
+    // event loop alive while the run waits in pact_review. Without this
+    // handle the test only passed when an unrelated live handle (e.g. a slow
+    // Docker probe) happened to be pending.
+    const keepAlive = setInterval(() => {}, 1000);
+    t.after(() => clearInterval(keepAlive));
 
     const handle = orchestrator.startRun(runId);
     const result = await handle.promise;
