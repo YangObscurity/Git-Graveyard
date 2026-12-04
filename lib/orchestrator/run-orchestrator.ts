@@ -527,6 +527,7 @@ const ACTIONABLE_PACKAGE_GAP = new RegExp(
     String.raw`\bmodulenotfounderror\b`,
     String.raw`\bmodule not found\b`,
     String.raw`\bcannot find module\b`,
+    String.raw`\bcannot find package\b`,
     String.raw`\bcould not find a version that satisfies\b`,
     String.raw`\bno matching distribution found\b`,
   ].join("|"),
@@ -575,14 +576,19 @@ export function isUnresolvableEnvironmentBlocker(
   const lineage = new Set<string>([taskId, ...chain]);
   const blockers = input.blockers ?? [];
 
+  // Scope every blocker-derived signal to the failing task's own supersede
+  // lineage BEFORE building evidence, so an unrelated task's `apt-get: permission
+  // denied` text can never taint this task's wall detection (e.g. T3 reporting a
+  // missing `libfoo` stays actionable even if unrelated T2 hit a privilege wall).
+  const lineageBlockers = blockers.filter((blocker) =>
+    lineage.has(blocker.taskId ?? taskId)
+  );
+
   const environmentTasks = new Set<string>();
-  for (const blocker of blockers) {
+  for (const blocker of lineageBlockers) {
     if (!isEnvironmentBlocker(blocker)) continue;
     // An untagged blocker belongs to the failing task's own lineage.
-    const blockerTask = blocker.taskId ?? taskId;
-    if (lineage.has(blockerTask)) {
-      environmentTasks.add(blockerTask);
-    }
+    environmentTasks.add(blocker.taskId ?? taskId);
   }
 
   const hasEnvironmentOnTask = environmentTasks.has(taskId);
@@ -601,7 +607,7 @@ export function isUnresolvableEnvironmentBlocker(
   const evidence = [
     ...(input.rejectionReasons ?? []),
     input.output ?? "",
-    ...blockers.map((blocker) => blocker.text ?? ""),
+    ...lineageBlockers.map((blocker) => blocker.text ?? ""),
   ].join("\n");
   const privilegeWall = NON_ROOT_PRIVILEGE_WALL.test(evidence);
   const packageGap = ACTIONABLE_PACKAGE_GAP.test(evidence);
@@ -657,6 +663,13 @@ export class RunOrchestrator extends EventEmitter {
    * final check does not bypass that guard and burn the budget on the same wall.
    */
   private readonly unresolvableEnvironmentSkips: Set<string> = new Set();
+  /**
+   * Per-run failed task ids already refused as unresolvable environment walls.
+   * `tryReplanBeforeComplete` consults it so a wall task is skipped at most once
+   * per walk and the run can still re-plan its other, fixable failed tasks
+   * instead of a single wall starving them all. Cleared when the run finishes.
+   */
+  private readonly unresolvableSkippedTaskIds: Map<string, Set<string>> = new Map();
   /**
    * Every runId this orchestrator has admitted or started. It is the ownership
    * marker for the shared `globalThis.__admissionQueue`: only entries for these
@@ -1205,6 +1218,7 @@ export class RunOrchestrator extends EventEmitter {
     ).finally(() => {
       this.host.unregisterFatalHandler(runId);
       this.replanBudgets.delete(runId);
+      this.unresolvableSkippedTaskIds.delete(runId);
       this.pactWaitWakers.delete(runId);
       this.runDeferreds.delete(runId);
       this.activeRuns.delete(runId);
@@ -2512,6 +2526,7 @@ export class RunOrchestrator extends EventEmitter {
     } finally {
       this.runStartTimes.delete(runId);
       this.replanBudgets.delete(runId);
+      this.unresolvableSkippedTaskIds.delete(runId);
       try {
         handle.dispatcher?.dispose?.();
       } catch {
@@ -2895,7 +2910,11 @@ export class RunOrchestrator extends EventEmitter {
     handle: RunExecutionHandle
   ): Promise<boolean> {
     const scheduler = handle.scheduler;
-    const skip = (reason: string, taskId?: string, detail?: string): false => {
+    const emitSkip = (
+      reason: string,
+      taskId?: string,
+      detail?: string
+    ): void => {
       this.emitEvent({
         runId,
         kind: "replan.skipped",
@@ -2907,6 +2926,9 @@ export class RunOrchestrator extends EventEmitter {
           refs: [],
         },
       });
+    };
+    const skip = (reason: string, taskId?: string, detail?: string): false => {
+      emitSkip(reason, taskId, detail);
       return false;
     };
     if (!scheduler) {
@@ -2933,19 +2955,42 @@ export class RunOrchestrator extends EventEmitter {
     if (failed.length === 0) {
       return false;
     }
-    const task = pickReplanTarget(scheduler.getTasks(), failed);
 
-    // Unresolvable OS / non-root environment wall: refuse to burn the re-plan
-    // budget on a futile re-plan that would only prescribe another
-    // `sudo`/`apt-get`/`dpkg` fix the non-root sandbox cannot execute.
-    const environmentWall = this.detectUnresolvableEnvironmentWall(
-      runId,
-      scheduler,
-      task
-    );
-    if (environmentWall) {
-      this.unresolvableEnvironmentSkips.add(runId);
-      return skip("unresolvable_environment_blocker", task.id, environmentWall);
+    // A failed task that hits an unresolvable OS / non-root environment wall must
+    // never starve the run's other, fixable failed tasks. Walk the failed tasks
+    // from the most recent un-superseded failure back, skipping each task whose
+    // re-plan would only prescribe another `sudo`/`apt-get`/`dpkg` fix the
+    // non-root sandbox cannot execute, and re-plan the first actionable failure
+    // instead of returning `false` for the whole run.
+    const allTasks = scheduler.getTasks();
+    const supersededTaskIds = new Set(allTasks.flatMap((t) => supersedesIds(t)));
+    const skippedTasksForRun =
+      this.unresolvableSkippedTaskIds.get(runId) ?? new Set<string>();
+    this.unresolvableSkippedTaskIds.set(runId, skippedTasksForRun);
+
+    let task: ScheduledTask | undefined;
+    while (task === undefined) {
+      const remainingFailed = failed.filter(
+        (t) => !skippedTasksForRun.has(t.id) && !supersededTaskIds.has(t.id)
+      );
+      // No actionable failed task remains: every remaining failure hits an
+      // unresolvable environment wall (or has already been skipped).
+      if (remainingFailed.length === 0) {
+        return false;
+      }
+      const candidate = pickReplanTarget(allTasks, remainingFailed);
+      const environmentWall = this.detectUnresolvableEnvironmentWall(
+        runId,
+        scheduler,
+        candidate
+      );
+      if (environmentWall) {
+        skippedTasksForRun.add(candidate.id);
+        this.unresolvableEnvironmentSkips.add(runId);
+        emitSkip("unresolvable_environment_blocker", candidate.id, environmentWall);
+        continue;
+      }
+      task = candidate;
     }
 
     this.emitEvent({
@@ -3457,14 +3502,23 @@ export class RunOrchestrator extends EventEmitter {
     }
 
     const lineage = [...new Set([task.id, ...chain])];
+    const lineageSet = new Set(lineage);
+    // Only the failing task's own lineage blockers may decide the wall reason; an
+    // unrelated task's `apt-get: permission denied` text must not label this task
+    // as the unresolvable environment wall, consistent with the pure predicate.
+    const lineageBlockers = blockers.filter((b) =>
+      lineageSet.has(b.taskId ?? task.id)
+    );
     const environmentTasks = lineage.filter((id) =>
-      blockers.some((b) => isEnvironmentBlocker(b) && (b.taskId ?? task.id) === id)
+      lineageBlockers.some(
+        (b) => isEnvironmentBlocker(b) && (b.taskId ?? task.id) === id
+      )
     );
     const wall = NON_ROOT_PRIVILEGE_WALL.test(
       [
         ...rejectionReasons,
         output,
-        ...blockers.map((blocker) => blocker.text ?? ""),
+        ...lineageBlockers.map((blocker) => blocker.text ?? ""),
       ].join("\n")
     );
     return wall
