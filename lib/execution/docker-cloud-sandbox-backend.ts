@@ -1421,7 +1421,22 @@ export class DockerCloudSandboxBackend implements ExecutionBackend {
       "git-graveyard.managed": "true",
       "git-graveyard.idempotency-key": idempotencyKey,
     };
-    const specWithLabels: SandboxSpec = { ...resolvedSpec, labels };
+    const specWithLabels: SandboxSpec & { imageSource?: "registry" | "managed" } = {
+      ...resolvedSpec,
+      labels,
+    };
+    // A Docker Cloud Sandboxes server-managed image id (`images/tmpl_<id>`) must
+    // be forwarded as an `imageSource: "managed"` sandbox so every caller
+    // (ExhumerHarness, TaskDispatcher, FinalCheck) provisions the custom
+    // template instead of routing it through the OCI `imageRef` path. An
+    // explicit caller `imageSource` is always honoured.
+    if (
+      typeof specWithLabels.image === "string" &&
+      /^images\/tmpl_[a-z0-9]+$/i.test(specWithLabels.image) &&
+      !specWithLabels.imageSource
+    ) {
+      specWithLabels.imageSource = "managed";
+    }
 
     const matches = await this.options.client.listSandboxes({
       "git-graveyard.idempotency-key": idempotencyKey,

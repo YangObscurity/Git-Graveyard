@@ -473,6 +473,162 @@ export function nextTaskNumber(tasks: readonly Pick<ScheduledTask, "id">[]): num
 }
 
 /**
+ * A structured blocker report as a worker records it through `report_blocker`,
+ * tagged with the task it came from. `kind` is the field the gateway actually
+ * persists (`ReportedBlocker.kind`), so a `kind: "environment"` blocker is the
+ * canonical signal; a legacy `{ category: "environment" }` field is still read
+ * as a fallback when no `kind` is present.
+ */
+export interface StructuredBlockerReport {
+  taskId?: string;
+  category?: string;
+  kind?: string;
+  text?: string;
+}
+
+/** True when a blocker names the sandbox "environment" category. */
+export function isEnvironmentBlocker(blocker: {
+  category?: string;
+  kind?: string;
+}): boolean {
+  // `handleReportBlocker` persists `ReportedBlocker.kind`, so read `kind` as the
+  // primary discriminator and fall back to a legacy `category` only when no
+  // `kind` is present.
+  const value = String(blocker.kind ?? blocker.category ?? "")
+    .trim()
+    .toLowerCase();
+  return value === "environment";
+}
+
+/**
+ * Textual signals that the sandbox hit an explicit OS non-root privilege wall:
+ * a root-only package-manager write (`/var/lib/dpkg/lock`, `dpkg`/`apt-get`/`apt`
+ * `Permission denied`, `are you root`) or a hard-blocked `sudo`.
+ */
+const NON_ROOT_PRIVILEGE_WALL = new RegExp(
+  [
+    String.raw`/var/lib/dpkg/lock`,
+    String.raw`(?:dpkg|apt-get|apt)\b[^\n]{0,160}permission denied`,
+    String.raw`permission denied[^\n]{0,160}(?:dpkg|apt-get|apt)`,
+    String.raw`\bare you root\b`,
+    String.raw`hard-?blocked command:\s*sudo`,
+    String.raw`blocked:\s*command attempts sudo`,
+  ].join("|"),
+  "i"
+);
+
+/**
+ * An actionable language-level (PyPI/npm) package gap the scheduler can still
+ * resolve with `pip`/`npm`, which means the environment is NOT unresolvable.
+ */
+const ACTIONABLE_PACKAGE_GAP = new RegExp(
+  [
+    String.raw`\bno module named\b`,
+    String.raw`\bmodulenotfounderror\b`,
+    String.raw`\bmodule not found\b`,
+    String.raw`\bcannot find module\b`,
+    String.raw`\bcannot find package\b`,
+    String.raw`\bcould not find a version that satisfies\b`,
+    String.raw`\bno matching distribution found\b`,
+  ].join("|"),
+  "i"
+);
+
+/** The apt/dpkg/sudo commands whose non-root restriction cannot be fixed in-sandbox. */
+const ROOT_ONLY_PACKAGE_TOOL = /\b(?:apt-get|apt|dpkg|sudo)\b/i;
+
+/** Input to {@link isUnresolvableEnvironmentBlocker}. */
+export interface UnresolvableEnvironmentBlockerInput {
+  /** The failing task a re-plan is being considered for. */
+  taskId: string;
+  /** The supersede lineage of the failing task (`supersededChain`), if any. */
+  chain?: readonly string[];
+  /** Structured blockers recorded for the run, tagged with their task. */
+  blockers?: readonly StructuredBlockerReport[];
+  /** Rejection reasons collected for the failing task. */
+  rejectionReasons?: readonly string[];
+  /** Tail of the most recent failing command output. */
+  output?: string;
+}
+
+/**
+ * Decides whether a re-plan would be futile because the sandbox hit an
+ * unresolvable OS / non-root environment wall. Pure and deterministic so the
+ * orchestrator and unit tests can both exercise it.
+ *
+ * It triggers ONLY when:
+ *  1. two distinct tasks in the same supersede lineage (`[taskId, ...chain]`)
+ *     each recorded an `environment` blocker, or
+ *  2. an `environment` blocker is recorded for the failing task (or its chain)
+ *     AND the failure shows an explicit non-root privilege wall (`/var/lib/dpkg/lock`,
+ *     `dpkg`/`apt-get`/`apt` `Permission denied`, `are you root`, or a hard-blocked
+ *     `sudo`) after a supersede cycle already tried remediation, or the acceptance
+ *     was blocked purely by `apt-get`/`dpkg`/`sudo` with no actionable PyPI/npm gap.
+ *
+ * Legitimate first-attempt PyPI/npm/module-not-found or test/build failures with no
+ * environment blocker wall never trigger it.
+ */
+export function isUnresolvableEnvironmentBlocker(
+  input: UnresolvableEnvironmentBlockerInput
+): boolean {
+  const taskId = input.taskId;
+  const chain = [...new Set((input.chain ?? []).filter((id) => id !== taskId))];
+  const lineage = new Set<string>([taskId, ...chain]);
+  const blockers = input.blockers ?? [];
+
+  // Scope every blocker-derived signal to the failing task's own supersede
+  // lineage BEFORE building evidence, so an unrelated task's `apt-get: permission
+  // denied` text can never taint this task's wall detection (e.g. T3 reporting a
+  // missing `libfoo` stays actionable even if unrelated T2 hit a privilege wall).
+  const lineageBlockers = blockers.filter((blocker) =>
+    lineage.has(blocker.taskId ?? taskId)
+  );
+
+  const environmentTasks = new Set<string>();
+  for (const blocker of lineageBlockers) {
+    if (!isEnvironmentBlocker(blocker)) continue;
+    // An untagged blocker belongs to the failing task's own lineage.
+    environmentTasks.add(blocker.taskId ?? taskId);
+  }
+
+  const hasEnvironmentOnTask = environmentTasks.has(taskId);
+  const hasEnvironmentOnAncestor = chain.some((id) => environmentTasks.has(id));
+  const hasEnvironmentInLineage = hasEnvironmentOnTask || hasEnvironmentOnAncestor;
+
+  // 1. Two distinct tasks of one lineage both hit the environment wall.
+  if (chain.length > 0 && hasEnvironmentOnTask && hasEnvironmentOnAncestor) {
+    return true;
+  }
+
+  if (!hasEnvironmentInLineage) {
+    return false;
+  }
+
+  const evidence = [
+    ...(input.rejectionReasons ?? []),
+    input.output ?? "",
+    ...lineageBlockers.map((blocker) => blocker.text ?? ""),
+  ].join("\n");
+  const privilegeWall = NON_ROOT_PRIVILEGE_WALL.test(evidence);
+  const packageGap = ACTIONABLE_PACKAGE_GAP.test(evidence);
+  const rootOnlyTooling = ROOT_ONLY_PACKAGE_TOOL.test(evidence);
+
+  // 2a. Explicit non-root privilege wall after a supersede cycle already tried,
+  //     unless the failure still carries an actionable language-level package
+  //     gap the workers could install instead (then a re-plan is not futile).
+  if (privilegeWall && chain.length > 0 && !packageGap) {
+    return true;
+  }
+  // 2b. The fix was blocked purely by apt/dpkg/sudo non-root restrictions with no
+  //     actionable language-level package the workers could install instead.
+  if (privilegeWall && rootOnlyTooling && !packageGap) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
  * End-to-end production run lifecycle orchestrator coordinating
  * bounded live-run admission and the full pipeline:
  * queued -> exhume -> plan -> pact_review -> legion -> final_check -> report -> done.
@@ -501,6 +657,19 @@ export class RunOrchestrator extends EventEmitter {
    * enters Legion and decremented on each re-plan attempt.
    */
   private readonly replanBudgets: Map<string, number> = new Map();
+  /**
+   * Runs whose re-plan was refused before completion because the sandbox hit an
+   * unresolvable environment wall. `tryReplanAfterFinalCheck` consults this so a
+   * final check does not bypass that guard and burn the budget on the same wall.
+   */
+  private readonly unresolvableEnvironmentSkips: Set<string> = new Set();
+  /**
+   * Per-run failed task ids already refused as unresolvable environment walls.
+   * `tryReplanBeforeComplete` consults it so a wall task is skipped at most once
+   * per walk and the run can still re-plan its other, fixable failed tasks
+   * instead of a single wall starving them all. Cleared when the run finishes.
+   */
+  private readonly unresolvableSkippedTaskIds: Map<string, Set<string>> = new Map();
   /**
    * Every runId this orchestrator has admitted or started. It is the ownership
    * marker for the shared `globalThis.__admissionQueue`: only entries for these
@@ -1049,6 +1218,7 @@ export class RunOrchestrator extends EventEmitter {
     ).finally(() => {
       this.host.unregisterFatalHandler(runId);
       this.replanBudgets.delete(runId);
+      this.unresolvableSkippedTaskIds.delete(runId);
       this.pactWaitWakers.delete(runId);
       this.runDeferreds.delete(runId);
       this.activeRuns.delete(runId);
@@ -2356,6 +2526,7 @@ export class RunOrchestrator extends EventEmitter {
     } finally {
       this.runStartTimes.delete(runId);
       this.replanBudgets.delete(runId);
+      this.unresolvableSkippedTaskIds.delete(runId);
       try {
         handle.dispatcher?.dispose?.();
       } catch {
@@ -2739,13 +2910,25 @@ export class RunOrchestrator extends EventEmitter {
     handle: RunExecutionHandle
   ): Promise<boolean> {
     const scheduler = handle.scheduler;
-    const skip = (reason: string, taskId?: string): false => {
+    const emitSkip = (
+      reason: string,
+      taskId?: string,
+      detail?: string
+    ): void => {
       this.emitEvent({
         runId,
         kind: "replan.skipped",
         actor: "necromancer",
-        data: { reason, ...(taskId ? { taskId } : {}), refs: [] },
+        data: {
+          reason,
+          ...(taskId ? { taskId } : {}),
+          ...(detail ? { detail } : {}),
+          refs: [],
+        },
       });
+    };
+    const skip = (reason: string, taskId?: string, detail?: string): false => {
+      emitSkip(reason, taskId, detail);
       return false;
     };
     if (!scheduler) {
@@ -2772,7 +2955,44 @@ export class RunOrchestrator extends EventEmitter {
     if (failed.length === 0) {
       return false;
     }
-    const task = pickReplanTarget(scheduler.getTasks(), failed);
+
+    // A failed task that hits an unresolvable OS / non-root environment wall must
+    // never starve the run's other, fixable failed tasks. Walk the failed tasks
+    // from the most recent un-superseded failure back, skipping each task whose
+    // re-plan would only prescribe another `sudo`/`apt-get`/`dpkg` fix the
+    // non-root sandbox cannot execute, and re-plan the first actionable failure
+    // instead of returning `false` for the whole run.
+    const allTasks = scheduler.getTasks();
+    const supersededTaskIds = new Set(allTasks.flatMap((t) => supersedesIds(t)));
+    const skippedTasksForRun =
+      this.unresolvableSkippedTaskIds.get(runId) ?? new Set<string>();
+    this.unresolvableSkippedTaskIds.set(runId, skippedTasksForRun);
+
+    let task: ScheduledTask | undefined;
+    while (task === undefined) {
+      const remainingFailed = failed.filter(
+        (t) => !skippedTasksForRun.has(t.id) && !supersededTaskIds.has(t.id)
+      );
+      // No actionable failed task remains: every remaining failure hits an
+      // unresolvable environment wall (or has already been skipped).
+      if (remainingFailed.length === 0) {
+        return false;
+      }
+      const candidate = pickReplanTarget(allTasks, remainingFailed);
+      const environmentWall = this.detectUnresolvableEnvironmentWall(
+        runId,
+        scheduler,
+        candidate
+      );
+      if (environmentWall) {
+        skippedTasksForRun.add(candidate.id);
+        this.unresolvableEnvironmentSkips.add(runId);
+        emitSkip("unresolvable_environment_blocker", candidate.id, environmentWall);
+        continue;
+      }
+      task = candidate;
+    }
+
     this.emitEvent({
       runId,
       kind: "replan.started",
@@ -2783,7 +3003,12 @@ export class RunOrchestrator extends EventEmitter {
     // Consume one unit of the re-plan budget for this attempt.
     this.replanBudgets.set(runId, budget - 1);
 
-    const evidence = this.buildReplanEvidence(runId, scheduler, task);
+    const evidence = this.buildReplanEvidence(
+      runId,
+      scheduler,
+      task,
+      handle.deathCertificate
+    );
     let added: PactTask[];
     try {
       added = await this.runReplanPlanner(
@@ -2859,12 +3084,12 @@ export class RunOrchestrator extends EventEmitter {
   ): Promise<boolean> {
     const scheduler = handle.scheduler;
     if (!scheduler) return false;
-    const skip = (reason: string): false => {
+    const skip = (reason: string, detail?: string): false => {
       this.emitEvent({
         runId,
         kind: "replan.skipped",
         actor: "necromancer",
-        data: { reason, trigger: "final_check", refs: [] },
+        data: { reason, trigger: "final_check", ...(detail ? { detail } : {}), refs: [] },
       });
       return false;
     };
@@ -2879,6 +3104,37 @@ export class RunOrchestrator extends EventEmitter {
     if (budget <= 0) {
       return skip("budget_used");
     }
+
+    // An unresolvable non-root environment wall that `tryReplanBeforeComplete`
+    // already refused (or one this final check re-observes) must not be bypassed
+    // here: re-planning would only prescribe another `sudo`/`apt-get`/`dpkg` fix
+    // the non-root sandbox cannot execute. A fresh actionable PyPI/npm gap in
+    // the failing final check is NOT such a wall and still re-plans.
+    //
+    // F1: the earlier pre-complete refusal must never mask a brand-new
+    // resolvable failure the final check introduced (a fresh PyPI/npm gap such
+    // as `ModuleNotFoundError: No module named 'newdep'`, or an unrelated
+    // code/test failure with no environment wall in the final-check output).
+    // Such a failure still reaches the Planner. Only skip on the recorded
+    // pre-complete refusal when the failing final check carries no fresh
+    // actionable failure of its own.
+    const finalCheckWall = this.detectUnresolvableFinalCheckEnvironmentWall(
+      runId,
+      finalCheckRes
+    );
+    if (finalCheckWall) {
+      return skip("unresolvable_environment_blocker", finalCheckWall);
+    }
+    if (
+      this.unresolvableEnvironmentSkips.has(runId) &&
+      !this.finalCheckHasFreshActionableFailure(finalCheckRes)
+    ) {
+      return skip(
+        "unresolvable_environment_blocker",
+        "environment wall already refused before completion"
+      );
+    }
+
     this.replanBudgets.set(runId, budget - 1);
     this.emitEvent({
       runId,
@@ -2981,12 +3237,20 @@ export class RunOrchestrator extends EventEmitter {
   private buildReplanEvidence(
     runId: string,
     scheduler: Scheduler,
-    task: ScheduledTask
+    task: ScheduledTask,
+    deathCertificate?: DeathCertificate
   ): { prompt: string; coverageTasks: PactTask[]; replacedIds: string[] } {
     const merged = scheduler.getMergedTasks();
     const coverageTasks: PactTask[] = scheduler
       .getTasks()
       .map((t) => this.scheduledTaskToPactTask(t));
+
+    const detectedPackageManager =
+      typeof deathCertificate?.packageManager === "string" &&
+      deathCertificate.packageManager.trim() &&
+      deathCertificate.packageManager.trim().toLowerCase() !== "unknown"
+        ? deathCertificate.packageManager.trim()
+        : "";
 
     const reasons = this.collectRejectionReasons(runId, task.id);
     const tail = this.collectFailingCommandTail(runId, task.id);
@@ -3030,7 +3294,7 @@ export class RunOrchestrator extends EventEmitter {
     }
     const blockedDependents = [...blockedByFailure];
     const supersedeIds = [...new Set([task.id, ...chain, ...blockedDependents])];
-    const blockers = this.collectBlockerReports(runId, task.id);
+    const blockers = this.collectBlockerReports(runId, [task.id, ...chain]);
     lines.push(
       `The task below failed after exhausting its attempts. Add ADDITIONAL tasks only, ` +
         `in the existing Pact grammar, that supersede it. New task ids continue after the ` +
@@ -3088,6 +3352,18 @@ export class RunOrchestrator extends EventEmitter {
         "— any task touching `setup.py`, `.py`/`.js`/`.ts` source/test files, or nested paths MUST use `- role: soul-stitcher`."
     );
     lines.push("");
+    lines.push(
+      "Sandbox constraint: task containers run as an unprivileged non-root user (no `sudo`, no " +
+        "`apt-get`/`apt`/`dpkg` write access). Never prescribe `sudo`, `apt-get install`, `apt install`, " +
+        "or `dpkg`; install with language-level package managers only (`pip`/`npm`/`poetry`" +
+        (detectedPackageManager ? `, preferring the detected \`${detectedPackageManager}\`` : "") +
+        "), fix source/test/config, or use a repository workaround. If an " +
+        "OS binary/system library is genuinely unavailable, the added task must call `report_blocker` with " +
+        "a non-empty `text` (the blocker details) and `kind: \"environment\"` — NEVER " +
+        "`category: \"environment\"` (`handleReportBlocker` rejects a call missing `kind` with " +
+        "`INVALID_BLOCKER_KIND`) instead of planning an OS package install."
+    );
+    lines.push("");
     lines.push("## Tasks merged so far");
     if (merged.length > 0) {
       for (const m of merged) {
@@ -3119,14 +3395,30 @@ export class RunOrchestrator extends EventEmitter {
   }
 
   /**
-   * What the task's Skeletons reported through `report_blocker` (the last three,
-   * redacted and clipped). They often name the out-of-scope file that blocks the
-   * task, which the rejection reasons and command output do not.
+   * What the task's Skeletons reported through `report_blocker` (redacted and
+   * clipped). They often name the out-of-scope file that blocks the task, which
+   * the rejection reasons and command output do not.
+   *
+   * Accepts a single task id (backward compatible) or the full supersede lineage
+   * `[task.id, ...chain]`. Reports from a superseded ancestor are carried forward
+   * and tagged with their task id, and repeated messages are deduplicated.
    */
-  private collectBlockerReports(runId: string, taskId: string): string[] {
+  private collectBlockerReports(
+    runId: string,
+    taskIds: string | readonly string[]
+  ): string[] {
+    const requested = (Array.isArray(taskIds) ? taskIds : [taskIds]).filter(
+      (id): id is string => typeof id === "string" && id.length > 0
+    );
+    const wanted = new Set(requested);
+    if (wanted.size === 0) {
+      return [];
+    }
+    const primary = requested[0];
     const events =
       this.host.eventStore?.getEvents?.(runId, { kinds: ["skeleton.tool_result"] }) ?? [];
     const out: string[] = [];
+    const seen = new Set<string>();
     for (const ev of events) {
       const data = (ev.data ?? {}) as Record<string, unknown>;
       if (data.tool !== "report_blocker" || typeof data.text !== "string") {
@@ -3134,12 +3426,207 @@ export class RunOrchestrator extends EventEmitter {
       }
       const skel = (ev as { skeletonId?: string }).skeletonId ?? "";
       const evTask = (data.taskId as string | undefined) ?? /^skel-(T\d+)-/.exec(skel)?.[1];
-      if (evTask !== taskId) {
+      if (!evTask || !wanted.has(evTask)) {
         continue;
       }
-      out.push(redactText(data.text.replace(/\s+/g, " ").trim()).slice(0, 1200));
+      const text = redactText(data.text.replace(/\s+/g, " ").trim()).slice(0, 1200);
+      // Tag blockers carried forward from a superseded ancestor so the Planner
+      // can tell which task raised them; the primary task's entries stay bare.
+      const entry = evTask === primary ? text : `${evTask}: ${text}`;
+      if (seen.has(entry)) {
+        continue;
+      }
+      seen.add(entry);
+      out.push(entry);
     }
-    return out.slice(-3);
+    return out.slice(-6);
+  }
+
+  /**
+   * Structured `report_blocker` records for a run from the CollaborationStore,
+   * each tagged with the task it belongs to (the explicit `taskId` when present,
+   * else derived from the Skeleton id `skel-<taskId>-...`).
+   */
+  private collectStructuredBlockers(runId: string): StructuredBlockerReport[] {
+    const store = this.host.collaborationStore;
+    const raw = store?.getBlockers?.(runId) ?? [];
+    const out: StructuredBlockerReport[] = [];
+    for (const blocker of raw) {
+      const record = blocker as unknown as Record<string, unknown>;
+      const skeletonId = typeof record.skeletonId === "string" ? record.skeletonId : "";
+      const taskId =
+        typeof record.taskId === "string"
+          ? record.taskId
+          : /^skel-(T\d+)-/.exec(skeletonId)?.[1];
+      out.push({
+        taskId,
+        category: typeof record.category === "string" ? record.category : undefined,
+        kind: typeof blocker.kind === "string" ? blocker.kind : undefined,
+        text: typeof blocker.text === "string" ? blocker.text : undefined,
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Gathers the structured environment-blocker signal for a failing task and
+   * decides, via the pure {@link isUnresolvableEnvironmentBlocker}, whether a
+   * re-plan would be futile. Returns a short detail string when it would, else "".
+   */
+  private detectUnresolvableEnvironmentWall(
+    runId: string,
+    scheduler: Scheduler,
+    task: ScheduledTask
+  ): string {
+    const allTasks = scheduler.getTasks();
+    const chain = supersededChain(allTasks, task.id).filter((id) => {
+      const t = allTasks.find((x) => x.id === id);
+      return (
+        t !== undefined &&
+        (t.state === "failed" || t.state === "blocked" || t.state === "rejected")
+      );
+    });
+    const blockers = this.collectStructuredBlockers(runId);
+    const rejectionReasons = this.collectRejectionReasons(runId, task.id);
+    const output = this.collectFailingCommandTail(runId, task.id);
+
+    const unresolvable = isUnresolvableEnvironmentBlocker({
+      taskId: task.id,
+      chain,
+      blockers,
+      rejectionReasons,
+      output,
+    });
+    if (!unresolvable) {
+      return "";
+    }
+
+    const lineage = [...new Set([task.id, ...chain])];
+    const lineageSet = new Set(lineage);
+    // Only the failing task's own lineage blockers may decide the wall reason; an
+    // unrelated task's `apt-get: permission denied` text must not label this task
+    // as the unresolvable environment wall, consistent with the pure predicate.
+    const lineageBlockers = blockers.filter((b) =>
+      lineageSet.has(b.taskId ?? task.id)
+    );
+    const environmentTasks = lineage.filter((id) =>
+      lineageBlockers.some(
+        (b) => isEnvironmentBlocker(b) && (b.taskId ?? task.id) === id
+      )
+    );
+    const wall = NON_ROOT_PRIVILEGE_WALL.test(
+      [
+        ...rejectionReasons,
+        output,
+        ...lineageBlockers.map((blocker) => blocker.text ?? ""),
+      ].join("\n")
+    );
+    return wall
+      ? `non-root sandbox blocked ${task.id} via sudo/apt-get/dpkg with no in-sandbox remediation`
+      : `environment blocker repeated across supersede lineage (${environmentTasks.join(", ") || task.id})`;
+  }
+
+  /**
+   * Detects an unresolvable non-root environment wall from a failing final check
+   * by combining its failing-step output with the run's structured
+   * `report_blocker` records. Returns a short detail string when the wall is
+   * present and no fresh actionable PyPI/npm gap exists, else "". A new
+   * actionable failure in the final check (e.g. `No module named ...`) is never
+   * treated as an environment wall, so a legitimate re-plan still proceeds.
+   */
+  private detectUnresolvableFinalCheckEnvironmentWall(
+    runId: string,
+    finalCheckRes: FinalCheckResult
+  ): string {
+    const blockers = this.collectStructuredBlockers(runId);
+    if (!blockers.some((b) => isEnvironmentBlocker(b))) {
+      return "";
+    }
+    const rows = ((finalCheckRes as any).details?.beforeAfterRows ?? []) as Array<{
+      key?: string;
+      label?: string;
+      after?: {
+        status?: string;
+        command?: string;
+        output?: string | null;
+        exitCode?: number | null;
+      };
+    }>;
+    const failingOutput = rows
+      .filter(
+        (r) =>
+          r?.after &&
+          typeof r.after.status === "string" &&
+          /fail/i.test(r.after.status)
+      )
+      .map((r) => `${r.after?.command ?? ""}\n${r.after?.output ?? ""}`)
+      .join("\n");
+    const blockerText = blockers.map((b) => b.text ?? "").join("\n");
+    // A fresh actionable language-level package gap the workers could still fix
+    // with pip/npm means the wall is not what is blocking the final check.
+    if (ACTIONABLE_PACKAGE_GAP.test(failingOutput)) {
+      return "";
+    }
+    // The final check itself failed on a non-root privilege wall, so the wall is
+    // real and unresolvable. Historical `blockerText` must NEVER override a
+    // non-empty, non-wall `failingOutput` (e.g. `AssertionError: 1 != 2`): an
+    // unrelated final-check failure still deserves a re-plan.
+    const wallFromFailingOutput = NON_ROOT_PRIVILEGE_WALL.test(failingOutput);
+    // An empty/unreported final-check failure immediately confirms the
+    // historical privilege wall recorded earlier in the run.
+    const wallFromEmptyOutput =
+      failingOutput.trim().length === 0 && NON_ROOT_PRIVILEGE_WALL.test(blockerText);
+    if (!wallFromFailingOutput && !wallFromEmptyOutput) {
+      return "";
+    }
+    return "non-root sandbox blocked the final check via sudo/apt-get/dpkg with no in-sandbox remediation";
+  }
+
+  /**
+   * Detects a fresh, actionable failure in a failing final check that a re-plan
+   * can still resolve: an actionable PyPI/npm package gap (e.g.
+   * `ModuleNotFoundError: No module named 'newdep'`), or an unrelated code/test
+   * failure with no environment wall in the final-check output. Used by
+   * {@link tryReplanAfterFinalCheck} so an earlier pre-complete environment
+   * refusal never masks a brand-new resolvable failure the final check
+   * introduced. An empty final-check failure (or one that only shows a
+   * non-root wall) is not fresh and actionable.
+   */
+  private finalCheckHasFreshActionableFailure(
+    finalCheckRes: FinalCheckResult
+  ): boolean {
+    const rows = ((finalCheckRes as any).details?.beforeAfterRows ?? []) as Array<{
+      key?: string;
+      label?: string;
+      after?: {
+        status?: string;
+        command?: string;
+        output?: string | null;
+        exitCode?: number | null;
+      };
+    }>;
+    const failingOutput = rows
+      .filter(
+        (r) =>
+          r?.after &&
+          typeof r.after.status === "string" &&
+          /fail/i.test(r.after.status)
+      )
+      .map((r) => `${r.after?.command ?? ""}\n${r.after?.output ?? ""}`)
+      .join("\n");
+    if (failingOutput.trim().length === 0) {
+      return false;
+    }
+    // A fresh actionable PyPI/npm package gap is always re-plannable.
+    if (ACTIONABLE_PACKAGE_GAP.test(failingOutput)) {
+      return true;
+    }
+    // An unrelated code/test failure with no environment wall in the final-check
+    // output is also re-plannable.
+    if (!NON_ROOT_PRIVILEGE_WALL.test(failingOutput)) {
+      return true;
+    }
+    return false;
   }
 
   /** The rejection reasons from the most recent `verdict` event for a task. */
@@ -4730,9 +5217,12 @@ export class RunOrchestrator extends EventEmitter {
         process.env.DOCKER_SANDBOX_IMAGE?.trim() ||
         "";
       // An empty value launches the default `shell` kit. A non-empty explicit
-      // image MUST be digest-pinned so a mutable tag can never be silently
-      // swapped underneath a cloud sandbox.
-      if (explicit.length > 0 && !/@sha256:[0-9a-f]{64}$/i.test(explicit)) {
+      // image MUST either be digest-pinned (so a mutable tag can never be
+      // silently swapped underneath a cloud sandbox) or a Docker Cloud
+      // Sandboxes server-managed image id (`images/tmpl_<id>`).
+      const digestPinned = /@sha256:[0-9a-f]{64}$/i.test(explicit);
+      const managedTemplate = /^images\/tmpl_[a-z0-9]+$/i.test(explicit);
+      if (explicit.length > 0 && !digestPinned && !managedTemplate) {
         throw new Error(
           `Cloud sandbox image '${explicit}' must be digest-pinned (@sha256:<64hex>)`
         );

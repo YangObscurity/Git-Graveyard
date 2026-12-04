@@ -218,6 +218,43 @@ export class CollaborationStore {
     return true;
   }
 
+  /**
+   * Closes every still-queued ask raised by a Skeleton that has exited.
+   *
+   * A failed, superseded or retired Skeleton must not keep leaving prompts in the
+   * Owner's "Needs you" queue forever: once its dispatch turn is over nothing can
+   * consume the answer, so each matching ask is answered with a safe, redacted
+   * close reason. Run-owned `push_confirm` asks are left untouched (they belong to
+   * the run, not the Skeleton), as are asks for other Skeletons or runs.
+   *
+   * Returns the closed asks (same records, now `status: "answered"`) so callers
+   * can emit the matching `ask.answered` events.
+   */
+  closeQueuedAsksForSkeleton(
+    skeletonId: string,
+    options?: { runId?: string; reason?: string; deliveryMethod?: "steer" | "prompt" }
+  ): QueuedAsk[] {
+    const reason =
+      options?.reason ?? "Closed: skeleton exited before ask was answered";
+    const deliveryMethod = options?.deliveryMethod ?? "prompt";
+    const matched: QueuedAsk[] = [];
+    for (const ask of this.asks.values()) {
+      if (ask.status !== "queued") continue;
+      if (ask.skeletonId !== skeletonId) continue;
+      if (options?.runId && ask.runId !== options.runId) continue;
+      if ((ask as QueuedAsk & { kind?: string }).kind === "push_confirm") continue;
+      matched.push(ask);
+    }
+    for (const ask of matched) {
+      // Flag the record so resume logic and the UI can tell a store-driven close
+      // apart from a real Owner answer (a closed ask must never be reported to a
+      // restarted Skeleton as the Owner's guidance).
+      (ask as QueuedAsk & { autoClosed?: boolean }).autoClosed = true;
+      this.answerAsk(ask.askId, reason, deliveryMethod);
+    }
+    return matched;
+  }
+
   // --- Task Proposals (Requirement 19.13 & N-B12) ---
 
   recordProposal(proposal: TaskProposal & { reasons?: string[]; reason?: string }): TaskProposal {

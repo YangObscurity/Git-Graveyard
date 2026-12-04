@@ -36,6 +36,7 @@ import type {
   ApprovalStallSignal,
 } from "../gateway/approval-manager";
 import type { CollaborationStore } from "../gateway/collaboration-tools";
+import type { QueuedAsk } from "../gateway/types";
 import type { AskManager, AskStallSignal } from "../hitl/ask-manager";
 import {
   clampStallThreshold,
@@ -1111,6 +1112,65 @@ export class TaskDispatcher {
     };
   }
 
+  /**
+   * Closes any ask a Skeleton left queued once its dispatch turn has exited.
+   *
+   * By the time this runs the container/interaction loop is over, so no live turn
+   * can still consume an answer: a lingering queued ask would otherwise sit in the
+   * Owner's "Needs you" queue forever. Each closed ask is recorded as an
+   * `ask.answered` event so `run-model`/UI selectors settle it too. A HITL
+   * continuation-exhaustion failure is deliberately excluded by the caller so its
+   * open asks stay visible as the explanation for the failed task.
+   */
+  private closeQueuedAsksForExitedSkeleton(skeletonId: string): void {
+    const { collaborationStore } = this.resolvePendingInteractionStores();
+    if (
+      !collaborationStore ||
+      typeof (collaborationStore as any).closeQueuedAsksForSkeleton !== "function"
+    ) {
+      return;
+    }
+    let closed: QueuedAsk[] = [];
+    try {
+      closed =
+        collaborationStore.closeQueuedAsksForSkeleton(skeletonId, {
+          runId: this.runId,
+          reason: "Closed: skeleton exited before ask was answered",
+          deliveryMethod: "prompt",
+        }) ?? [];
+    } catch {
+      return;
+    }
+    for (const ask of closed) {
+      const payload = {
+        askId: ask.askId,
+        answer: ask.answer,
+        skeletonId: ask.skeletonId,
+        resolved: true,
+        closed: true,
+        deliveryMethod: ask.deliveryMethod ?? "prompt",
+        refs: [],
+      };
+      try {
+        const res = this.emitEvent(
+          redactEvent({
+            runId: this.runId,
+            kind: "ask.answered",
+            actor: "necromancer",
+            skeletonId: ask.skeletonId,
+            data: payload,
+            payload,
+          }) as EventInput
+        );
+        if (res && typeof (res as Promise<void>).catch === "function") {
+          (res as Promise<void>).catch(() => {});
+        }
+      } catch {
+        // Best-effort audit write; the ask is already closed in the store.
+      }
+    }
+  }
+
   private buildInteractionResumeLines(
     watchedApprovals: Map<string, { argv: string[]; expiresAt: number }>,
     watchedAsks: Map<string, { question: string; expiresAt: number }>,
@@ -1146,6 +1206,15 @@ export class TaskDispatcher {
 
     for (const [askId, meta] of watchedAsks.entries()) {
       const ask = collaborationStore?.getAsk?.(askId);
+      if (
+        ask &&
+        (ask as QueuedAsk & { autoClosed?: boolean }).autoClosed === true
+      ) {
+        // An ask auto-closed because its Skeleton exited is not the Owner's
+        // guidance: never resume a restarted Skeleton with a fake answer line.
+        consumedAskIds.add(askId);
+        continue;
+      }
       if (ask && ask.status === "answered") {
         consumedAskIds.add(askId);
         lines.push(
@@ -1303,6 +1372,12 @@ export class TaskDispatcher {
             timedOutAskIds.has(ask.askId) ||
             (ask.status !== "queued" && ask.status !== "answered")
           ) {
+            continue;
+          }
+          if ((ask as QueuedAsk & { autoClosed?: boolean }).autoClosed === true) {
+            // A store-closed ask (its Skeleton already exited) is not a live
+            // Owner answer: never watch it or it would emit a fake resume line.
+            consumedAskIds.add(ask.askId);
             continue;
           }
           if (!watchedAsks.has(ask.askId)) {
@@ -1468,13 +1543,18 @@ export class TaskDispatcher {
       (ask) =>
         ask.skeletonId === skeletonId &&
         !consumedAskIds.has(ask.askId) &&
+        (ask as QueuedAsk & { autoClosed?: boolean }).autoClosed !== true &&
         (ask.status === "queued" || ask.status === "answered")
     );
 
     if (remainingApprovalIds.size > 0 || remainingAsks.length > 0) {
-      throw new Error(
+      const exhausted: Error & { hitlContinuationExhausted?: boolean } = new Error(
         `Exceeded maximum HITL continuation turns (${maxResumeTurns}) with ${remainingApprovalIds.size} approval(s) and ${remainingAsks.length} ask(s) unresolved for task ${task.id}`
       );
+      // Marked so the pipeline's exit cleanup keeps these open asks visible
+      // instead of silently closing the very prompts that explain the failure.
+      exhausted.hitlContinuationExhausted = true;
+      throw exhausted;
     }
   }
 
@@ -2153,6 +2233,7 @@ export class TaskDispatcher {
 
     let workerFailed = false;
     let workerError: any = null;
+    let hitlContinuationExhausted = false;
 
     try {
       if (!this.enforcePromptBudget(skeletonId)) {
@@ -2371,6 +2452,25 @@ export class TaskDispatcher {
     } catch (err: any) {
       workerFailed = true;
       workerError = err;
+      hitlContinuationExhausted = Boolean(err?.hitlContinuationExhausted);
+    }
+
+    // The container/interaction loop has finished for this Skeleton, so no live
+    // turn can consume an answer any more. Close any queued ask it left behind so
+    // a failed/superseded/retired Skeleton does not strand a "Needs you" prompt.
+    // Two cases are excluded:
+    //  - a HITL continuation-exhaustion failure, whose open asks are the recorded
+    //    explanation for the failed task and must stay visible; and
+    //  - an interrupt that may still be resumed via `reraiseSkeleton` (a plain
+    //    abort, not a stop or graceful stop), so the restarted Skeleton still
+    //    awaits the real Owner answer instead of finding its ask already closed.
+    const interruptedForReraise =
+      abortController.signal.aborted &&
+      !this.isStoppedState &&
+      !this.scheduler.isStopRequested &&
+      !this.isGracefulStopState;
+    if (!hitlContinuationExhausted && !interruptedForReraise) {
+      this.closeQueuedAsksForExitedSkeleton(skeletonId);
     }
 
     if (activeTracking.stalled) {
@@ -3780,8 +3880,12 @@ export class TaskDispatcher {
         process.env.DOCKER_SANDBOX_IMAGE?.trim() ||
         "";
       // A non-empty explicit image MUST be digest-pinned so a mutable tag can
-      // never be silently swapped underneath a cloud sandbox.
-      if (explicit.length > 0 && !/@sha256:[0-9a-f]{64}$/i.test(explicit)) {
+      // never be silently swapped underneath a cloud sandbox. The one exception
+      // is a Docker Cloud server-managed template id (`images/tmpl_<id>`), which
+      // the platform resolves to an immutable image on its own.
+      const digestPinned = /@sha256:[0-9a-f]{64}$/i.test(explicit);
+      const serverManagedTemplate = /^images\/tmpl_[a-z0-9]+$/i.test(explicit);
+      if (explicit.length > 0 && !digestPinned && !serverManagedTemplate) {
         throw new Error(
           `Cloud sandbox image '${explicit}' must be digest-pinned (@sha256:<64hex>)`
         );

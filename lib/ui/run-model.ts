@@ -134,6 +134,8 @@ export interface RunAsk {
   options?: string[];
   skeletonId?: string;
   taskId?: string;
+  /** Recorded ask kind (e.g. `push_confirm`), when the event reported one. */
+  kind?: string;
   /** Recorded deadline timestamp in ms for the question, when one was reported. */
   expiresAt?: number;
   status: "open" | "answered";
@@ -149,6 +151,11 @@ export interface RunTask {
   dependencies?: string[];
   /** Warden verdict for the task: "approve" | "reject" | a pending marker. */
   verdict?: string | null;
+  /**
+   * True when the task failed specifically because the HITL continuation cap was
+   * reached; its open asks are the recorded explanation and stay visible.
+   */
+  hitlExhausted?: boolean;
 }
 
 export interface RunChannelEntry {
@@ -366,6 +373,20 @@ const TERMINAL_SKELETON_STATES = new Set([
   "laid_to_rest",
   "abandoned",
   "rejected",
+  "retired",
+]);
+
+/**
+ * Task states that mean the task is genuinely over. `rejected` is deliberately
+ * absent: a rejected task is retried, so asks raised by its still-live Skeleton
+ * must stay actionable until the retry actually gives up.
+ */
+const TERMINAL_TASK_STATES = new Set([
+  "merged",
+  "failed",
+  "abandoned",
+  "skipped",
+  "superseded",
 ]);
 
 const SUCCESSFUL_RUN_OUTCOMES = new Set([
@@ -732,14 +753,23 @@ function applyOne(draft: Draft, event: RunEvent) {
     case "task.state": {
       const taskId = str(event.taskId) ?? str(data.taskId);
       if (!taskId) break;
+      const state = str(data.state) ?? str(data.status) ?? "pending";
+      const reason = str(data.reason);
+      // A task that failed specifically on the HITL continuation cap keeps its
+      // open asks visible as the explanation for the failure.
+      const hitlExhausted =
+        state.toLowerCase() === "failed" &&
+        typeof reason === "string" &&
+        reason.includes("Exceeded maximum HITL continuation turns");
       upsertTask(draft, taskId, {
-        state: str(data.state) ?? str(data.status) ?? "pending",
+        state,
         ...(num(event.attempt) !== undefined ? { attempt: num(event.attempt) } : {}),
         ...(str(data.summary) ? { summary: str(data.summary) } : {}),
         ...(strList(data.dependencies) ? { dependencies: strList(data.dependencies) } : {}),
         ...(str(data.verdict) ?? str(data.wardenVerdict)
           ? { verdict: str(data.verdict) ?? str(data.wardenVerdict) ?? null }
           : {}),
+        ...(hitlExhausted ? { hitlExhausted: true } : {}),
       });
       break;
     }
@@ -886,6 +916,7 @@ function applyOne(draft: Draft, event: RunEvent) {
         str(data.question) ?? str(data.text) ?? str(data.prompt);
       if (!askId || !question) break;
       const options = strList(data.options);
+      const askKind = str(data.kind);
       draft.asks = [
         ...draft.asks.filter((a) => a.askId !== askId),
         {
@@ -895,6 +926,7 @@ function applyOne(draft: Draft, event: RunEvent) {
           options,
           skeletonId,
           taskId: str(event.taskId) ?? str(data.taskId),
+          ...(askKind ? { kind: askKind } : {}),
           expiresAt: num(data.expiresAt),
           status: "open",
         },
@@ -1256,15 +1288,83 @@ export function buildRunView(events: readonly unknown[]): RunView {
   return applyRunEvents(createRunView(), events);
 }
 
+/**
+ * True when the Skeleton/task an item points at is no longer live work, so the
+ * item can no longer be answered and must not linger as a "Needs you" prompt.
+ *
+ * Missing references keep the item open: an orchestrator-level `push_confirm`
+ * ask (no Skeleton) or an exhume-stage approval (no matching Skeleton/task in
+ * the view) must stay visible. `rejected` skeletons/tasks are not terminal, so a
+ * task being retried keeps its active asks.
+ */
+function isDeadWork(
+  item: { skeletonId?: string; taskId?: string; kind?: string },
+  skeletonsById: Map<string, RunSkeleton>,
+  tasksById: Map<string, RunTask>
+): boolean {
+  // A run-owned `push_confirm` ask belongs to the run, not the Skeleton: it must
+  // stay answerable even once its Skeleton reads terminal.
+  if (item.kind === "push_confirm") return false;
+
+  // A task that failed specifically on the HITL continuation cap keeps its open
+  // asks visible: they are the recorded prompt that explains the failure (this
+  // mirrors the dispatcher's exit-cleanup exclusion).
+  const hitlExhausted =
+    item.taskId !== undefined && tasksById.get(item.taskId)?.hitlExhausted === true;
+  const skeletonHitlExhausted =
+    item.skeletonId !== undefined &&
+    (skeletonsById
+      .get(item.skeletonId)
+      ?.taskIds.some((id) => tasksById.get(id)?.hitlExhausted === true) ??
+      false);
+  if (hitlExhausted || skeletonHitlExhausted) return false;
+
+  if (item.taskId) {
+    const task = tasksById.get(item.taskId);
+    if (task && TERMINAL_TASK_STATES.has(task.state.toLowerCase())) {
+      return true;
+    }
+  }
+  if (item.skeletonId) {
+    const skeleton = skeletonsById.get(item.skeletonId);
+    if (skeleton) {
+      if (TERMINAL_SKELETON_STATES.has(skeleton.state.toLowerCase())) {
+        return true;
+      }
+      // A Skeleton whose every referenced task is over can never run again, even
+      // while its own state still reads as active. A Skeleton with no tasks (a
+      // planner, or an orchestrator-level actor) is left open.
+      if (
+        skeleton.taskIds.length > 0 &&
+        skeleton.taskIds.every((id) => tasksById.has(id)) &&
+        skeleton.taskIds.every((id) =>
+          TERMINAL_TASK_STATES.has(tasksById.get(id)!.state.toLowerCase())
+        )
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /** Nothing can be answered once the run has concluded, so nothing is pending. */
 export function pendingApprovals(view: RunView): RunApproval[] {
   if (view.phase === "done") return [];
-  return view.approvals.filter((a) => a.status === "pending");
+  const skeletonsById = new Map(view.skeletons.map((s) => [s.skeletonId, s] as const));
+  const tasksById = new Map(view.tasks.map((t) => [t.taskId, t] as const));
+  return view.approvals.filter(
+    (a) => a.status === "pending" && !isDeadWork(a, skeletonsById, tasksById)
+  );
 }
 
 export function openAsks(view: RunView): RunAsk[] {
   if (view.phase === "done") return [];
-  return view.asks.filter((a) => a.status === "open");
+  const skeletonsById = new Map(view.skeletons.map((s) => [s.skeletonId, s] as const));
+  const tasksById = new Map(view.tasks.map((t) => [t.taskId, t] as const));
+  return view.asks.filter(
+    (a) => a.status === "open" && !isDeadWork(a, skeletonsById, tasksById)
+  );
 }
 
 /** Seconds since the run left the queue; 0 while queued or when unknown. */
