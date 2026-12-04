@@ -682,6 +682,111 @@ describe("WP-ENV-REPLAN: tryReplanAfterFinalCheck honors the pre-complete refusa
       "unresolvable_environment_blocker"
     );
   });
+  it("re-plans a fresh actionable final-check gap despite the pre-complete refusal (F1)", async () => {
+    const { host, orch } = await makeFixture();
+    const runId = "run-before-after-fresh-gap";
+    const scheduler = buildSupersedeLineage();
+
+    // Two `kind: environment` blockers on T1/T3 make the pre-complete guard
+    // refuse the wall and record the refusal in `unresolvableEnvironmentSkips`.
+    host.collaborationStore.recordBlocker({
+      blockerId: "blk-f1-t1",
+      text: "libfoo-dev unavailable; apt-get install denied for non-root user",
+      kind: "environment",
+      skeletonId: "skel-T1-0-1",
+      role: "soul-stitcher",
+      runId,
+      status: "reported",
+      createdAt: Date.now(),
+    } as any);
+    host.collaborationStore.recordBlocker({
+      blockerId: "blk-f1-t3",
+      text: "libfoo-dev unavailable; apt-get install denied for non-root user",
+      kind: "environment",
+      skeletonId: "skel-T3-0-1",
+      role: "soul-stitcher",
+      runId,
+      status: "reported",
+      createdAt: Date.now(),
+    } as any);
+
+    let planRunnerCalls = 0;
+    (orch as any).options.planRunner = async () => {
+      planRunnerCalls += 1;
+      return { tasks: [] };
+    };
+    (orch as any).replanBudgets.set(runId, 3);
+
+    const before = await (orch as any).tryReplanBeforeComplete(runId, {
+      scheduler,
+    } as any);
+    assert.equal(before, false);
+    assert.equal(planRunnerCalls, 0, "the pre-complete guard must refuse the wall");
+    assert.equal(
+      (orch as any).unresolvableEnvironmentSkips.has(runId),
+      true,
+      "the refusal must be recorded for the final check to consult"
+    );
+
+    // The final check now fails on a brand-new actionable module gap that the
+    // workers can still install with pip; it is not the environment wall and
+    // must reach the Planner.
+    const handled = await (orch as any).tryReplanAfterFinalCheck(
+      runId,
+      { scheduler } as any,
+      {
+        ok: false,
+        passed: false,
+        installPassed: true,
+        buildPassed: true,
+        testsPassed: false,
+        hasTests: true,
+        details: {
+          beforeAfterRows: [
+            {
+              key: "tests",
+              label: "Tests",
+              after: {
+                status: "failed",
+                command: "python3 -m unittest",
+                output: "ModuleNotFoundError: No module named 'newdep'",
+                exitCode: 1,
+              },
+            },
+          ],
+        },
+      }
+    );
+
+    assert.equal(
+      planRunnerCalls,
+      1,
+      "a fresh final-check gap must reach the Planner despite the earlier refusal"
+    );
+    assert.notEqual(handled, undefined);
+    assert.equal(
+      (orch as any).replanBudgets.get(runId),
+      2,
+      "the re-plan budget must be consumed when the final check re-plans"
+    );
+    const started = host.eventStore.getEvents(runId, { kinds: ["replan.started"] });
+    assert.equal(started.length, 1, "a fresh actionable failure must start a re-plan");
+
+    const finalCheckSkips = host.eventStore
+      .getEvents(runId, { kinds: ["replan.skipped"] })
+      .filter((e) => (e.data as Record<string, unknown>).trigger === "final_check");
+    assert.ok(
+      finalCheckSkips.every(
+        (e) =>
+          (e.data as Record<string, unknown>).reason !==
+          "unresolvable_environment_blocker"
+      ),
+      `the final check must not emit an unresolvable_environment_blocker skip: ${JSON.stringify(
+        finalCheckSkips.map((e) => (e.data as Record<string, unknown>).reason)
+      )}`
+    );
+  });
+
 });
 
 describe("WP-ENV-REPLAN: real handleReportBlocker integration", () => {

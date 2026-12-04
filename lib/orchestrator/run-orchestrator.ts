@@ -3065,18 +3065,29 @@ export class RunOrchestrator extends EventEmitter {
     // here: re-planning would only prescribe another `sudo`/`apt-get`/`dpkg` fix
     // the non-root sandbox cannot execute. A fresh actionable PyPI/npm gap in
     // the failing final check is NOT such a wall and still re-plans.
-    if (this.unresolvableEnvironmentSkips.has(runId)) {
-      return skip(
-        "unresolvable_environment_blocker",
-        "environment wall already refused before completion"
-      );
-    }
+    //
+    // F1: the earlier pre-complete refusal must never mask a brand-new
+    // resolvable failure the final check introduced (a fresh PyPI/npm gap such
+    // as `ModuleNotFoundError: No module named 'newdep'`, or an unrelated
+    // code/test failure with no environment wall in the final-check output).
+    // Such a failure still reaches the Planner. Only skip on the recorded
+    // pre-complete refusal when the failing final check carries no fresh
+    // actionable failure of its own.
     const finalCheckWall = this.detectUnresolvableFinalCheckEnvironmentWall(
       runId,
       finalCheckRes
     );
     if (finalCheckWall) {
       return skip("unresolvable_environment_blocker", finalCheckWall);
+    }
+    if (
+      this.unresolvableEnvironmentSkips.has(runId) &&
+      !this.finalCheckHasFreshActionableFailure(finalCheckRes)
+    ) {
+      return skip(
+        "unresolvable_environment_blocker",
+        "environment wall already refused before completion"
+      );
     }
 
     this.replanBudgets.set(runId, budget - 1);
@@ -3506,6 +3517,53 @@ export class RunOrchestrator extends EventEmitter {
       return "";
     }
     return "non-root sandbox blocked the final check via sudo/apt-get/dpkg with no in-sandbox remediation";
+  }
+
+  /**
+   * Detects a fresh, actionable failure in a failing final check that a re-plan
+   * can still resolve: an actionable PyPI/npm package gap (e.g.
+   * `ModuleNotFoundError: No module named 'newdep'`), or an unrelated code/test
+   * failure with no environment wall in the final-check output. Used by
+   * {@link tryReplanAfterFinalCheck} so an earlier pre-complete environment
+   * refusal never masks a brand-new resolvable failure the final check
+   * introduced. An empty final-check failure (or one that only shows a
+   * non-root wall) is not fresh and actionable.
+   */
+  private finalCheckHasFreshActionableFailure(
+    finalCheckRes: FinalCheckResult
+  ): boolean {
+    const rows = ((finalCheckRes as any).details?.beforeAfterRows ?? []) as Array<{
+      key?: string;
+      label?: string;
+      after?: {
+        status?: string;
+        command?: string;
+        output?: string | null;
+        exitCode?: number | null;
+      };
+    }>;
+    const failingOutput = rows
+      .filter(
+        (r) =>
+          r?.after &&
+          typeof r.after.status === "string" &&
+          /fail/i.test(r.after.status)
+      )
+      .map((r) => `${r.after?.command ?? ""}\n${r.after?.output ?? ""}`)
+      .join("\n");
+    if (failingOutput.trim().length === 0) {
+      return false;
+    }
+    // A fresh actionable PyPI/npm package gap is always re-plannable.
+    if (ACTIONABLE_PACKAGE_GAP.test(failingOutput)) {
+      return true;
+    }
+    // An unrelated code/test failure with no environment wall in the final-check
+    // output is also re-plannable.
+    if (!NON_ROOT_PRIVILEGE_WALL.test(failingOutput)) {
+      return true;
+    }
+    return false;
   }
 
   /** The rejection reasons from the most recent `verdict` event for a task. */
