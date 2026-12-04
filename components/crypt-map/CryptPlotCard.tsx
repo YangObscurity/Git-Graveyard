@@ -44,6 +44,11 @@ const STATUS_META: Record<
     family: "wait",
     textClass: "text-[var(--state-wait-fg)]",
   },
+  skipped: {
+    label: "Skipped",
+    family: "idle",
+    textClass: "text-ash line-through",
+  },
   pending: {
     label: "Pending",
     family: "idle",
@@ -69,7 +74,11 @@ export function CryptPlotCard({
   // The Staff plot is not a task: a finished Staff plot reads "Done", not
   // "Merged" (nothing was merged).
   const statusLabel =
-    isStaff && plot.status === "merged" ? "Done" : statusMeta.label;
+    isStaff && plot.status === "merged"
+      ? "Done"
+      : plot.status === "skipped" && plot.superseded
+      ? "Superseded"
+      : statusMeta.label;
   const borderClass = `crypt-plot--${plot.status}`;
   const runningGlowClass =
     plot.status === "running" && !reducedMotion

@@ -15,7 +15,11 @@ import {
 
 export const RECENT_EDGE_WINDOW = 12;
 
-export type PlotStatus = "merged" | "running" | "rejected" | "waiting" | "pending";
+/**
+ * `skipped`: the task will never run, usually because a re-plan task
+ * superseded it. It is finished work, not "Pending".
+ */
+export type PlotStatus = "merged" | "running" | "rejected" | "waiting" | "skipped" | "pending";
 
 export interface WardenBadge {
   ok: boolean;
@@ -46,6 +50,8 @@ export interface CryptPlot {
   total: number;
   residents: Resident[];
   status: PlotStatus;
+  /** True when a skipped task was superseded by a re-plan task. */
+  superseded?: boolean;
   wardenBadge: WardenBadge | null;
 }
 
@@ -217,7 +223,7 @@ interface CryptFoldState {
   pactApprovedOnce: boolean;
   taskOrder: string[];
   taskMeta: Map<string, PactTaskMeta>;
-  taskStateAtSeq: Map<string, { state: string; seq: number }>;
+  taskStateAtSeq: Map<string, { state: string; seq: number; reason?: string }>;
   skeletonOrder: string[];
   channelNodeOrder: string[];
   skeletonExtras: Map<string, SkeletonExtra>;
@@ -388,7 +394,7 @@ function cloneCryptFoldState(state: CryptFoldState): CryptFoldState {
   const taskMeta = new Map<string, PactTaskMeta>();
   for (const [k, v] of state.taskMeta) taskMeta.set(k, { ...v });
 
-  const taskStateAtSeq = new Map<string, { state: string; seq: number }>();
+  const taskStateAtSeq = new Map<string, { state: string; seq: number; reason?: string }>();
   for (const [k, v] of state.taskStateAtSeq) taskStateAtSeq.set(k, { ...v });
 
   const skeletonExtras = new Map<string, SkeletonExtra>();
@@ -890,7 +896,12 @@ function stepCryptFold(state: CryptFoldState, rawEvent: unknown): void {
       const taskTitle = str(data.title) ?? null;
       ensureTask(state, explicitTaskId, taskTitle, taskRole);
       const nextState = (str(data.state) ?? str(data.status) ?? "pending").toLowerCase();
-      state.taskStateAtSeq.set(explicitTaskId, { state: nextState, seq: event.seq });
+      const stateReason = str(data.reason);
+      state.taskStateAtSeq.set(explicitTaskId, {
+        state: nextState,
+        seq: event.seq,
+        ...(stateReason ? { reason: stateReason } : {}),
+      });
 
       if (nextState === "rejected" || nextState === "failed") {
         if (state.wardenBadges.get(explicitTaskId)?.ok === true) {
@@ -1509,7 +1520,9 @@ function finalizeCryptMap(state: CryptFoldState): CryptMap {
 
     const hasWaitingResident = plotResidents.some((r) => needsYouSkeletonIds.has(r.id));
     let status: PlotStatus = "pending";
-    if (recordedState === "merged") {
+    if (recordedState === "skipped") {
+      status = "skipped";
+    } else if (recordedState === "merged") {
       status = "merged";
       mergedTasks += 1;
     } else if (
@@ -1546,6 +1559,10 @@ function finalizeCryptMap(state: CryptFoldState): CryptMap {
       total: 1,
       residents: plotResidents,
       status,
+      ...(status === "skipped" &&
+      /^superseded\b/i.test(state.taskStateAtSeq.get(taskId)?.reason ?? "")
+        ? { superseded: true }
+        : {}),
       wardenBadge: state.wardenBadges.get(taskId) ?? null,
     });
   }

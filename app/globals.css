@@ -1076,6 +1076,12 @@ h1.font-serif-ritual {
     border: 1px solid var(--border-hairline);
   }
 
+  /* Finished without running (superseded by a re-plan task): muted, not live. */
+  .crypt-plot--skipped {
+    border: 1px dashed var(--border-hairline);
+    opacity: 0.6;
+  }
+
   .crypt-altar-core {
     border-radius: 9999px;
     border: 1px solid rgba(144, 70, 255, 0.55);
