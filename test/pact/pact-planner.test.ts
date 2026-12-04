@@ -94,6 +94,25 @@ describe("PactPlanner: Prompt Generation", () => {
     assert.ok(prompt.includes("Please mark task T1 as hard: yes"));
     assert.ok(prompt.includes("T1. Update dependencies"));
   });
+
+  it("instructs the Planner to read referenced failing test/source files before finalizing the file list", () => {
+    const deathCert = createSampleDeathCertificate();
+    const prompt = buildPlannerPrompt({
+      runId: "run-prompt-read",
+      deathCertificate: deathCert,
+      repoPath: "/workspace/my-repo",
+    });
+
+    // The Planner must inspect the failing files the Death Certificate / recorded
+    // test command names before locking the edit scope, so a co-located defect is
+    // not omitted from the file list on the initial Pact.
+    assert.match(
+      prompt,
+      /Before finalizing[\s\S]*`read`[\s\S]*`Recorded Test Command`[\s\S]*`files:`/
+    );
+    assert.match(prompt, /co-located defects/i);
+    assert.match(prompt, /TEST_DIR = '\.\/'/);
+  });
 });
 
 describe("PactPlanner: generatePactWithPlanner Happy Path", () => {

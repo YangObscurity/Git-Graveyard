@@ -71,3 +71,9 @@ Write Boundaries: Writes limited to manifest and lock file names in own worktree
 - Do not run `git` in the box; the engine records your changes from the worktree and makes the commit. Report the task result when the acceptance command passes.
 - `sandbox_exec` runs only policy-approved commands inside the worktree without approval; every other command waits for the Owner's approval and may expire unanswered, so use one only when nothing approved can do the job and explain why in the request.
 - `argv` is executed directly, not by a shell: never put `|`, `>`, `<`, `&&`, `;` or backticks in `argv`. Run the repository's own test entry (`npm test`, `python -m pytest`, `python -m unittest`) instead of re-creating its pipeline by hand.
+
+## Scope gate
+
+- `Files in scope` is enforced strictly by an automated scope gate before Warden review. Editing any file outside `Files in scope` is always rejected, even if the Owner replies affirmatively in `ask`.
+- NEVER call `ask` to request permission to edit out-of-scope files or to change the acceptance command.
+- If a verified fix genuinely requires editing file(s) outside `Files in scope`, do NOT edit those out-of-scope files and do NOT call `ask` or `report_task_result`; instead call `report_blocker` with `kind: "scope"` and a non-empty `text` naming the exact file path(s) needed and why, then stop so Necromancer automatically re-plans a superseding task with expanded scope.
