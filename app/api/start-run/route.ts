@@ -415,8 +415,11 @@ export async function POST(request: Request): Promise<Response> {
     );
   }
 
-  let queuedRun: QueuedRun;
+  let queuedRun: QueuedRun | undefined;
   let eventStore: ReturnType<typeof resolveEventStore>;
+  // Only what this request itself did may be undone: a duplicate runId makes
+  // createRun throw, and the run already stored under that id must survive.
+  let runCreated = false;
   try {
   // 9. Create run record with the run store (Requirement 31.6)
   runStore.createRun({
@@ -435,6 +438,7 @@ export async function POST(request: Request): Promise<Response> {
       queuedAt: Date.now(),
     },
   });
+  runCreated = true;
 
   // 10. Append run to FIFO queue held in module memory (Requirement 31.6)
   queuedRun = {
@@ -481,12 +485,14 @@ export async function POST(request: Request): Promise<Response> {
   } catch (err) {
     // The run was never admitted: undo what was done, then give its invite run
     // back before failing. Each undo step is best-effort so none hides the error.
-    const idx = fifoQueue.findIndex((entry) => entry.runId === runId);
+    const idx = queuedRun ? fifoQueue.indexOf(queuedRun) : -1;
     if (idx !== -1) fifoQueue.splice(idx, 1);
-    try {
-      (runStore as unknown as { deleteRun?: (id: string) => boolean }).deleteRun?.(runId);
-    } catch {
-      // ignore
+    if (runCreated) {
+      try {
+        (runStore as unknown as { deleteRun?: (id: string) => boolean }).deleteRun?.(runId);
+      } catch {
+        // ignore
+      }
     }
     if (countsRuns && typeof store.releaseInviteCodeRun === "function") {
       try {

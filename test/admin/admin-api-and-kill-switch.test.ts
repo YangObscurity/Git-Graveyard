@@ -3121,6 +3121,28 @@ describe("start-run spends invite-code runs", () => {
     assert.equal(stores.runStore.lookupInviteCode("count-events"), 1);
   });
 
+  it("leaves an existing run alone when a start reuses its runId", async () => {
+    satisfyRequiredSettings(stores.settingsStore);
+    clearAdmissionQueue();
+    stores.runStore.createInviteCode({ code: "count-dup", allowedRunCount: 5 });
+    assert.equal((await start("count-dup", "run-dup-1")).status, 202);
+    assert.equal(stores.runStore.lookupInviteCode("count-dup"), 4);
+
+    // A second start with the same runId: createRun fails on the duplicate key.
+    let threw = false;
+    let status: number | null = null;
+    try {
+      status = (await start("count-dup", "run-dup-1")).status;
+    } catch {
+      threw = true;
+    }
+    assert.ok(threw || (status !== null && status >= 400), "the duplicate start is not admitted");
+    // The original run, its queue entry and the second run's spend are intact.
+    assert.ok(stores.runStore.getRun("run-dup-1"));
+    assert.equal(getAdmissionQueue().filter((entry) => entry.runId === "run-dup-1").length, 1);
+    assert.equal(stores.runStore.lookupInviteCode("count-dup"), 4);
+  });
+
   it("reports a code revoked after the checks as revoked, not used up", async () => {
     satisfyRequiredSettings(stores.settingsStore);
     clearAdmissionQueue();
