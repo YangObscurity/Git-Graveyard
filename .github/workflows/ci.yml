@@ -47,8 +47,15 @@ jobs:
         run: npm run build
 
   e2e:
-    name: Playwright E2E (Node 24 / Linux)
+    # Spec files are split across parallel jobs, each with its own `next dev`
+    # server and one Playwright worker: several workers sharing one dev server
+    # trigger concurrent Turbopack compiles and an HMR reload loop.
+    name: Playwright E2E (Node 24 / Linux, shard ${{ matrix.shard }}/2)
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     env:
       NEXT_TELEMETRY_DISABLED: "1"
 
@@ -68,8 +75,8 @@ jobs:
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
 
-      - name: Run Playwright E2E suite
-        run: npm run test:e2e
+      - name: Run Playwright E2E suite (shard ${{ matrix.shard }}/2)
+        run: npm run test:e2e -- --shard=${{ matrix.shard }}/2
 
   secret-and-privacy-scan:
     name: Workspace Privacy & Secret Scan
