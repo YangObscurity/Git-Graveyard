@@ -73,6 +73,33 @@ describe("findRepoSourceFilesNamedIn", () => {
     );
   });
 
+  it("skips source and manifest files under fixture or data directories", () => {
+    const files = [
+      "test/fixtures/pkg/package.json",
+      "test/data/requirements.txt",
+      "tests/__snapshots__/view.ts",
+      "src/app.py",
+    ];
+    assert.deepEqual(
+      findRepoSourceFilesNamedIn(
+        [
+          "Blocked by test/fixtures/pkg/package.json, test/data/requirements.txt, " +
+            "tests/__snapshots__/view.ts and src/app.py.",
+        ],
+        files
+      ),
+      ["src/app.py"]
+    );
+  });
+
+  it("does not take a longer extension for the named file, but allows a closing period", () => {
+    const files = ["src/app.py"];
+    assert.deepEqual(findRepoSourceFilesNamedIn(["see src/app.py.bak for the old copy"], files), []);
+    assert.deepEqual(findRepoSourceFilesNamedIn(["the fix belongs in src/app.py."], files), [
+      "src/app.py",
+    ]);
+  });
+
   it("names nothing that is not in the repository", () => {
     assert.deepEqual(findRepoSourceFilesNamedIn(["pydot/compat.py"], PYDOT_FILES), []);
   });

@@ -6224,6 +6224,9 @@ export const DEFAULT_WEB_MAX_REPLANS = 2;
 
 const REPLAN_SOURCE_FILE =
   /\.(?:py|pyi|pyx|js|mjs|cjs|jsx|ts|mts|cts|tsx|go|rs|rb|java|kt|scala|c|h|cc|cpp|hpp|cs|php|swift)$/i;
+/** Fixture, data and snapshot directories: their files are test data, never fix scope. */
+const REPLAN_DATA_DIR =
+  /(?:^|\/)(?:fixtures?|__fixtures__|data|testdata|test_data|__snapshots__|snapshots)\//i;
 const REPLAN_MANIFEST_FILE =
   /(?:^|\/)(?:requirements[\w.-]*\.txt|setup\.py|setup\.cfg|pyproject\.toml|Pipfile|package\.json|tox\.ini|Cargo\.toml|go\.mod|Gemfile)$/;
 
@@ -6241,8 +6244,11 @@ export function findRepoSourceFilesNamedIn(
   const found: string[] = [];
   for (const file of repoFiles) {
     if (!REPLAN_SOURCE_FILE.test(file) && !REPLAN_MANIFEST_FILE.test(file)) continue;
+    if (REPLAN_DATA_DIR.test(file)) continue;
     const escaped = file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    if (new RegExp(`(?:^|[^\\w./-])${escaped}(?![\\w/-])`).test(haystack)) {
+    // The path must end where the named path ends: `src/app.py.bak` is not
+    // `src/app.py`, but a sentence-ending "src/app.py." still names it.
+    if (new RegExp(`(?:^|[^\\w./-])${escaped}(?![\\w/-]|\\.[\\w-])`).test(haystack)) {
       found.push(file);
     }
   }
