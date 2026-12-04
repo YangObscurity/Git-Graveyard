@@ -668,9 +668,21 @@ const MCP_TOOL_DEFINITIONS: Record<
     inputSchema: {
       type: "object",
       properties: {
-        reason: { type: "string" },
+        kind: {
+          type: "string",
+          description: 'Blocker category, e.g. "scope" or "environment".',
+        },
+        text: {
+          type: "string",
+          description:
+            "Blocker description including any required out-of-scope file paths and failure cause.",
+        },
+        reason: {
+          type: "string",
+          description: "Optional alias for text.",
+        },
       },
-      required: ["reason"],
+      required: ["kind", "text"],
       additionalProperties: true,
     },
   },

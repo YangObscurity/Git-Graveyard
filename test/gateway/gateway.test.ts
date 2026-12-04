@@ -4,9 +4,11 @@
 import test from "node:test";
 import * as assert from "node:assert/strict";
 import * as path from "node:path";
+import * as net from "node:net";
 import * as fc from "fast-check";
 import {
   McpGateway,
+  createMcpGatewayServer,
   classifyCommand,
   commandPolicyClassifier,
   classifyArgv,
@@ -29,6 +31,7 @@ import {
   isRoleAuthorizedForTool,
   normalizeRole,
   ALLOWED_MCP_TOOLS_BY_ROLE,
+  CollaborationStore,
 } from "../../lib/gateway/index";
 import { LogStore } from "../../lib/events/log-store";
 import { RunStore } from "../../lib/runs/run-store";
@@ -497,6 +500,115 @@ test("Collaboration Tools: report_task_result, warden_verdict, ask, report_block
   })) as { acknowledged: boolean; msgId: string };
   assert.equal(ackRes.acknowledged, true);
   assert.equal(ackRes.msgId, "msg-123");
+});
+
+test("report_blocker: unified MCP schema and text/reason alias (Cubic PRRT_kwDOVl9tQs6_ph8v)", async () => {
+  const store = new CollaborationStore();
+  const gw = new McpGateway({
+    defaultTimeoutMs: 60000,
+    approvalWaitMs: 300000,
+    logStore: new LogStore({ inMemory: true }),
+    collaborationStore: store,
+  });
+
+  const soul = gw.registerSkeleton({
+    skeletonId: "skel-soul-blocker",
+    role: "Soul-stitcher",
+    runId: "run-blocker-schema",
+    worktreeRoot: "/workspace/repo",
+  });
+  const bone = gw.registerSkeleton({
+    skeletonId: "skel-bone-blocker",
+    role: "Bonesetter",
+    runId: "run-blocker-schema",
+    worktreeRoot: "/workspace/repo",
+  });
+
+  // tools/list must advertise the unified report_blocker schema for both builder roles.
+  const server = createMcpGatewayServer(gw);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const port = (server.address() as net.AddressInfo).port;
+  try {
+    for (const token of [soul.bearerToken, bone.bearerToken]) {
+      const json = (await (
+        await fetch(`http://127.0.0.1:${port}/mcp`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+        })
+      ).json()) as {
+        result: {
+          tools: Array<{ name: string; inputSchema: Record<string, unknown> }>;
+        };
+      };
+      const blockerTool = json.result.tools.find((t) => t.name === "report_blocker");
+      assert.ok(blockerTool, "report_blocker must be listed");
+      const schema = blockerTool.inputSchema as {
+        required: string[];
+        properties: Record<string, { type: string }>;
+        additionalProperties: boolean;
+      };
+      assert.deepEqual(schema.required, ["kind", "text"]);
+      assert.deepEqual(Object.keys(schema.properties).sort(), ["kind", "reason", "text"]);
+      assert.equal(schema.properties.kind.type, "string");
+      assert.equal(schema.properties.text.type, "string");
+      assert.equal(schema.properties.reason.type, "string");
+      assert.equal(schema.additionalProperties, true);
+    }
+  } finally {
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections();
+    });
+  }
+
+  // { kind, text } is accepted and the trimmed text is persisted.
+  const textRes = (await gw.handleToolCall(soul.bearerToken, "report_blocker", {
+    kind: "scope",
+    text: "  test/pydot_unittest.py sets TEST_DIR = './' and must be edited  ",
+  })) as { recorded: boolean; text: string; kind: string };
+  assert.equal(textRes.recorded, true);
+  assert.equal(
+    textRes.text,
+    "test/pydot_unittest.py sets TEST_DIR = './' and must be edited"
+  );
+  assert.equal(textRes.kind, "scope");
+
+  // { kind, reason } alias is accepted and its trimmed value is stored as text.
+  const reasonRes = (await gw.handleToolCall(soul.bearerToken, "report_blocker", {
+    kind: "scope",
+    reason: "   needs an out-of-scope edit to setup.py   ",
+  })) as { recorded: boolean; text: string; kind: string };
+  assert.equal(reasonRes.recorded, true);
+  assert.equal(reasonRes.text, "needs an out-of-scope edit to setup.py");
+  assert.equal(reasonRes.kind, "scope");
+
+  const persisted = store.getBlockers("run-blocker-schema");
+  assert.equal(persisted.length, 2);
+  assert.deepEqual(
+    persisted.map((b) => b.text),
+    [
+      "test/pydot_unittest.py sets TEST_DIR = './' and must be edited",
+      "needs an out-of-scope edit to setup.py",
+    ]
+  );
+
+  // Missing text and reason is still refused.
+  const noText = (await gw.handleToolCall(soul.bearerToken, "report_blocker", {
+    kind: "scope",
+  })) as { status: string; code: string };
+  assert.equal(noText.status, "refused");
+  assert.equal(noText.code, "INVALID_BLOCKER_TEXT");
+
+  // The { reason } alias still requires `kind`.
+  const noKind = (await gw.handleToolCall(soul.bearerToken, "report_blocker", {
+    reason: "environment binary unavailable",
+  })) as { status: string; code: string };
+  assert.equal(noKind.status, "refused");
+  assert.equal(noKind.code, "INVALID_BLOCKER_KIND");
 });
 
 test("ApprovalManager: approveRequest and denyRequest resolution workflow (Requirements 20.6, 20.7, 20.14)", async () => {
