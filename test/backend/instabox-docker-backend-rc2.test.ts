@@ -5,6 +5,7 @@
 
 import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import {
   InstaboxDockerBackend,
   InstaboxDockerSandbox,
@@ -27,6 +28,23 @@ import {
   releaseRunNetworkPolicy,
 } from "../../lib/backend/network-policy";
 import type { Sandbox, SandboxSpec } from "../../lib/backend/types";
+
+// `docker ps` only outlives a 20ms timeout when it has to talk to a daemon.
+// With no daemon it can exit with an error before the timeout fires.
+function dockerDaemonReachable(): boolean {
+  try {
+    execFileSync("docker", ["version", "--format", "{{.Server.Version}}"], {
+      stdio: "ignore",
+      timeout: 5000,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+const SKIP_WITHOUT_DOCKER_DAEMON = dockerDaemonReachable()
+  ? false
+  : "Docker daemon not reachable";
 
 const VALID_DIGEST_HEX = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const VALID_PINNED_IMAGE = `docker.io/library/node@sha256:${VALID_DIGEST_HEX}`;
@@ -606,7 +624,7 @@ describe("Work package RC2c: Path C container name and env validation, defaultCh
   });
 
   describe("defaultChildProcessRunner timedOut order and callbacks", () => {
-    it("defaultChildProcessRunner rejects with timedOut = true and code 124 on timeout", async () => {
+    it("defaultChildProcessRunner rejects with timedOut = true and code 124 on timeout", { skip: SKIP_WITHOUT_DOCKER_DAEMON }, async () => {
       await assert.rejects(
         async () => {
           // A short timeout against a hanging/slow command causes runner timeout

@@ -54,7 +54,13 @@ describe("lib/security/symlink-scanner-r3: M-7 symlink scanner enhancements", ()
     assert.ok(rootFinding.reason.toLowerCase().includes("symbolic link") || rootFinding.reason.toLowerCase().includes("root"));
   });
 
-  it("fails the scan with a finding when a directory read error occurs during traversal", () => {
+  it(
+    "fails the scan with a finding when a directory read error occurs during traversal",
+    {
+      // root ignores file mode bits, so chmod 0o000 cannot make the directory unreadable.
+      skip: process.getuid?.() === 0 ? "running as root: chmod 0o000 does not block reads" : false,
+    },
+    () => {
     const unreadableDir = path.join(worktreeRoot, "unreadable_dir");
     fs.mkdirSync(unreadableDir, { recursive: true });
     fs.writeFileSync(path.join(unreadableDir, "file.txt"), "secret", "utf8");
