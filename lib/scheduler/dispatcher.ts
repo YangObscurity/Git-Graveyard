@@ -36,6 +36,7 @@ import type {
   ApprovalStallSignal,
 } from "../gateway/approval-manager";
 import type { CollaborationStore } from "../gateway/collaboration-tools";
+import type { QueuedAsk } from "../gateway/types";
 import type { AskManager, AskStallSignal } from "../hitl/ask-manager";
 import {
   clampStallThreshold,
@@ -1111,6 +1112,64 @@ export class TaskDispatcher {
     };
   }
 
+  /**
+   * Closes any ask a Skeleton left queued once its dispatch turn has exited.
+   *
+   * By the time this runs the container/interaction loop is over, so no live turn
+   * can still consume an answer: a lingering queued ask would otherwise sit in the
+   * Owner's "Needs you" queue forever. Each closed ask is recorded as an
+   * `ask.answered` event so `run-model`/UI selectors settle it too. A HITL
+   * continuation-exhaustion failure is deliberately excluded by the caller so its
+   * open asks stay visible as the explanation for the failed task.
+   */
+  private closeQueuedAsksForExitedSkeleton(skeletonId: string): void {
+    const { collaborationStore } = this.resolvePendingInteractionStores();
+    if (
+      !collaborationStore ||
+      typeof (collaborationStore as any).closeQueuedAsksForSkeleton !== "function"
+    ) {
+      return;
+    }
+    let closed: QueuedAsk[] = [];
+    try {
+      closed =
+        collaborationStore.closeQueuedAsksForSkeleton(skeletonId, {
+          runId: this.runId,
+          reason: "Closed: skeleton exited before ask was answered",
+          deliveryMethod: "prompt",
+        }) ?? [];
+    } catch {
+      return;
+    }
+    for (const ask of closed) {
+      const payload = {
+        askId: ask.askId,
+        answer: ask.answer,
+        skeletonId: ask.skeletonId,
+        resolved: true,
+        deliveryMethod: ask.deliveryMethod ?? "prompt",
+        refs: [],
+      };
+      try {
+        const res = this.emitEvent(
+          redactEvent({
+            runId: this.runId,
+            kind: "ask.answered",
+            actor: "necromancer",
+            skeletonId: ask.skeletonId,
+            data: payload,
+            payload,
+          }) as EventInput
+        );
+        if (res && typeof (res as Promise<void>).catch === "function") {
+          (res as Promise<void>).catch(() => {});
+        }
+      } catch {
+        // Best-effort audit write; the ask is already closed in the store.
+      }
+    }
+  }
+
   private buildInteractionResumeLines(
     watchedApprovals: Map<string, { argv: string[]; expiresAt: number }>,
     watchedAsks: Map<string, { question: string; expiresAt: number }>,
@@ -1472,9 +1531,13 @@ export class TaskDispatcher {
     );
 
     if (remainingApprovalIds.size > 0 || remainingAsks.length > 0) {
-      throw new Error(
+      const exhausted: Error & { hitlContinuationExhausted?: boolean } = new Error(
         `Exceeded maximum HITL continuation turns (${maxResumeTurns}) with ${remainingApprovalIds.size} approval(s) and ${remainingAsks.length} ask(s) unresolved for task ${task.id}`
       );
+      // Marked so the pipeline's exit cleanup keeps these open asks visible
+      // instead of silently closing the very prompts that explain the failure.
+      exhausted.hitlContinuationExhausted = true;
+      throw exhausted;
     }
   }
 
@@ -2153,6 +2216,7 @@ export class TaskDispatcher {
 
     let workerFailed = false;
     let workerError: any = null;
+    let hitlContinuationExhausted = false;
 
     try {
       if (!this.enforcePromptBudget(skeletonId)) {
@@ -2371,6 +2435,16 @@ export class TaskDispatcher {
     } catch (err: any) {
       workerFailed = true;
       workerError = err;
+      hitlContinuationExhausted = Boolean(err?.hitlContinuationExhausted);
+    }
+
+    // The container/interaction loop has finished for this Skeleton, so no live
+    // turn can consume an answer any more. Close any queued ask it left behind so
+    // a failed/superseded/retired Skeleton does not strand a "Needs you" prompt.
+    // A HITL continuation-exhaustion failure is excluded: its open asks are the
+    // recorded explanation for the failed task and must stay visible.
+    if (!hitlContinuationExhausted) {
+      this.closeQueuedAsksForExitedSkeleton(skeletonId);
     }
 
     if (activeTracking.stalled) {
